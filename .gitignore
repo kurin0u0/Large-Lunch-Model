@@ -222,3 +222,13 @@ __marimo__/
 # macOS
 .DS_Store
 **/.DS_Store
+
+# Large-Lunch-Model local env & private data (per docs/local-development.md)
+.env.local
+.env.*.local
+data/raw/
+data/processed/
+data/exports/
+services/ingestion/.venv/
+tools/ingestion/.venv/
+
