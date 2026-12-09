@@ -1,11 +1,11 @@
 # Large-Lunch-Model：技术栈与架构要求
 
-- 文档版本：v0.4；更新日期：2026-11-26（Australia/Sydney）。
+- 文档版本：v0.5；更新日期：2026-12-10（Australia/Sydney）。
 - 范围：悉尼 CBD 及周边的门店、菜品目录与有来源的个性化推荐，逐步扩展多 AI Persona。
-- 实现状态：当前 repository 只有文档；本文及关联文件是待实现的 contract，不代表已有服务、数据库、数据集或云端资源。
+- 实现状态：仓库内已完成 Flyway `V1–V3` 数据库迁移脚本、采集引擎（`services/ingestion/`）与 CV 菜品标注/建库管线（`services/annotation/`），本机已完成 Kingsford & Kensington 99 家门店的 `DRAFT` 采集与标注（gitignored）；Next.js 前端、Spring Boot 业务服务、FastAPI AI 服务、Docker Compose 与 VPS / Cloudflare 线上资源仍待实现。
 - 用户已确认：预算按菜品小计，包含所选规格与必选加料；配送费、平台 service fee 等订单级费用另列，不计入预算。
 - 本次架构重构确认：**全面切换为 VPS + Docker Compose + Cloudflare（DNS / WAF / Turnstile / Tunnel / R2），移除 AWS 依赖**；身份认证改由 **Spring Boot（Spring Security 6 + 双 Token + Redis + MySQL + 邮箱验证码）** 自建闭环，并对齐中国大陆成熟的 Spring Boot 后端工程流程。并发与配额阈值为可配置设计初值，尚未经 load test 验证。
-- 文档分工：[MVP 与 User Stories](docs/sprint-1-mvp-and-user-stories.md)规定用户流程与 acceptance criteria；[数据要求](docs/data-requirements.md)规定数据语义、来源与发布；[VPS 与 Cloudflare 部署要求](docs/deployment-requirements.md)规定线上运行与备份恢复；[本地开发要求](docs/local-development.md)规定开发环境；[交付规划](docs/delivery-model-comparison-au-us-cn.md)讨论组织与节奏。
+- 文档分工：[MVP 与 User Stories](docs/sprint-1-mvp-and-user-stories.md)规定用户流程与 acceptance criteria；[数据要求](docs/data-requirements.md)规定数据语义、来源与发布；[已采集数据格式规范](docs/collected-data-spec.md)与[已标注数据与 CV 识别规范](docs/annotated-data-spec.md)规定两区实采与 CV 标注库的数据字典及跨团队对接口径；[VPS 与 Cloudflare 部署要求](docs/deployment-requirements.md)规定线上运行与备份恢复；[本地开发要求](docs/local-development.md)规定开发环境；[交付规划](docs/delivery-model-comparison-au-us-cn.md)讨论组织与节奏。
 
 ## 1. 范围、阶段与技术方向
 

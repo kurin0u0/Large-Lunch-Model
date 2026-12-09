@@ -232,3 +232,7 @@ data/exports/
 services/ingestion/.venv/
 tools/ingestion/.venv/
 
+data/annotated/
+services/annotation/.venv/
+*.sqlite
+*.sqlite3

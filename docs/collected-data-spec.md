@@ -5,6 +5,7 @@
 - **数据快照批次**：`2026-12-02 UTC`（首批覆盖悉尼 **Kingsford NSW 2032** 与 **Kensington NSW 2033 / UNSW 2052**）
 - **目标读者**：数据标注与审核团队、后端工程师（Java / Spring Boot）、前端工程师（Next.js / TypeScript）、算法与 AI 工程师（Python / FastAPI / OCR）、运维工程师（DevOps / DBA）
 - **上位规范**：[数据要求](data-requirements.md)、[技术栈与架构要求](../tech-stack-requirements.md)、[本地开发要求](local-development.md)、[VPS 与 Cloudflare 部署要求](deployment-requirements.md)
+- **后续标注交付规范**：2026-12-10 已基于本批原始采集完成 722 张菜单原图 CV/OCR 识别、18 类菜品类型归类、脏数据清洗与 V3 分表（餐馆/菜品/价格 + 外卖/堂食双表）构建，详见 [已标注数据与 CV 识别规范](annotated-data-spec.md)。
 
 ---
 
@@ -355,11 +356,12 @@ ORDER BY mir.category_name, mi.name_original;
 
 ### 8.1 仓库与环境安全红线
 
-- 以下路径已在 [.gitignore](file:///D:/STUDY/Full-Stack/Large-Lunch-Model/.gitignore) 中强制忽略，**严禁 `git add -f` 提交**：
+- 以下路径已在 [.gitignore](../.gitignore) 中强制忽略，**严禁 `git add -f` 提交**：
   - `.env.local`、`.env.*.local`（本地数据库密码与密钥）
   - `data/raw/`（含 245.52 MB 原图及 `data/raw/.browser_profile` 个人登录态）
   - `data/processed/`（147 份原始抓取 JSON 与审计日志）
-  - `data/exports/`（16.23 MB SQLite 与 19.58 MB MySQL `.sql` 导出）
+  - `data/exports/`（16.23 MB SQLite、19.58 MB MySQL `.sql` 及融合规范库导出）
+  - `data/annotated/`（19 MB 标注 SQLite、15 MB MySQL `.sql`、CSV 与 CV 标注检查点）
   - `services/ingestion/.venv/`（Python 虚拟环境）
 - 若需向测试环境分发小规模种子数据，按 [local-development.md](local-development.md) §7.2 单独制作标记 `synthetic` 的小 fixture 放进 `data/fixtures/`。
 

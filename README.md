@@ -4,6 +4,24 @@
 
 面向悉尼 CBD 及周边的门店和菜品目录，以可追溯的菜单事实支持预算内选餐，逐步扩展不同 Model、Persona 与 Skill。
 
+## 2026-12-10
+
+完成了 Kingsford 与 Kensington 两区全部 99 家餐馆的**菜品数据标注、722 张菜单/菜品原图 CV 识别与分表数据库落地**，并产出了跨团队 [已标注数据与 CV 识别规范](docs/annotated-data-spec.md)：
+
+- **数据库 Schema（Flyway V3）**：在 `services/business-api/src/main/resources/db/migration/V3__add_annotated_catalog_and_cv_tables.sql` 新增拆分的**核心三表**（`restaurants` 餐馆、`dishes` 菜品、`prices` 价格）、**双渠道专表**（`delivery_ubereats` 外卖/Uber Eats 来源、`dine_in_google_maps` 堂食/Google Maps 来源）、**图片 CV 溯源台账**（`menu_image_cv_annotations`）与 **18 类标准菜品字典**（`dish_type_taxonomy`），继续统一 `utf8mb4`、`DECIMAL(12,2)` AUD、`MENU_SUBTOTAL` 与 `DRAFT` 审核红线。
+- **CV 识别与标注管线（`services/annotation/`）**：采用本地 Apple Vision OCR 预扫 + 自适应密度分片（278 组任务）+ 多模态视觉辨析完成全部 **722/722** 张原图分类（`MENU_PRICE_LIST` 237、`MENU_NO_PRICE` 20、`DISH_PHOTO` 420、`DRINK_PHOTO` 29、`STOREFRONT` 11、`OTHER` 5）与菜品抽取，并结合规则+LLM 完成全部菜品 18 类 `dish_type` 归类、25 家缺菜系门店补全，以及 Uber Eats 103 条错位徽章行与 109 条跨类目重复行清洗。
+- **本机标注交付里程碑（数据均 gitignored，不入库 Git）**：产出 `data/annotated/` 下的 SQLite、MySQL 8.0/8.4 `.sql`、7 份 UTF-8-BOM CSV 及 `data/exports/large_lunch_annotated_canonical.sqlite`（V1+V2+V3 融合库），覆盖 **99** 家餐馆、**8,160** 道标准菜品、**9,953** 条报价（外卖表 **3,792** 条 + 堂食表 **6,161** 条，其中 CV/OCR 提取 **4,568** 条有效堂食标价；有价门店覆盖率由 48.5% 提升至 **82.8%**，跨渠道对齐 609 对带价菜品），`verify_db.py` 32/32 项自动化校验零失败。
+
+### 标注数据库重建与校验（本地）
+
+```bash
+# 从本地采集库与 CV 标注检查点幂等重建 SQLite / MySQL .sql / CSV 与融合规范库
+python3 services/annotation/build_annotated_db.py
+
+# 运行 32 项数据完整性、外键、价格合约与多格式对账校验
+python3 services/annotation/verify_db.py
+```
+
 ## 2026-12-02
 
 完成了首批数据基础设施、Flyway SQL 表结构迁移脚本与多区域采集入库管线，并产出了面向数据标注、前后端、算法与运维的 [已采集数据格式规范](docs/collected-data-spec.md)：
@@ -58,6 +76,7 @@ powershell -ExecutionPolicy Bypass -File "..\..\scripts\open-login-chrome.ps1"
 | [技术栈与架构要求](tech-stack-requirements.md) | 阶段范围、服务边界、预算、Spring Boot 认证、admission、API 与验收 |
 | [数据要求](docs/data-requirements.md) | 来源权限、菜单版本、账号 / 会话 / 私人对话、quota ledger、导入审核发布与质量 |
 | [已采集数据格式规范](docs/collected-data-spec.md) | Kingsford & Kensington 实采数据字典、实测空值画像及标注 / 前后端 / 算法 / 运维对接要求 |
+| [已标注数据与 CV 识别规范](docs/annotated-data-spec.md) | V3 餐馆/菜品/价格三表与外卖/堂食双表 Schema、722 图 CV 辨析结果、18 类菜品字典与跨团队对接规范 |
 | [VPS 与 Cloudflare 部署要求](docs/deployment-requirements.md) | Compose、Tunnel / WAF / Turnstile / R2、Nginx、发信、CI/CD、备份恢复与成本 |
 | [本地开发要求](docs/local-development.md) | Host + Docker Compose（MySQL / Redis / Mailpit）、Turnstile mock、fixture、多实例验收与排障 |
 | [交付实践与团队组织](docs/delivery-model-comparison-au-us-cn.md) | 团队 ownership、Discovery / Alpha / Beta、Sprint 与交付协作建议 |
@@ -100,6 +119,6 @@ flowchart LR
     model --> detail["进入与浏览相同的门店和菜品详情"]
 ```
 
-首轮是单人、单店、单渠道选餐，使用一个 provider 和一个 model。门店概览和聊天是同一 AI 服务的两个任务，页面不提供 model、Persona 或 Skill 切换。上线前仍按可审核质量发布（MVP 最小发布量级 5–10 家审核通过门店、30–50 个 MenuItems；本机已先采集 Kingsford + Kensington 99 家 `DRAFT` 原始样本，详见 [已采集数据格式规范](docs/collected-data-spec.md)）。多模型比较、收藏、多人点菜、站内下单、全自动无人审核发布、embedding、复杂 LangGraph、Live2D 和 3D 留在后续 backlog。
+首轮是单人、单店、单渠道选餐，使用一个 provider 和一个 model。门店概览和聊天是同一 AI 服务的两个任务，页面不提供 model、Persona 或 Skill 切换。上线前仍按可审核质量发布（MVP 最小发布量级 5–10 家审核通过门店、30–50 个 MenuItems；本机已完成 Kingsford + Kensington 99 家门店的原始采集与 722 张菜单图 CV/OCR `DRAFT` 标注，详见 [已采集数据格式规范](docs/collected-data-spec.md) 与 [已标注数据与 CV 识别规范](docs/annotated-data-spec.md)）。多模型比较、收藏、多人点菜、站内下单、全自动无人审核发布、embedding、复杂 LangGraph、Live2D 和 3D 留在后续 backlog。
 
 图使用 Markdown 的 `mermaid` 代码块。GitHub 和 Cursor 预览会直接渲染。
