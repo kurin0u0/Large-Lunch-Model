@@ -1,0 +1,281 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  repo-hygiene:
+    name: repo-hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Check tracked files against data and secret hygiene rules
+        run: |
+          python - <<'PY'
+          import fnmatch
+          import subprocess
+          import sys
+
+          tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          forbidden_globs = [
+              "*.sqlite",
+              "*.sqlite3",
+              "*.pem",
+              "*.key",
+              ".env",
+              ".env.local",
+              ".env.*.local",
+              "data/raw/*",
+              "data/processed/*",
+              "data/exports/*",
+              "data/annotated/*",
+          ]
+
+          violations = []
+          for path in tracked:
+              if path == ".env.example":
+                  continue
+              name = path.rsplit("/", 1)[-1]
+              if any(fnmatch.fnmatch(path, pat) or fnmatch.fnmatch(name, pat) for pat in forbidden_globs):
+                  violations.append(path)
+
+          if violations:
+              print("Forbidden tracked files detected (must remain gitignored / local-only):")
+              for item in violations:
+                  print(f"  - {item}")
+              sys.exit(1)
+
+          print(f"Hygiene OK: scanned {len(tracked)} tracked files, 0 forbidden files.")
+          PY
+
+      - name: Check Flyway migration filenames and version uniqueness
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          import sys
+
+          mig_dir = Path("services/business-api/src/main/resources/db/migration")
+          sql_files = sorted(mig_dir.glob("*.sql"))
+          if not sql_files:
+              print(f"No SQL migration files found under {mig_dir}")
+              sys.exit(1)
+
+          pattern = re.compile(r"^V([1-9][0-9]*)__[a-z0-9_]+\.sql$")
+          seen_versions = {}
+          errors = []
+
+          for path in sql_files:
+              match = pattern.match(path.name)
+              if not match:
+                  errors.append(f"Invalid Flyway filename: {path.name} (expected V<num>__<snake_case>.sql)")
+                  continue
+              version = int(match.group(1))
+              if version in seen_versions:
+                  errors.append(f"Duplicate migration version V{version}: {seen_versions[version]} and {path.name}")
+              else:
+                  seen_versions[version] = path.name
+
+          if errors:
+              for err in errors:
+                  print(err)
+              sys.exit(1)
+
+          ordered = [seen_versions[v] for v in sorted(seen_versions)]
+          print("Flyway migration naming OK:")
+          for name in ordered:
+              print(f"  - {name}")
+          PY
+
+      - name: Check Python syntax across services and tools
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import py_compile
+          import sys
+
+          py_files = []
+          for root in (Path("services"), Path("tools")):
+              if not root.exists():
+                  continue
+              for path in sorted(root.rglob("*.py")):
+                  if any(part in {".venv", "venv", "__pycache__"} for part in path.parts):
+                      continue
+                  py_files.append(path)
+
+          for path in py_files:
+              py_compile.compile(str(path), doraise=True)
+
+          print(f"Python syntax OK: compiled {len(py_files)} files.")
+          PY
+
+  enrichment-unit-tests:
+    name: enrichment-unit-tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: services/enrichment/requirements.txt
+
+      - name: Install enrichment dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r services/enrichment/requirements.txt
+
+      - name: Validate YAML rulebooks and RuleEngine regex compilation
+        env:
+          PYTHONPATH: .
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import yaml
+          from services.enrichment.tier2 import RuleEngine
+
+          rule_files = sorted(Path("services/enrichment/rules").glob("*.yaml"))
+          assert rule_files, "No YAML rulebooks found under services/enrichment/rules/"
+          for path in rule_files:
+              data = yaml.safe_load(path.read_text(encoding="utf-8"))
+              assert isinstance(data, dict) and data, f"Rulebook {path} must parse to a non-empty mapping"
+              print(f"YAML OK: {path}")
+
+          engine = RuleEngine()
+          assert engine is not None
+          print("RuleEngine initialized and regex patterns compiled successfully.")
+          PY
+
+      - name: Run enrichment pytest suite
+        env:
+          PYTHONPATH: .
+        run: |
+          pytest -v services/enrichment/tests/
+
+  mysql-migrations:
+    name: mysql-migrations
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: ci_root_password
+          MYSQL_DATABASE: large_lunch_ci
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pci_root_password --silent"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Ensure MySQL CLI client is installed
+        run: |
+          if ! command -v mysql >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends mysql-client
+          fi
+          mysql --version
+
+      - name: Apply Flyway SQL migrations against MySQL 8.4
+        env:
+          MYSQL_PWD: ci_root_password
+        run: |
+          set -euo pipefail
+
+          for i in $(seq 1 30); do
+            if mysql --protocol=TCP -h 127.0.0.1 -P 3306 -u root -e "SELECT 1;" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+
+          mysql --protocol=TCP -h 127.0.0.1 -P 3306 -u root -e "SELECT VERSION() AS mysql_version;"
+
+          MIGRATION_DIR="services/business-api/src/main/resources/db/migration"
+          mapfile -t MIGRATION_FILES < <(find "$MIGRATION_DIR" -maxdepth 1 -type f -name 'V*__*.sql' | sort -V)
+
+          if [ "${#MIGRATION_FILES[@]}" -eq 0 ]; then
+            echo "No migration files found in $MIGRATION_DIR" >&2
+            exit 1
+          fi
+
+          for sql_file in "${MIGRATION_FILES[@]}"; do
+            echo "Applying migration: $sql_file"
+            {
+              printf "SET SESSION sql_mode='STRICT_TRANS_TABLES,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';\n"
+              cat "$sql_file"
+            } | mysql --protocol=TCP -h 127.0.0.1 -P 3306 -u root --default-character-set=utf8mb4 large_lunch_ci
+          done
+
+      - name: Verify migrated schema integrity
+        env:
+          MYSQL_PWD: ci_root_password
+        run: |
+          set -euo pipefail
+
+          mysql_query() {
+            mysql --protocol=TCP -h 127.0.0.1 -P 3306 -u root --default-character-set=utf8mb4 -N -B large_lunch_ci -e "$1"
+          }
+
+          table_count="$(mysql_query "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'large_lunch_ci' AND TABLE_TYPE = 'BASE TABLE';")"
+          echo "Total migrated tables: $table_count"
+          test "$table_count" -ge 35
+
+          catalog_rev="$(mysql_query "SELECT catalog_revision FROM catalog_state WHERE state_id = 1;")"
+          echo "Initial catalog_revision: $catalog_rev"
+          test "$catalog_rev" = "1"
+
+          non_utf8mb4="$(mysql_query "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'large_lunch_ci' AND TABLE_TYPE = 'BASE TABLE' AND TABLE_COLLATION NOT LIKE 'utf8mb4_%';")"
+          echo "Non-utf8mb4 tables: $non_utf8mb4"
+          test "$non_utf8mb4" -eq 0
+
+          required_tables=(
+            source source_record restaurant branch dish menu_item offer offer_version
+            branch_rating menu_item_rating merchant_review menu_image scrape_checkpoint
+            dish_type_taxonomy restaurants menu_image_cv_annotations dishes prices
+            delivery_ubereats dine_in_google_maps
+            channel_fee_observation mining_run item_attribute_evidence
+            dish_filter_facets restaurant_profile restaurant_review_features
+          )
+          for tbl in "${required_tables[@]}"; do
+            exists="$(mysql_query "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'large_lunch_ci' AND TABLE_NAME = '$tbl';")"
+            if [ "$exists" -ne 1 ]; then
+              echo "Missing expected table: $tbl" >&2
+              exit 1
+            fi
+          done
+
+          v4_price_cols="$(mysql_query "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'large_lunch_ci' AND TABLE_NAME = 'prices' AND COLUMN_NAME IN ('price_condition','evidence_age','freshness_state','is_placeholder','base_price_cents');")"
+          echo "V4 altered columns on prices: $v4_price_cols / 5"
+          test "$v4_price_cols" -eq 5
+
+          v4_dish_cols="$(mysql_query "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'large_lunch_ci' AND TABLE_NAME = 'dishes' AND COLUMN_NAME = 'menu_label_raw_json';")"
+          echo "V4 altered columns on dishes: $v4_dish_cols / 1"
+          test "$v4_dish_cols" -eq 1
+
+          echo "MySQL 8.4 Flyway migration verification passed."
