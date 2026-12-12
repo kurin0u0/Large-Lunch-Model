@@ -16,7 +16,7 @@ flowchart LR
     D2 --> PR1
     PR1 -->|"拍板采纳 → Merge 并删分支"| M1["main (已定稿设计)"]
     PR1 -.->|"未采纳 → Close PR 留档并删分支"| X["关闭（PR 历史保留）"]
-    M1 --> F1["feat/topic-impl"]
+    M1 --> F1["feat/topic-impl-astra"]
     F1 --> CI["GitHub Actions CI 全绿"]
     CI -->|"PR Merge 并删分支"| M2["main (已落地发布)"]
 ```
@@ -39,14 +39,16 @@ flowchart LR
 
 ## 2. 分支命名规范与生命周期
 
+**所有 Agent 上传前必须遵守 [Agent 分支和提交规则](docs/agent-workflow.md)**。除 main 外，分支名、每条 commit subject（含 merge / squash）及 PR 标题都以执行者自己的小写后缀结尾，例如 `-astra`、`-opus`、`-neon`。
+
 | 前缀 | 用途 | 示例 |
 | --- | --- | --- |
 | `docs/` | 设计草案、评审提案、规范与文档更新 | `docs/backend-proposal-opus`、`docs/data-mining-design-neon` |
-| `feat/` | 新功能开发、数据管线或服务模块落地 | `feat/v4-enrichment-fixes`、`feat/business-api-bootstrap` |
-| `fix/` | Bug 修复、数据口径修正、安全修复 | `fix/allergen-fish-sashimi-recall` |
-| `ci/` | GitHub Actions 流水线、构建与发布脚本 | `ci/github-actions-and-contributing` |
-| `chore/` | 依赖升级、目录整理、工具脚本维护 | `chore/pin-python-deps` |
-| `refactor/` | 不改变外部行为的重构 | `refactor/enrichment-rule-loader` |
+| `feat/` | 新功能开发、数据管线或服务模块落地 | `feat/v4-enrichment-fixes-astra`、`feat/business-api-bootstrap-astra` |
+| `fix/` | Bug 修复、数据口径修正、安全修复 | `fix/allergen-fish-sashimi-recall-astra` |
+| `ci/` | GitHub Actions 流水线、构建与发布脚本 | `ci/github-actions-and-contributing-astra` |
+| `chore/` | 依赖升级、目录整理、工具脚本维护 | `chore/pin-python-deps-astra` |
+| `refactor/` | 不改变外部行为的重构 | `refactor/enrichment-rule-loader-astra` |
 
 **生命周期红线：**
 - 所有非 `main` 分支都是**短生命周期分支**；合并或废弃后必须及时删除本地与远端分支。
