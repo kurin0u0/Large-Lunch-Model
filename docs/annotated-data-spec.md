@@ -5,6 +5,7 @@
 - **数据标注批次**：`2026-12-10 UTC`（基于 `2026-12-02` 采集批次，覆盖悉尼 **Kingsford NSW 2032** 与 **Kensington NSW 2033 / UNSW 2052** 全部 99 家营业中正餐餐馆及 722 张菜单/菜品原图）
 - **目标读者**：数据审核与运营团队、后端工程师（Java / Spring Boot / MyBatis）、前端工程师（Next.js / TypeScript）、算法与 AI 工程师（Python / FastAPI / CV）、运维与 DBA 工程师
 - **上位规范**：[数据要求](data-requirements.md)、[已采集数据格式规范](collected-data-spec.md)、[技术栈与架构要求](../tech-stack-requirements.md)、[本地开发要求](local-development.md)
+- **后续数据挖掘增强规范（V4）**：2026-12-12 已基于本版 V3 投影库完成 Phase 0 地基修复（`channel_fee_observation` 配送费迁出、条件价与占位行清洗、`base_price_cents`、照片价新鲜度 `UNKNOWN`、标签拆分）及规格级 FSANZ PEAL 12 过敏原 / 6 蛋白 / 辣度 / 份量 / 门店画像 / 内部时间衰减评论特征挖掘，详见 [数据挖掘与忌口过敏原增强规范（V4）](data-mining-enrichment-spec.md)。
 
 ---
 

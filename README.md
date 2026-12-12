@@ -4,6 +4,28 @@
 
 面向悉尼 CBD 及周边的门店和菜品目录，以可追溯的菜单事实支持预算内选餐，逐步扩展不同 Model、Persona 与 Skill。
 
+## 2026-12-12
+
+完成了 Kingsford 与 Kensington 两区 99 家餐馆、9,095 个菜品规格的**数据挖掘、忌口/过敏原增强与 Phase 0 数据地基修复（Flyway V4）**，并产出了正式 [数据挖掘与忌口过敏原增强规范（V4）](docs/data-mining-enrichment-spec.md)：
+
+- **跨 Agent 设计演进**：本轮挖掘**先由 Neon 提出初版设计草案**（[Neon 草案](docs/data-mining-enrichment-design-neon.md)，确立不对等安全原则、卫星表解耦、三层漏斗、`STRICT` / `EXCLUDE_PRESENT` 双轨过滤与 8 类语义陷阱防呆），**随后经 Opus 评审与补充修订**（[Opus 评审版](docs/data-mining-enrichment-design-opus.md)，补充 Phase 0 价格/配送费/新鲜度/占位行清洗、规格级 `(dish_id, variant_key)` 粒度、窄表证据 + 可重建宽表投影、澳洲 FSANZ PEAL 12 项过敏原拆分、美食广场归入 `venue_type`、仅中餐启用二级菜系、`CATERING` 团餐类、以及 `llm_processing_allowed` 合规门禁与 18 个月半衰期时间衰减内部评论特征）；**本轮实施全面采纳了 Opus 补充修订后的方案**，并已将两份设计分支完整合入 `main`。
+- **数据库 Schema（Flyway V4）**：在 `services/business-api/src/main/resources/db/migration/V4__add_enrichment_evidence_and_facets.sql` 新增 `channel_fee_observation`（订单级配送费迁出）、`mining_run`、`item_attribute_evidence`（43,962 条字段级证据）、`dish_filter_facets`（9,095 行规格级筛选投影，含 12 项 PEAL 过敏原、6 蛋白、4 认证、内脏/酒精、辣度、份量与 Wilson 热度分）、`restaurant_profile`（99 家门店 13 菜系/中餐 7 细分/餐段/分渠道单人主菜预算档）与 `restaurant_review_features`（99 家内部时间衰减口碑特征，零 PII）；同时为 `prices` 增补 `price_condition`、`evidence_age`、`freshness_state`、`is_placeholder`、`base_price_cents`，为 `dishes` 增补 `menu_label_raw_json`。
+- **纯本地合规挖掘管线与验收（`services/enrichment/`）**：严格遵守 `source.llm_processing_allowed = UNKNOWN` 门禁，**0 次外部 LLM 调用**即完成全量确定性 + 规则引擎挖掘与硬代码安全守卫（拦截 2 条 LOW OCR 标签、识别 50 条菜单/配料冲突、强制 5,278 条肉类排素与 1,087 条猪肉排清真）；**64 / 64 项 pytest 单元测试与全库不变量通过**（8 类语义陷阱实库 0 误判），**300 菜分层金标集实测蛋白 Precision 95.36%（门槛 ≥ 95%）、过敏原阳性 Recall 96.92%（门槛 ≥ 85%）**，**10 家门店中位价/预算档 10/10 一致**，`verify_db.py` **48 / 48 项全通过**。
+
+### 数据挖掘管线运行与验收（本地）
+
+```bash
+# 1. 执行 Phase 0 清洗 + Tier 1/2 挖掘 + Guard 守卫 + Reducer 入库与 MySQL/CSV/规范库导出
+python3 services/enrichment/run_pipeline.py
+
+# 2. 运行 64 项语义陷阱、Guard 不变量与全库完整性单元测试
+PYTHONPATH=. pytest -v services/enrichment/tests/
+
+# 3. 运行 48 项 V1-V4 端到端数据与导出一致性校验，以及 300 菜金标集与 10 店价格复核
+python3 services/annotation/verify_db.py
+python3 services/enrichment/eval_gold_set.py
+```
+
 ## 2026-12-10
 
 完成了 Kingsford 与 Kensington 两区全部 99 家餐馆的**菜品数据标注、722 张菜单/菜品原图 CV 识别与分表数据库落地**，并产出了跨团队 [已标注数据与 CV 识别规范](docs/annotated-data-spec.md)：
@@ -77,6 +99,8 @@ powershell -ExecutionPolicy Bypass -File "..\..\scripts\open-login-chrome.ps1"
 | [数据要求](docs/data-requirements.md) | 来源权限、菜单版本、账号 / 会话 / 私人对话、quota ledger、导入审核发布与质量 |
 | [已采集数据格式规范](docs/collected-data-spec.md) | Kingsford & Kensington 实采数据字典、实测空值画像及标注 / 前后端 / 算法 / 运维对接要求 |
 | [已标注数据与 CV 识别规范](docs/annotated-data-spec.md) | V3 餐馆/菜品/价格三表与外卖/堂食双表 Schema、722 图 CV 辨析结果、18 类菜品字典与跨团队对接规范 |
+| [数据挖掘与忌口过敏原增强规范（V4）](docs/data-mining-enrichment-spec.md) | 采纳 Opus 修订后的 V4 规范：Phase 0 地基修复、FSANZ PEAL 12 过敏原、规格级筛选、时间衰减评论特征与 300 菜金标评估 |
+| [数据挖掘设计草案（Neon / Opus）](docs/data-mining-enrichment-design-neon.md) | 先出 [Neon 草案](docs/data-mining-enrichment-design-neon.md)，再经 [Opus 评审补充](docs/data-mining-enrichment-design-opus.md) 的跨 Agent 设计演进存档 |
 | [VPS 与 Cloudflare 部署要求](docs/deployment-requirements.md) | Compose、Tunnel / WAF / Turnstile / R2、Nginx、发信、CI/CD、备份恢复与成本 |
 | [本地开发要求](docs/local-development.md) | Host + Docker Compose（MySQL / Redis / Mailpit）、Turnstile mock、fixture、多实例验收与排障 |
 | [交付实践与团队组织](docs/delivery-model-comparison-au-us-cn.md) | 团队 ownership、Discovery / Alpha / Beta、Sprint 与交付协作建议 |
@@ -119,6 +143,6 @@ flowchart LR
     model --> detail["进入与浏览相同的门店和菜品详情"]
 ```
 
-首轮是单人、单店、单渠道选餐，使用一个 provider 和一个 model。门店概览和聊天是同一 AI 服务的两个任务，页面不提供 model、Persona 或 Skill 切换。上线前仍按可审核质量发布（MVP 最小发布量级 5–10 家审核通过门店、30–50 个 MenuItems；本机已完成 Kingsford + Kensington 99 家门店的原始采集与 722 张菜单图 CV/OCR `DRAFT` 标注，详见 [已采集数据格式规范](docs/collected-data-spec.md) 与 [已标注数据与 CV 识别规范](docs/annotated-data-spec.md)）。多模型比较、收藏、多人点菜、站内下单、全自动无人审核发布、embedding、复杂 LangGraph、Live2D 和 3D 留在后续 backlog。
+首轮是单人、单店、单渠道选餐，使用一个 provider 和一个 model。门店概览和聊天是同一 AI 服务的两个任务，页面不提供 model、Persona 或 Skill 切换。上线前仍按可审核质量发布（MVP 最小发布量级 5–10 家审核通过门店、30–50 个 MenuItems；本机已完成 Kingsford + Kensington 99 家门店的原始采集、722 张菜单图 CV/OCR `DRAFT` 标注与纯本地 V4 忌口/过敏原数据挖掘，详见 [已采集数据格式规范](docs/collected-data-spec.md)、[已标注数据与 CV 识别规范](docs/annotated-data-spec.md) 与 [数据挖掘与忌口过敏原增强规范（V4）](docs/data-mining-enrichment-spec.md)）。多模型比较、收藏、多人点菜、站内下单、全自动无人审核发布、embedding、复杂 LangGraph、Live2D 和 3D 留在后续 backlog。
 
 图使用 Markdown 的 `mermaid` 代码块。GitHub 和 Cursor 预览会直接渲染。

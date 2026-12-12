@@ -1,10 +1,10 @@
 # Large-Lunch-Model：本地开发要求
 
-- 文档版本：v0.4。
-- 更新日期：2026-12-10（Australia/Sydney）。
-- 状态：development contract；仓库内已落盘 Flyway `V1–V3` 迁移脚本、`services/ingestion/` 采集引擎与 `services/annotation/` CV 标注建库管线，但业务 application（Next.js / Spring Boot / FastAPI）、Compose 与 Makefile 仍待实现。
-- 本文中的业务应用目录、环境变量与 commands 是初始化时必须实现和验证的约定，采集与标注 CLI 可在本机直接执行。
-- 上游约定：[User Stories](sprint-1-mvp-and-user-stories.md)、[总体架构](../tech-stack-requirements.md)、[数据要求](data-requirements.md)、[已采集数据格式规范](collected-data-spec.md)、[已标注数据与 CV 识别规范](annotated-data-spec.md)、[VPS 与 Cloudflare 部署要求](deployment-requirements.md)。
+- 文档版本：v0.5。
+- 更新日期：2026-12-12（Australia/Sydney）。
+- 状态：development contract；仓库内已落盘 Flyway `V1–V4` 迁移脚本、`services/ingestion/` 采集引擎、`services/annotation/` CV 标注建库管线与 `services/enrichment/` V4 数据挖掘增强管线（含 64 项 pytest 测试），但业务 application（Next.js / Spring Boot / FastAPI）、Compose 与 Makefile 仍待实现。
+- 本文中的业务应用目录、环境变量与 commands 是初始化时必须实现和验证的约定，采集、标注与挖掘 CLI 可在本机直接执行。
+- 上游约定：[User Stories](sprint-1-mvp-and-user-stories.md)、[总体架构](../tech-stack-requirements.md)、[数据要求](data-requirements.md)、[已采集数据格式规范](collected-data-spec.md)、[已标注数据与 CV 识别规范](annotated-data-spec.md)、[数据挖掘与忌口过敏原增强规范（V4）](data-mining-enrichment-spec.md)、[VPS 与 Cloudflare 部署要求](deployment-requirements.md)。
 
 ## 1. 本地环境要达到什么结果
 
@@ -90,10 +90,11 @@ Docker image 不使用可变 `latest`；CI 与 staging 以同一 lockfile、BOM�
 | 路径 | 内容 | 是否提交 Git |
 | --- | --- | --- |
 | `apps/web/` | Next.js application | 是 |
-| `services/business-api/` | Spring Boot application、Flyway migrations（已含 `V1–V3`） | 是 |
+| `services/business-api/` | Spring Boot application、Flyway migrations（已含 `V1–V4`） | 是 |
 | `services/ai-app/` | FastAPI、provider adapters、AI tests | 是 |
 | `services/ingestion/` | 多区域采集与入库引擎（Playwright + SQLite/MySQL sync，已初始化） | 是 |
 | `services/annotation/` | CV 菜单图识别预处理、菜品类型分类、标注库构建与 QA 校验管线（已初始化） | 是 |
+| `services/enrichment/` | Phase 0 清洗、Tier 1/2 忌口过敏原挖掘、Guard 安全守卫、Reducer 与 64 项测试（已初始化） | 是 |
 | `tools/ingestion/` | 本地 CLI 入口与后续调用 Java API 的 Import client（已初始化） | 是 |
 | `contracts/` | OpenAPI、JSON Schema、contract fixtures | 是 |
 | `data/fixtures/` | Synthetic 或许可允许分发的小型 seed dataset | 是，包含 manifest |

@@ -1,0 +1,338 @@
+# Versioned deterministic rulebook for FSANZ PEAL 12 allergens, 6 proteins, 4 dietary certs,
+# 2 light avoidances (offal, alcohol), 5-level spice, 4-class portion (incl. CATERING),
+# 8 semantic trap anti-pattern masks, and LIKELY_PRESENT-only cuisine priors.
+#
+# Safety invariant: Rules NEVER emit allergen_* = CONFIRMED_ABSENT or cert_{halal,vegan,gluten_free} = CONFIRMED_PRESENT
+# unless explicitly backed by MENU_LABEL evidence (enforced in code by guard.py).
+
+version: "1.2.0"
+
+# ==============================================================================
+# Anti-pattern masks applied BEFORE keyword matching per category (8 semantic traps)
+# ==============================================================================
+masks:
+  egg:
+    - '\begg\s*plant(s)?\b'
+    - '\begg[- ]?free\b'
+    - '\bno\s+egg\b'
+    - '\bvegan\s+(?:garlic\s+|chipotle\s+|spicy\s+)?(aioli|mayo|mayonnaise)\b'
+    - '\b(rice|radish|turnip|taro|fish|prawn|shrimp|crab|lotus)\s+cakes?\b'
+    - '无蛋|免蛋|纯素蛋黄酱|纯素美乃滋|年糕|萝卜糕|芋头糕|鱼饼|虾饼'
+  milk:
+    - '\bcoconut\s+(milk|cream|yoghurt|yogurt|ice\s*cream)\b'
+    - '\bsoy(a)?\s+milk\b'
+    - '\boat\s+milk\b'
+    - '\balmond\s+milk\b'
+    - '\brice\s+milk\b'
+    - '\bpeanut\s+butter\b'
+    - '\bbutter\s*nut\b'
+    - '\bvegan\s+(?:garlic\s+|melted\s+|shredded\s+)?(cheese|cheddar|butter|mayo|cream|mozzarella|feta|parmesan|pizza)\b'
+    - '\b(rice|radish|turnip|taro|fish|prawn|shrimp|crab|lotus)\s+cakes?\b'
+    - '\b(fanta|red\s+bull|monster|schweppes|kirks|soda)\b[^\n]{0,40}\bcream\b'
+    - '\bdairy[- ]?free\b'
+    - '\bmilk[- ]?free\b'
+    - '\bnon[- ]?dairy\b'
+    - '椰奶|椰浆|豆奶|豆浆|燕麦奶|杏仁奶|花生酱|纯?素芝士|纯素披萨|无乳|不含奶|年糕|萝卜糕|芋头糕'
+  fish:
+    - '鱼香'
+    - '\byu\s*xiang\b'
+    - '\bfish[- ]?flavour(?:ed)?\b'
+    - '\bfish[- ]?flavor(?:ed)?\b'
+    - '\bfish\s+fragrant\b'
+    - '\bfish[- ]?free\b'
+    - '\bno\s+fish\b'
+    - '\bvegan\s+fish\b'
+    - '\bvegetarian\s+fish\b'
+  meat_mock:
+    - '\b(vegan|vegetarian|veg\.?|plant[- ]?based|mock|imitation|faux|soya|soy)\s+(?:curry\s+|bbq\s+|roast\s+|crispy\s+|fried\s+|spicy\s+|deluxe\s+)?(beef|pork|chicken|duck|mutton|lamb|bacon|ham|meat|sausage|prawn|prawns|shrimp|fish|char\s+siu)\b'
+    - '\b(beef|pork|chicken|duck|mutton|lamb)\s+flavour(ed)?\s+vegan\b'
+    - '\bquail\s+eggs?\b'
+    - '\b(beef|lamb)\s+ribs?\b'
+    - '鸡腿菇|鸡枞菌|猴头菇|牛油果|羊角包|羊角面包|鹌鹑蛋|鱼腥草|鸡蛋果'
+    - '纯?素[\u4e00-\u9fff]{0,4}?(肉|鸡|鸭|牛|猪|鱼|虾|排骨|叉烧|火腿|培根|羊肉|海鲜)'
+    - '仿荤|植物肉'
+  spice_non_spicy:
+    - '\bhot\s+(chocolate|choc|tea|coffee|latte|mocha|cappuccino|water|milk|drink|beverage|dog|dogs|chips|cake|fudge|apple\s+pie|jam|cross\s+bun|lemon|honey|milo|towel|bar)\b'
+    - '\bhot\s*pot\b'
+    - '\bhot\s+plate\b'
+    - '\bhot\s+stone\b'
+    - '\bserved\s+hot\b'
+    - '\bnon[- ]?spicy\b'
+    - '\bnot\s+spicy\b'
+    - '\bno\s+(chilli|chili|spice)\b'
+    - '不辣|免辣|清汤|微甜|热饮|热茶|热可可|热狗|热牛奶|热豆浆|热巧克力'
+  gluten_negation:
+    - '\bgluten[- ]?free(\s+(soy\s+sauce|noodles?|bread|pasta|bun|base|wrap|option|menu|pizza))?\b'
+    - '\bno\s+gluten\b'
+    - '\b(rice|corn|tapioca|potato|chickpea|gram|almond|coconut|buckwheat)\s+flour\b'
+    - '\b(rice|radish|turnip|taro|fish|prawn|shrimp|crab|lotus)\s+cakes?\b'
+    - '无麸质|米粉|粘米粉|糯米粉|玉米粉|生粉|红薯粉|土豆粉|年糕|萝卜糕|芋头糕'
+  soy_negation:
+    - '\bsoy[- ]?free\b'
+    - '\bno\s+soy\b'
+  peanut_negation:
+    - '\bpeanut[- ]?free\b'
+    - '\bno\s+peanut(s)?\b'
+    - '\bnut[- ]?free\b'
+    - '\bno\s+nuts?\b'
+    - '无花生|免花生|无坚果'
+  tree_nut_negation:
+    - '\bnut[- ]?free\b'
+    - '\btree\s*nut[- ]?free\b'
+    - '\bno\s+nuts?\b'
+    - '\bbutter\s*nut\b'
+    - '\bpeanut(s)?\b'
+    - '\bcoconut\b'
+    - '\b(do|dough)nuts?\b'
+    - '\bwater\s+chestnuts?\b'
+    - '无坚果|免坚果|椰子|椰浆|椰奶|花生|马蹄|荸荠'
+  mollusc_negation:
+    - '\bmarinara\s+sauce\b'
+  sesame_negation:
+    - '\bsesame[- ]?free\b'
+    - '\bno\s+sesame\b'
+  alcohol_negation:
+    - '\bginger\s+beer\b'
+    - '\broot\s+beer\b'
+    - '\bnon[- ]?alcoholic\b'
+    - '\balcohol[- ]?free\b'
+    - '\b0\.0%\b'
+    - '姜汁啤酒|无酒精'
+
+# ==============================================================================
+# 6 Protein presence rules (PRESENT when directly named; LIKELY_PRESENT via secondary)
+# ==============================================================================
+proteins:
+  protein_pork:
+    present:
+      - '\b(pork|bacon|ham|prosciutto|pepperoni|salami|pancetta|chorizo|char\s*siu|siu\s*yuk|chashu|chasu|tonkotsu|sparerib|spare\s*ribs?|pork\s*ribs?|pork\s*belly|pork\s*chop|pork\s*mince|pork\s*floss|lap\s*cheong|sausage\s+pork|kransky|gammon|lard|pulled\s+pork|crispy\s+pork|roast\s+pork|bbq\s+pork|sweet\s*(?:&|and)\s*sour\s*pork|katsu\s+pork|tonkatsu|babi)\b'
+      - '猪肉|五花肉|(?<!牛)(?<!羊)排骨|猪排|猪扒|叉烧|烧肉|培根|火腿|腊肉|腊肠|红烧肉|回锅肉|糖醋里脊|锅包肉|梅菜扣肉|卤肉|肉末|肉丝|肉片|小炒肉|辣椒炒肉|猪蹄|猪脚|蹄花|猪手|猪耳|猪肚|肥肠|大肠|猪肝|猪心|猪腰|猪血|里脊|肉夹馍|咕噜肉|古老肉|台湾烤肠|脆皮肠|烤肠|肉丸子|四喜丸子|小笼包|生煎包|叉烧包|扣肉|把子肉|杀猪菜'
+    likely:
+      - '\b(xiao\s*long\s*bao|sheng\s*jian|wonton|wanton|siu\s*mai|shumai|sausage|meatball|meatballs|hot\s*dog|carbonara|bolognese|ragu|lasagne|lasagna|gyoza|dim\s*sim|banh\s*mi\s+classic)\b'
+      - '鱼香茄子|鱼香肉丝|麻婆豆腐|蚂蚁上树|干煸四季豆|蒜泥白肉|京酱肉丝|木须肉|锅贴|馄饨|云吞|抄手'
+  protein_beef:
+    present:
+      - '\b(beef|steak|wagyu|angus|brisket|sirloin|rib\s*eye|scotch\s+fillet|rump|t-bone|porterhouse|veal|rendang|sapi|babat|oxtail|sop\s+buntut|beef\s+ball|bakso|baso|gyudon|bulgogi|galbi|kalbi|short\s+rib|corned\s+beef|pastrami|bresaola|hamburger|cheeseburger|quarter\s+pounder|big\s+mac|smash\s+burger)\b'
+      - '牛肉|牛腩|牛排|牛柳|肥牛|雪花牛|和牛|牛筋|牛肚|牛百叶|牛杂|牛舌|牛尾|牛腱|牛骨|牛肉丸|酱牛肉|卤牛肉|水煮牛肉|小炒黄牛肉|酸汤肥牛|滑蛋牛肉|黑椒牛肉|蒙古牛肉|干炒牛河|牛肉面|牛肉粉'
+    likely:
+      - '\b(pho\s+bo|bun\s+bo|bolognese|ragu|meat\s+lovers)\b'
+  protein_chicken:
+    present:
+      - '\b(chicken|ayam|karaage|katsu\s+chicken|chicken\s+katsu|teriyaki\s+chicken|butter\s+chicken|tikka|tandoori\s+chicken|gai\s+yaang|satay\s+chicken|mcchicken|mcspicy|nuggets?|drumsticks?|drumettes?|wingettes?|(?:chicken|fried|crispy|buffalo|bbq|spicy|hot|glazed|southern)\s+wings?|schnitzel|parmigiana|parma|popcorn\s+chicken|boneless\s+chicken|oyakodon|yakitori|hainanese|kfc|zinger|peri\s+peri|ogalo|charcoal\s+chicken)\b'
+      - '鸡肉|鸡翅|鸡腿|鸡排|鸡扒|鸡丁|鸡球|鸡片|鸡块|鸡米花|鸡柳|炸鸡|烤鸡|烧鸡|白切鸡|口水鸡|椒麻鸡|辣子鸡|宫保鸡丁|大盘鸡|黄焖鸡|三杯鸡|手撕鸡|盐酥鸡|脆皮鸡|山东鸡|走地鸡|乌鸡|老母鸡|鸡爪|凤爪|鸡胗|鸡心|椰子鸡|海南鸡|咖喱鸡|奶油鸡|照烧鸡|柠檬鸡|蜜糖鸡|左宗棠鸡'
+    likely: []
+  protein_lamb_goat:
+    present:
+      - '\b(lamb|mutton|goat|kambing|kofta|lamb\s+shank|lamb\s+cutlet|lamb\s+chop|lamb\s+skewer|rogan\s+josh|doner\s+lamb|souvlaki\s+lamb)\b'
+      - '羊肉|羊排|羊腿|羊蝎子|羊杂|羊肚|羊腰|羊肉串|孜然羊肉|葱爆羊肉|手抓羊肉|烤全羊|山羊|绵羊|羊腩'
+    likely:
+      - '\b(kebab|shawarma|hsp|halal\s+snack\s+pack|snack\s+pack)\b'
+  protein_seafood:
+    present:
+      - '\b(fish|silverfish|whitefish|catfish|swordfish|monkfish|flathead|salmon|tuna|barramundi|cod|snapper|whiting|basa|tilapia|mackerel|sardine|anchovy|anchovies|eel|unagi|kingfish|hiramasa|yellowtail|hamachi|trout|whitebait|ikan|teri|filet-o-fish|prawn|prawns|shrimp|king\s+prawn|lobster|crab|soft\s+shell\s+crab|mud\s+crab|crayfish|yabby|scampi|ebi|squid|calamari|calamary|octopus|takoyaki|cuttlefish|scallop|scallops|mussel|mussels|clam|clams|oyster|oysters|abalone|pipis?|seafood|sashimi|chirashi|pempek|otak|ikan\s+bilis|belacan|terasi|fish\s+ball|fish\s+cake|fish\s+tofu|lobster\s+ball|chikuwa|crab\s+stick|surimi|caviar|tobiko|masago|ikura|roe|jellyfish)\b'
+      - '海鲜|银鱼|白饭鱼|鱼片|鱼柳|烤鱼|水煮鱼|酸菜鱼|清蒸鱼|松鼠鱼|剁椒鱼头|鱼头|三文鱼|金枪鱼|鳗鱼|带鱼|黄花鱼|星斑|鳕鱼|鲈鱼|石斑|鱼蛋|鱼丸|鱼豆腐|鱼皮|鱼籽|虾|大虾|明虾|虾仁|虾饺|虾球|龙虾|澳龙|小龙虾|蟹|螃蟹|泥蟹|软壳蟹|蟹排|蟹柳|鱿鱼|鲜鱿|墨鱼|章鱼|八爪鱼|带子|扇贝|生蚝|牡蛎|蛤蜊|花甲|蛏子|青口|鲍鱼|海参|海蜇|田螺|螺蛳|刺身|寿司鱼|竹轮'
+    likely: []
+  protein_other_poultry:
+    present:
+      - '\b(duck|roast\s+duck|peking\s+duck|bbq\s+duck|bebek|quail|turkey|goose|foie\s+gras|pigeon|squab|rabbit)\b'
+      - '鸭肉|烤鸭|烧鸭|卤鸭|盐水鸭|啤酒鸭|老鸭|鸭舌|鸭脖|鸭翅|鸭掌|鸭血|鸭肠|鸭头|鹅肉|鹅肝|烧鹅|乳鸽|鹌鹑|火鸡|兔肉|尖椒兔|小煎兔|冷吃兔'
+    likely: []
+
+# ==============================================================================
+# 12 FSANZ PEAL Allergens (positive detection rules; NEVER emits CONFIRMED_ABSENT)
+# ==============================================================================
+allergens:
+  allergen_peanut:
+    confirmed:
+      - '\b(peanut|peanuts|satay|sate|gado\s*gado|ketoprak|pecel|kung\s+pao|kacang|peanut\s+butter|peanut\s+sauce|crushed\s+peanuts?)\b'
+      - '花生|花生酱|花生碎|花生米|沙嗲|沙茶|宫保'
+    likely:
+      - '\b(pad\s+thai|som\s+tum|papaya\s+salad|dan\s*dan|sayur\s+asem|banh\s+xeo|vermicelli\s+salad|bun\s+thit\s+nuong|siomay|batagor)\b'
+      - '担担面|口水鸡|夫妻肺片|凉拌|麻辣拌|热干面|棒棒鸡|红油抄手'
+  allergen_tree_nut:
+    confirmed:
+      - '\b(cashew|cashews|almond|almonds|walnut|walnuts|pistachio|pistachios|hazelnut|hazelnuts|macadamia|pecan|pecans|pine\s*nut|pine\s*nuts|brazil\s+nut|chestnut|chestnuts|praline|nutella|baklava|pesto|korma|marzipan|frangipane|mixed\s+nuts?|roasted\s+nuts?|\bnuts?)\b'
+      - '腰果|杏仁|核桃|开心果|榛子|夏威夷果|松子|碧根果|板栗|栗子|坚果|核桃仁|腰果虾|腰果鸡'
+    likely:
+      - '\b(massaman|biryani|shahi|navratan|malai\s+kofta|brownie|fudge\s+cake)\b'
+  allergen_milk:
+    confirmed:
+      - '\b(milk|cheese|cheddar|mozzarella|parmesan|parmigiano|feta|haloumi|halloumi|ricotta|brie|camembert|gorgonzola|burrata|mascarpone|paneer|cream|creamy|butter|buttered|ghee|yoghurt|yogurt|tzatziki|raita|ayran|lassi|condensed\s+milk|evaporated\s+milk|ice\s*cream|gelato|cheesecake|tiramisu|panna\s+cotta|custard|bechamel|alfredo|carbonara|latte|cappuccino|flat\s+white|milkshake|thickshake|milk\s+tea|teh\s+tarik|soda\s+susu|es\s+teler|es\s+campur|es\s+alpukat|es\s+duren|butter\s+chicken|cheesy|cheeseburger|quattro\s+formaggi|lasagne|lasagna|margherita|pizza|mac\s*(?:&|and)\s*cheese|sour\s+cream|cream\s+cheese|whipped\s+cream|affogato|soft\s+serve|milo|calpis|milkis|yakult|kulfi|gulab\s+jamun|cheese\s+naan|garlic\s+butter)\b'
+      - '牛奶|芝士|奶酪|起司|奶油|黄油|牛油|炼乳|酸奶|奶茶|双皮奶|冰淇淋|雪糕|奶昔|布丁|芝士鱼豆腐|奶盖|芝士棒|奶油鸡|奶油蘑菇|芝士焗|焗饭|披萨|千层面'
+    likely:
+      - '\b(croissant|muffin|cake|brownie|pancake|waffle|martabak\s+manis|roti\s+canai|naan|garlic\s+bread|parmigiana|parma|nachos|quesadilla|burrito\s+bowl|mornay|gratin|boscaiola|risotto|gnocchi)\b'
+      - '蛋糕|蛋挞|松饼|华夫饼|可颂|牛角包|蒜蓉面包'
+  allergen_egg:
+    confirmed:
+      - '\b(egg|eggs|omelette|omelet|frittata|scrambled|poached|fried\s+egg|boiled\s+egg|soft\s+boiled|soy\s+egg|ajitsuke|nitamago|tamago|quail\s+egg|salted\s+egg|century\s+egg|preserved\s+egg|egg\s+noodle|egg\s+noodles|egg\s+tart|egg\s+drop|mayo|mayonnaise|aioli|hollandaise|tartare|caesar|carbonara|oyakodon|omurice|katsudon|katsu\s+donburi|karaage\s+donburi|pad\s+thai|pad\s+see\s+ew|nasi\s+goreng|mie\s+goreng|char\s+kway\s+teow|fried\s+rice|martabak\s+telur|telur|egg\s+roll)\b'
+      - '鸡蛋|滑蛋|炒蛋|煎蛋|荷包蛋|卤蛋|茶叶蛋|溏心蛋|皮蛋|咸蛋|咸蛋黄|鹌鹑蛋|蛋花|蛋挞|蛋卷|蛋饼|蛋炒饭|番茄炒蛋|西红柿炒鸡蛋|韭菜鸡蛋|蛋黄|蛋奶|蛋面|伊面|玉子烧|美乃滋|蛋黄酱|亲子丼'
+    likely:
+      - '\b(ramen|wonton|dumpling|cake|muffin|brownie|pancake|waffle|tiramisu|brioche|katsu|schnitzel|tempura|battered|croquette|korokke|choux|profiterole|martabak\s+manis|fresh\s+pasta|gnocchi|banh\s+mi)\b'
+      - '蛋糕|华夫|松饼|炸猪排|天妇罗|天妇罗|烤冷面'
+  allergen_sesame:
+    confirmed:
+      - '\b(sesame|tahini|hummus|hommus|baba\s+ghanouj|baba\s+ganoush|zaatar|za''atar|halva|gomaae|goma|sesame\s+oil|sesame\s+ball|sesame\s+seeds?|sesame\s+pockets?|sesame\s+bun)\b'
+      - '芝麻|芝麻酱|麻酱|芝麻油|香油|芝麻球|白芝麻|黑芝麻|烧饼|热干面'
+    likely:
+      - '\b(bibimbap|japchae|bulgogi|teriyaki|tan\s*tan|dan\s*dan|poke|seaweed\s+salad|edamame|sushi\s+roll|california\s+roll|korean\s+fried\s+chicken|cold\s+noodle|smashed\s+cucumber|mala\s+tang|malatang|ma\s+la\s+tang)\b'
+      - '麻辣烫|麻辣拌|麻辣香锅|口水鸡|拍黄瓜|凉皮|烤串|石锅拌饭|海草沙拉|冷面'
+  allergen_fish:
+    confirmed:
+      - '\b(fish|silverfish|whitefish|catfish|swordfish|monkfish|flathead|salmon|tuna|barramundi|cod|snapper|whiting|basa|tilapia|mackerel|sardine|anchovy|anchovies|eel|unagi|kingfish|hiramasa|yellowtail|hamachi|trout|whitebait|ikan|teri|filet-o-fish|fish\s+sauce|nuoc\s+mam|nam\s+pla|bonito|dashi|katsuobushi|worcestershire|caesar|pempek|fish\s+ball|fish\s+cake|fish\s+tofu|chikuwa|surimi|crab\s+stick|tobiko|masago|ikura|caviar|roe|ikan\s+bilis)\b'
+      - '银鱼|白饭鱼|鱼片|鱼柳|烤鱼|水煮鱼|酸菜鱼|清蒸鱼|松鼠鱼|剁椒鱼头|鱼头|三文鱼|金枪鱼|鳗鱼|带鱼|黄花鱼|星斑|鳕鱼|鲈鱼|石斑|鱼蛋|鱼丸|鱼豆腐|鱼皮|鱼籽|鱼露|柴鱼|木鱼花|竹轮|蟹柳|蟹排|鳗鱼饭'
+    likely:
+      - '\b(pad\s+thai|pad\s+see\s+ew|pad\s+kee\s+mao|green\s+curry|red\s+curry|panang|massaman|tom\s+yum|tom\s+kha|som\s+tum|larb|laab|pho|bun\s+bo|bun\s+cha|laksa|kimchi|miso\s+soup|takoyaki|okonomiyaki|oden|udon|ramen)\b'
+      - '冬阴功|青木瓜|泰式|越南河粉|关东煮|味增汤|味噌汤|章鱼小丸子|泡菜|叻沙'
+  allergen_crustacea:
+    confirmed:
+      - '\b(prawn|prawns|shrimp|king\s+prawn|tiger\s+prawn|ebi|lobster|crab|soft\s+shell\s+crab|mud\s+crab|crayfish|yabby|scampi|shrimp\s+paste|belacan|belachan|terasi|krill|prawn\s+cracker|prawn\s+toast|har\s+gow|lobster\s+ball|tom\s+yum\s+kung)\b'
+      - '虾|大虾|明虾|虾仁|虾饺|虾球|虾片|虾酱|龙虾|澳龙|小龙虾|蟹|螃蟹|泥蟹|软壳蟹|虾滑|龙虾丸|鱼皮虾饺|咸鱼虾'
+    likely:
+      - '\b(seafood|laksa|char\s+kway\s+teow|sambal|nasi\s+goreng|mee\s+goreng|lontong\s+sayur|kangkung\s+belacan|pad\s+thai|siu\s+mai|shumai|wonton|tom\s+yum)\b'
+      - '海鲜|叻沙|马拉盏|炒粿条'
+  allergen_mollusc:
+    confirmed:
+      - '\b(squid|calamari|calamary|octopus|takoyaki|cuttlefish|scallop|scallops|mussel|mussels|clam|clams|oyster|oysters|oyster\s+sauce|abalone|pipis?|snail|escargot|cockle|conch|whelk)\b'
+      - '鱿鱼|墨鱼|章鱼|八爪鱼|带子|扇贝|生蚝|牡蛎|蚝油|蛤蜊|花甲|蛏子|青口|鲍鱼|田螺|螺蛳|海螺|鲜鱿|章鱼小丸子'
+    likely:
+      - '\b(seafood|stir[- ]?fry\s+vegetables?|chinese\s+broccoli|gai\s+lan|bok\s+choy|choy\s+sum|xo\s+sauce|marinara|frutti\s+di\s+mare)\b'
+      - '海鲜|XO酱|炒时蔬'
+  allergen_soy:
+    confirmed:
+      - '\b(soy|soya|soybean|soy\s+sauce|shoyu|tamari|teriyaki|tofu|bean\s*curd|beancurd|tahu|tempe|tempeh|edamame|miso|natto|yuba|hoisin|black\s+bean|doubanjiang|fermented\s+bean|kecap\s+manis|soy\s+milk|soya\s+milk|agedashi|mapo\s+tofu|tau\s+pok)\b'
+      - '大豆|黄豆|毛豆|豆腐|豆干|豆皮|腐竹|千页豆腐|鱼豆腐|豆泡|油豆腐|豆浆|豆奶|豆花|酱油|生抽|老抽|豉油|豆豉|豆瓣酱|甜面酱|海鲜酱|味增|味噌|照烧|纳豆|麻婆豆腐|臭豆腐|皮蛋豆腐|老干妈|腐乳'
+    likely:
+      - '\b(chow\s+mein|fried\s+rice|pad\s+see\s+ew|stir[- ]?fry|stir\s+fried|char\s+siu|braised|ramen|udon|gyoza|dumpling|spring\s+roll|dim\s+sim|sushi|bibimbap|bulgogi|nasi\s+goreng|mie\s+goreng|bakmie|ayam\s+kalasan|ayam\s+bakar|laksa|mala)\b'
+      - '炒面|炒饭|炒河粉|红烧|卤|干煸|小炒|宫保|鱼香|回锅肉|水煮|拉面|饺子|包子|烧烤|麻辣烫'
+  allergen_lupin:
+    confirmed:
+      - '\b(lupin|lupini)\b'
+      - '羽扇豆'
+    likely: []
+  allergen_wheat:
+    confirmed:
+      - '\b(wheat|flour|bread|toast|toastie|bun|buns|burger|sandwich|sub|footlong|6-inch|baguette|banh\s+mi|ciabatta|focaccia|panini|brioche|croissant|wrap|wraps|pita|flatbread|tortilla|burrito|quesadilla|naan|roti|paratha|chapati|manoush|manoushe|pizza|calzone|pasta|spaghetti|fettuccine|penne|rigatoni|linguine|tagliatelle|ravioli|lasagne|lasagna|gnocchi|macaroni|ramen|udon|chow\s+mein|lo\s+mein|hokkien|egg\s+noodle|wheat\s+noodle|hand\s+pulled\s+noodle|knife\s+cut|bakmie|bakmi|mie\s+goreng|dumpling|dumplings|gyoza|wonton|wanton|xiao\s+long\s+bao|bao|baozi|mantou|pancake|scallion\s+pancake|jianbing|spring\s+roll|samosa|curry\s+puff|tempura|katsu|schnitzel|parmigiana|battered|crumbed|nuggets?|garlic\s+bread|cake|muffin|cookie|cookies|brownie|waffle|churro|churros|baklava|donuts?|doughnut|pastry|pastries|martabak|seitan|gluten\s+puffs?|couscous|bulgur|tabouli|tabbouleh|panko|breadcrumbs?|fried\s+chicken|karaage|popcorn\s+chicken|onion\s+rings?)\b'
+      - '小麦|面粉|面包|吐司|汉堡|三明治|卷饼|法棍|披萨|比萨|意面|意大利面|千层面|拉面|牛肉面|小面|拌面|汤面|炒面|刀削面|烩面|炸酱面|担担面|乌冬|热干面|冷面|烤冷面|油泼面|燃面|伊面|饺子|水饺|煎饺|锅贴|小笼包|生煎|包子|馒头|花卷|馄饨|云吞|抄手|烧麦|葱油饼|手抓饼|煎饼|馅饼|韭菜盒子|肉夹馍|馕|春卷|炸猪排|鸡排|天妇罗|蛋糕|饼干|蛋挞|华夫|松饼|可颂|油条|面筋|烤麸'
+    likely:
+      - '\b(soy\s+sauce|teriyaki|hoisin|oyster\s+sauce|kebab|shawarma|gravy|japanese\s+curry|katsu\s+curry|karaage\s+curry|takoyaki|dim\s+sim)\b'
+      - '酱油|生抽|老抽|照烧|咖喱猪排|章鱼小丸子'
+  allergen_gluten:
+    confirmed:
+      - '\b(gluten|wheat|barley|rye|oats?|oatmeal|malt|beer|lager|ale|stout|bread|toast|toastie|bun|buns|burger|sandwich|sub|footlong|6-inch|baguette|banh\s+mi|ciabatta|focaccia|panini|brioche|croissant|wrap|wraps|pita|flatbread|tortilla|burrito|quesadilla|naan|roti|paratha|manoush|manoushe|pizza|calzone|pasta|spaghetti|fettuccine|penne|rigatoni|linguine|tagliatelle|ravioli|lasagne|lasagna|gnocchi|ramen|udon|chow\s+mein|lo\s+mein|hokkien|egg\s+noodle|wheat\s+noodle|hand\s+pulled\s+noodle|knife\s+cut|bakmie|bakmi|mie\s+goreng|dumpling|dumplings|gyoza|wonton|wanton|xiao\s+long\s+bao|bao|baozi|mantou|pancake|scallion\s+pancake|jianbing|spring\s+roll|samosa|curry\s+puff|tempura|katsu|schnitzel|parmigiana|battered|crumbed|nuggets?|garlic\s+bread|cake|muffin|cookie|cookies|brownie|waffle|churro|churros|baklava|pastry|martabak|seitan|couscous|bulgur|tabouli|tabbouleh|panko|fried\s+chicken|karaage|popcorn\s+chicken|onion\s+rings?)\b'
+      - '麸质|小麦|大麦|燕麦|啤酒|面粉|面包|吐司|汉堡|三明治|卷饼|法棍|披萨|比萨|意面|意大利面|千层面|拉面|牛肉面|小面|拌面|汤面|炒面|刀削面|烩面|炸酱面|担担面|乌冬|热干面|冷面|烤冷面|油泼面|燃面|伊面|饺子|水饺|煎饺|锅贴|小笼包|生煎|包子|馒头|花卷|馄饨|云吞|抄手|烧麦|葱油饼|手抓饼|煎饼|馅饼|韭菜盒子|肉夹馍|馕|春卷|炸猪排|鸡排|天妇罗|蛋糕|饼干|蛋挞|华夫|松饼|可颂|油条|面筋|烤麸'
+    likely:
+      - '\b(soy\s+sauce|teriyaki|hoisin|oyster\s+sauce|kebab|shawarma|gravy|japanese\s+curry|katsu\s+curry|karaage\s+curry|takoyaki|dim\s+sim)\b'
+      - '酱油|生抽|老抽|照烧|咖喱猪排|章鱼小丸子'
+
+# ==============================================================================
+# Light avoidances (Opus §4.3: ONLY offal & alcohol; allium/coriander left to keyword search)
+# ==============================================================================
+avoidances:
+  has_offal:
+    present:
+      - '\b(offal|tripe|babat|intestine|chitterlings?|liver|foie\s+gras|kidney|heart|gizzard|gizzards?|tongue|duck\s+tongue|ox\s+tongue|beef\s+tongue|tendon|beef\s+tendon|trotter|trotters?|pig\s+feet|chicken\s+feet|duck\s+feet|blood\s+curd|duck\s+blood|pork\s+blood|paru|lung|ati\s+ampla|brain|stomach|pork\s+ear|pig\s+ear|snout|bone\s+marrow)\b'
+      - '内脏|肥肠|大肠|小肠|猪肠|鸭肠|鹅肠|毛肚|百叶|牛百叶|牛肚|猪肚|羊肚|肚丝|黄喉|腰花|猪腰|羊腰|猪肝|鸡肝|鸭肝|猪心|鸡心|鸡胗|鸭胗|鸡爪|凤爪|鸭掌|猪蹄|猪脚|蹄花|猪手|猪耳|鸭舌|牛舌|牛筋|蹄筋|鸭血|猪血|血旺|毛血旺|牛杂|羊杂|杂碎|脑花|猪脑'
+    likely:
+      - '\b(soto\s+babat|bun\s+bo\s+hue|pho\s+dac\s+biet|special\s+beef\s+pho)\b'
+  has_alcohol:
+    present:
+      - '\b(beer|lager|ale|stout|ipa|asahi|tsingtao|singha|chang\s+beer|bintang|corona|heineken|carlton|vb|great\s+northern|tiger\s+beer|sake|soju|shochu|umeshu|yuzushu|chuhai|plum\s+wine|red\s+wine|white\s+wine|rose\s+wine|champagne|prosecco|sparkling\s+wine|vodka|whisky|whiskey|gin|rum|tequila|bourbon|brandy|cognac|cocktail|margarita|mojito|spritz|highball|cider|somersby|vodka\s+sauce|penne\s+alla\s+vodka|red\s+wine\s+jus|drunken\s+chicken|shaoxing|rice\s+wine|beer\s+battered|rum\s+raisin|tiramisu)\b'
+      - '啤酒|清酒|烧酒|米酒|梅酒|红酒|白酒|葡萄酒|黄酒|花雕|绍兴酒|醉鸡|醉虾|啤酒鸭|威士忌|鸡尾酒|朗姆|伏特加|提拉米苏|纯米吟酿|吟酿|大吟酿|生啤|扎啤|果酒'
+    likely: []
+
+# ==============================================================================
+# Spice level & adjustability rules
+# ==============================================================================
+spice:
+  adjustable:
+    - '\b(mild|medium|hot)\s*/\s*(mild|medium|hot)\b'
+    - '\b(spicy\s+or\s+no\s+spicy|spicy\s+or\s+non[- ]?spicy|choice\s+of\s+spic|spice\s+level|selectable\s+spic|mild\s+to\s+hot|can\s+be\s+made\s+mild)\b'
+    - '微辣.*中辣|中辣.*重辣|重辣.*微辣|辣度可选|可选辣|辣或不辣|免辣|可不辣|加辣|爆辣可选'
+  hot:
+    - '\b(extra\s+spicy|very\s+spicy|super\s+spicy|fiery|vindaloo|buldak|ghost\s+pepper|habanero|carolina\s+reaper|numbing\s+spicy|ma\s*la\b|mala\b|sichuan\s+boiled|water\s+boiled|jungle\s+curry|pad\s+cha|hot\s+chili|hot\s+chilli|triple\s+chilli|🌶️🌶️🌶️)\b'
+    - '特辣|重辣|爆辣|超辣|变态辣|麻辣|水煮鱼|水煮牛肉|水煮肉片|毛血旺|辣子鸡|剁椒|泡椒|野山椒|小米椒|尖椒|双椒|火爆|香辣烤鱼|干锅|酸辣粉|螺蛳粉|红油|藤椒|椒麻|川椒|重庆小面|新疆炒米粉'
+  medium:
+    - '\b(spicy|chilli|chili|jalapeno|jalapeño|szechuan|sichuan|hunan|balado|rica|sambal|penyet|geprek|tom\s+yum|pad\s+kee\s+mao|drunken\s+noodle|green\s+curry|red\s+curry|panang|diavola|arrabbiata|peri\s+peri|buffalo|gochujang|kimchi|tteokbokki|laksa|madras|jalfrezi|curry\s+hot|mcspicy|hot\s+and\s+spicy|hot\s*&\s*spicy|🌶|中辣)\b'
+    - '中辣|香辣|酸辣|辣炒|辣椒|青椒炒肉|辣白菜|泡菜|冬阴功|叻沙|咖喱辣|黑椒辣|川味|湘味|口水鸡|夫妻肺片|麻婆豆腐|回锅肉|鱼香|宫保'
+  mild:
+    - '\b(mild\s+spic|mild\s+chill|mild\s+curry|slightly\s+spicy|hint\s+of\s+chilli|sweet\s+chilli|sweet\s+chili|massaman|yellow\s+curry|butter\s+chicken|tikka\s+masala|korma|black\s+pepper|white\s+pepper|peppercorn|garam\s+masala|five\s+spice|spiced|微辣)\b'
+    - '微辣|少辣|微麻|甜辣|黑椒|胡椒|五香|咖喱'
+  none_explicit:
+    - '\b(non[- ]?spicy|not\s+spicy|no\s+chilli|no\s+chili|mild\s+clear|clear\s+broth|original\s+flavour|plain\s+rice|steamed\s+rice)\b'
+    - '不辣|免辣|清汤|原味|清炒|白灼|清蒸'
+
+# ==============================================================================
+# Portion class rules (SINGLE / SHARED_MULTI / CATERING / UNKNOWN — Opus §4.3)
+# ==============================================================================
+portion:
+  catering:
+    - '\b(for\s+(?:[6-9]|[1-9]\d)\b|tray\s+for\s+\d+|catering|party\s+tray|party\s+platter|party\s+pack|event\s+pack|\b(?:1[5-9]|[2-9]\d)\s*(?:x|pcs|pieces|wraps|skewers|rolls|wings|nuggets|tenders|people|ppl)\b|whole\s+roasted\s+lamb|banquet\s+for\s+(?:[6-9]|[1-9]\d))'
+    - '(?:六|6|八|8|十|10|十二|12)人(?:套)?餐|派对拼盘|团餐|聚会桶'
+  shared_multi:
+    - '\b(for\s+(?:two|three|four|five|2|3|4|5)\b|couple\s+pack|family\s+(?:meal|pack|box|feast|deal|bucket|platter|bundle)|banquet|feast\s+for|share\s+pack|sharing\s+platter|munch\s+box|whole\s+(?:duck|chicken|fish|lobster|crab|mud\s+crab|coral\s+cod)|half\s+duck|1\s+dozen|12\s*pcs\s+wings|20\s*pcs|24\s*pcs|friends\s+fiesta|set\s+for\s+\d|combo\s+for\s+\d|2\s*ways|two\s+ways|grilled\s+whole\s+fish)\b'
+    - '二人|双人|两人|三人|四人|五人|家庭(?:餐|套餐|桶)|情侣(?:餐|套餐)|整只|全鸡|烤全鱼|烤鱼|整条|澳龙|泥蟹|星斑鱼|两吃|大份拼盘|全家福|合家欢'
+  single_dish_types:
+    - NOODLES
+    - RICE_BOWL
+    - BURGER_SANDWICH_WRAP
+    - CURRY
+    - SALAD_LIGHT
+    - BEVERAGE
+    - DESSERT
+    - ADDON_SIDE
+    - SUSHI_SASHIMI
+
+# ==============================================================================
+# Cuisine priors (STRICTLY LIKELY_PRESENT ONLY — never CONFIRMED_PRESENT/ABSENT)
+# ==============================================================================
+cuisine_priors:
+  - dish_pattern: '\bpad\s+thai\b'
+    attrs:
+      allergen_peanut: LIKELY_PRESENT
+      allergen_fish: LIKELY_PRESENT
+      allergen_egg: LIKELY_PRESENT
+  - dish_pattern: '\b(green|red|panang|massaman|yellow)\s+curry\b'
+    cuisines: [THAI]
+    attrs:
+      allergen_fish: LIKELY_PRESENT
+  - dish_pattern: '\blaksa\b'
+    attrs:
+      allergen_crustacea: LIKELY_PRESENT
+      allergen_fish: LIKELY_PRESENT
+  - dish_pattern: '\b(pho|phở|bun\s+bo)\b'
+    attrs:
+      allergen_fish: LIKELY_PRESENT
+  - dish_pattern: '\b(ramen|tonkotsu|shoyu\s+ramen|miso\s+ramen|tsukemen)\b'
+    attrs:
+      allergen_wheat: LIKELY_PRESENT
+      allergen_gluten: LIKELY_PRESENT
+      allergen_soy: LIKELY_PRESENT
+  - dish_pattern: '\b(carbonara|alfredo|lasagne|lasagna|quattro\s+formaggi)\b'
+    attrs:
+      allergen_milk: LIKELY_PRESENT
+      allergen_wheat: LIKELY_PRESENT
+      allergen_gluten: LIKELY_PRESENT
+  - dish_pattern: '\b(mapo\s+tofu|麻婆豆腐)\b'
+    attrs:
+      allergen_soy: LIKELY_PRESENT
+  - dish_pattern: '\b(malatang|ma\s*la\s*tang|麻辣烫|麻辣拌)\b'
+    attrs:
+      allergen_sesame: LIKELY_PRESENT
+      allergen_peanut: LIKELY_PRESENT
+      allergen_soy: LIKELY_PRESENT
+  - dish_pattern: '\b(satay|sate|沙嗲)\b'
+    attrs:
+      allergen_peanut: LIKELY_PRESENT
+  - dish_pattern: '\b(butter\s+chicken|tikka\s+masala|korma|paneer)\b'
+    attrs:
+      allergen_milk: LIKELY_PRESENT
+  - dish_pattern: '\b(nasi\s+goreng|mie\s+goreng|char\s+kway\s+teow)\b'
+    attrs:
+      allergen_soy: LIKELY_PRESENT
+      allergen_egg: LIKELY_PRESENT
+      allergen_crustacea: LIKELY_PRESENT
+  - dish_pattern: '\b(banh\s+mi|bánh\s+mì)\b'
+    attrs:
+      allergen_wheat: LIKELY_PRESENT
+      allergen_gluten: LIKELY_PRESENT
+      allergen_egg: LIKELY_PRESENT

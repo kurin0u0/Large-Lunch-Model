@@ -131,6 +131,47 @@ def main() -> int:
         "delivery_ubereats",
         "dine_in_google_maps",
     ]
+    v4_tables = [
+        "channel_fee_observation",
+        "mining_run",
+        "item_attribute_evidence",
+        "dish_filter_facets",
+        "restaurant_profile",
+        "restaurant_review_features",
+    ]
+    existing_tables = {r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    has_v4 = all(t in existing_tables for t in v4_tables)
+    if has_v4:
+        tables = tables + v4_tables
+
+    # P0-1: Report V3 -> V1 canonical mapping completeness
+    d_tot = cur.execute("SELECT COUNT(*) FROM dishes").fetchone()[0]
+    d_can = cur.execute("SELECT COUNT(*) FROM dishes WHERE canonical_menu_item_id IS NOT NULL").fetchone()[0]
+    p_tot = cur.execute("SELECT COUNT(*) FROM prices").fetchone()[0]
+    p_can = cur.execute("SELECT COUNT(*) FROM prices WHERE canonical_offer_version_id IS NOT NULL").fetchone()[0]
+    check(d_can > 4000 and p_can > 4000, f"P0-1 V3->V1 mapping coverage: dishes={d_can}/{d_tot} ({d_can/d_tot*100:.1f}%), prices={p_can}/{p_tot} ({p_can/p_tot*100:.1f}%)", failures)
+
+    if has_v4:
+        mig_cnt = cur.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0]
+        check(mig_cnt >= 1, f"P0-7 schema_migrations checksum ledger populated ({mig_cnt} version(s))", failures)
+        bad_abs = cur.execute(
+            """
+            SELECT COUNT(*) FROM item_attribute_evidence
+            WHERE attr_key LIKE 'allergen_%' AND attr_value = 'CONFIRMED_ABSENT'
+              AND evidence_type NOT IN ('MENU_LABEL', 'HUMAN')
+            """
+        ).fetchone()[0]
+        check(bad_abs == 0, f"V4 Guard invariant: 0 unverified CONFIRMED_ABSENT allergens (got {bad_abs})", failures)
+        bad_cert = cur.execute(
+            """
+            SELECT COUNT(*) FROM item_attribute_evidence
+            WHERE attr_key IN ('cert_vegetarian', 'cert_vegan', 'cert_halal', 'cert_gluten_free')
+              AND attr_value = 'CONFIRMED_PRESENT'
+              AND evidence_type NOT IN ('MENU_LABEL', 'HUMAN')
+            """
+        ).fetchone()[0]
+        check(bad_cert == 0, f"V4 Guard invariant: 0 unverified strict dietary certs (got {bad_cert})", failures)
+
     for tbl in tables:
         db_n = cur.execute(f'SELECT COUNT(*) FROM "{tbl}"').fetchone()[0]
         csv_fp = CSV_DIR / f"{tbl}.csv"
@@ -148,7 +189,7 @@ def main() -> int:
         can_tables = {r[0] for r in ccan.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         check(
             all(t in can_tables for t in tables + ["branch", "offer", "menu_image", "merchant_review"]),
-            f"Canonical DB contains all V1+V2+V3 tables ({len(can_tables)} tables)",
+            f"Canonical DB contains all V1+V2+V3{'+V4' if has_v4 else ''} tables ({len(can_tables)} tables)",
             failures,
         )
         ccan.close()

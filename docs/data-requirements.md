@@ -1,10 +1,10 @@
 # Large-Lunch-Model：数据要求
 
-- 版本：v0.4；更新日期：2026-12-10（Australia/Sydney）。
-- 状态：权威 data contract 与验收基线；仓库内已落盘 Flyway `V1–V3` 迁移脚本、采集与 CV 标注管线（本机 `DRAFT` 样本详见 [已采集数据格式规范](collected-data-spec.md) 与 [已标注数据与 CV 识别规范](annotated-data-spec.md)，均 gitignored），Java Admin/Publish API、平台正式授权与线上发布仍待实现。
+- 版本：v0.5；更新日期：2026-12-12（Australia/Sydney）。
+- 状态：权威 data contract 与验收基线；仓库内已落盘 Flyway `V1–V4` 迁移脚本、采集、CV 标注与本地 V4 忌口/过敏原挖掘管线（本机 `DRAFT` 样本详见 [已采集数据格式规范](collected-data-spec.md)、[已标注数据与 CV 识别规范](annotated-data-spec.md) 与 [数据挖掘与忌口过敏原增强规范（V4）](data-mining-enrichment-spec.md)，均 gitignored），Java Admin/Publish API、平台正式授权与线上发布仍待实现。
 - 适用范围：悉尼 CBD 及周边的门店、菜单、渠道报价、来源、审核、发布、推荐证据，以及首轮 Spring Boot 自建账号、会话、私人对话、admission 与 quota ledger。
 - 用户已确认：预算按菜品小计，包含所选规格与必选加料；配送费和平台 service fee 另列，不计入预算。
-- 关联文件：[技术架构](../tech-stack-requirements.md)、[已采集数据格式规范](collected-data-spec.md)、[已标注数据与 CV 识别规范](annotated-data-spec.md)、[VPS 与 Cloudflare 部署要求](deployment-requirements.md)、[本地开发](local-development.md)、[User Stories](sprint-1-mvp-and-user-stories.md)。
+- 关联文件：[技术架构](../tech-stack-requirements.md)、[已采集数据格式规范](collected-data-spec.md)、[已标注数据与 CV 识别规范](annotated-data-spec.md)、[数据挖掘与忌口过敏原增强规范（V4）](data-mining-enrichment-spec.md)、[VPS 与 Cloudflare 部署要求](deployment-requirements.md)、[本地开发](local-development.md)、[User Stories](sprint-1-mvp-and-user-stories.md)。
 
 ## 1. 首阶段交付范围
 

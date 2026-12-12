@@ -1,0 +1,135 @@
+# Versioned deterministic restaurant cuisine taxonomy & curated 99-restaurant mapping
+# Strictly aligns with Opus review §4.3:
+# - 13 canonical cuisine_group enums (NO MULTI_ASIAN; food courts use venue_type_normalized = 'food_court')
+# - sub_cuisine enabled ONLY for CHINESE (7 sub-cuisines); NULL for all other groups
+
+version: "1.0.0"
+
+cuisine_groups:
+  - CHINESE
+  - JAPANESE
+  - KOREAN
+  - THAI
+  - VIETNAMESE
+  - INDONESIAN
+  - MALAYSIAN
+  - SOUTH_ASIAN
+  - MIDDLE_EASTERN
+  - ITALIAN
+  - WESTERN_FAST
+  - PUB_AUSTRALIAN
+  - MEXICAN
+
+chinese_sub_cuisines:
+  - SICHUAN
+  - HUNAN
+  - CANTONESE
+  - NORTHWEST_XINJIANG
+  - DONGBEI_NORTHERN
+  - TAIWANESE_JIANGNAN
+  - CHINESE_GENERAL
+
+# Exact verified mapping for all 99 Kingsford & Kensington restaurants (keyed by exact name_original)
+restaurant_overrides:
+  # --- Kensington (42) ---
+  "Alleyway Kitchen UNSW": {cuisine_group: CHINESE, sub_cuisine: CHINESE_GENERAL}
+  "Babas Kebabs Burgers Snack Packs": {cuisine_group: MIDDLE_EASTERN, venue_type: fast_food}
+  "Basilico pizza and pasta": {cuisine_group: ITALIAN}
+  "Betawi's Kitchen Indonesian Restaurant": {cuisine_group: INDONESIAN}
+  "Canteen": {cuisine_group: PUB_AUSTRALIAN}
+  "Classic Kebab": {cuisine_group: MIDDLE_EASTERN}
+  "Divide 8 Kensington": {cuisine_group: ITALIAN}
+  "Domino's Pizza Kensington": {cuisine_group: ITALIAN, venue_type: fast_food}
+  "Fana's Italian Kitchen Kensington": {cuisine_group: ITALIAN}
+  "Fuhutang": {cuisine_group: CHINESE, sub_cuisine: SICHUAN}
+  "Guzman y Gomez - UNSW": {cuisine_group: MEXICAN, venue_type: fast_food}
+  "Happy Pho": {cuisine_group: VIETNAMESE}
+  "Hoh Won Chinese Restaurant Kensington": {cuisine_group: CHINESE, sub_cuisine: CANTONESE}
+  "Khao Thai Kensington": {cuisine_group: THAI}
+  "Kurryosity": {cuisine_group: SOUTH_ASIAN}
+  "Laksa Delight": {cuisine_group: MALAYSIAN}
+  "Lucky Oden": {cuisine_group: JAPANESE}
+  "Mamaks Village": {cuisine_group: MALAYSIAN}
+  "Mathews Food Court": {cuisine_group: UNKNOWN, venue_type: food_court}
+  "Nene Chicken": {cuisine_group: KOREAN, venue_type: fast_food}
+  "New Orient": {cuisine_group: INDONESIAN}
+  "Ogalo": {cuisine_group: WESTERN_FAST, venue_type: fast_food}
+  "Paddy Chans": {cuisine_group: CHINESE, sub_cuisine: CANTONESE}
+  "PappaRich UNSW": {cuisine_group: MALAYSIAN}
+  "Pempek Clovelly": {cuisine_group: INDONESIAN}
+  "Pondok Buyung": {cuisine_group: INDONESIAN}
+  "Quad Food Court": {cuisine_group: UNKNOWN, venue_type: food_court}
+  "Soul Origin UNSW": {cuisine_group: WESTERN_FAST}
+  "Southern Wok": {cuisine_group: CHINESE, sub_cuisine: CANTONESE}
+  "Stellini Pasta Bar": {cuisine_group: ITALIAN}
+  "Stock Market Kitchen": {cuisine_group: WESTERN_FAST}
+  "Subway": {cuisine_group: WESTERN_FAST, venue_type: fast_food}
+  "Subway Kensington": {cuisine_group: WESTERN_FAST, venue_type: fast_food}
+  "Sushi Tengoku": {cuisine_group: JAPANESE}
+  "The Doncaster Hotel": {cuisine_group: PUB_AUSTRALIAN, venue_type: pub_bistro}
+  "The Lounge UNSW": {cuisine_group: PUB_AUSTRALIAN}
+  "Tori by Sushi Hon": {cuisine_group: JAPANESE}
+  "Tropical Green": {cuisine_group: VIETNAMESE}
+  "Yallah Eat Pita, Kebab & Shawarma Bar": {cuisine_group: MIDDLE_EASTERN}
+  "杨记小厨": {cuisine_group: CHINESE, sub_cuisine: CHINESE_GENERAL}
+  "老班长·湘里 Taste of Hunan": {cuisine_group: CHINESE, sub_cuisine: HUNAN}
+  "长沙小炒": {cuisine_group: CHINESE, sub_cuisine: HUNAN}
+
+  # --- Kingsford (57) ---
+  "88 Asian Food": {cuisine_group: CHINESE, sub_cuisine: CANTONESE}
+  "Ayam Goreng 99": {cuisine_group: INDONESIAN}
+  "Bakso House": {cuisine_group: INDONESIAN}
+  "Banh Mi Co Ba": {cuisine_group: VIETNAMESE}
+  "Ben's The Thai Takeaway": {cuisine_group: THAI}
+  "Big Bun Chinese restaurant": {cuisine_group: CHINESE, sub_cuisine: DONGBEI_NORTHERN}
+  "Bun N Bite Smash Burgers": {cuisine_group: WESTERN_FAST, venue_type: fast_food}
+  "Charley's Lebanese Pizzeria": {cuisine_group: MIDDLE_EASTERN}
+  "Churchills Grill": {cuisine_group: PUB_AUSTRALIAN, venue_type: pub_bistro}
+  "Churchills Sports Bar": {cuisine_group: PUB_AUSTRALIAN, venue_type: pub_bistro}
+  "Delicious Chinese Restaurant": {cuisine_group: CHINESE, sub_cuisine: CANTONESE}
+  "Grand Dynasty Restaurant": {cuisine_group: CHINESE, sub_cuisine: CANTONESE}
+  "It's Time For Thai": {cuisine_group: THAI}
+  "Jianmian": {cuisine_group: CHINESE, sub_cuisine: SICHUAN}
+  "Kampung Station": {cuisine_group: MALAYSIAN}
+  "Kingsford Peking Restaurant": {cuisine_group: CHINESE, sub_cuisine: CANTONESE}
+  "Kk烤冷面": {cuisine_group: CHINESE, sub_cuisine: DONGBEI_NORTHERN}
+  "Krazy Bird Kingsford": {cuisine_group: KOREAN}
+  "Lanzhou Beef Hand Pulled Noodles Kingsford": {cuisine_group: CHINESE, sub_cuisine: NORTHWEST_XINJIANG}
+  "Manpuku Kingsford": {cuisine_group: JAPANESE}
+  "McDonald's Kingsford": {cuisine_group: WESTERN_FAST, venue_type: fast_food}
+  "Mr Wang": {cuisine_group: CHINESE, sub_cuisine: TAIWANESE_JIANGNAN}
+  "Mr.Xiaomian Noodle Bar": {cuisine_group: CHINESE, sub_cuisine: SICHUAN}
+  "MyMighty fry rice noodles": {cuisine_group: CHINESE, sub_cuisine: CHINESE_GENERAL}
+  "NIU YI WAN Lanzhou Beef Noodles": {cuisine_group: CHINESE, sub_cuisine: NORTHWEST_XINJIANG}
+  "Niji Sushi Bar Kingsford": {cuisine_group: JAPANESE}
+  "Nikko Japanese & Korean Restaurant": {cuisine_group: JAPANESE}
+  "Oldschool mate老班长": {cuisine_group: CHINESE, sub_cuisine: SICHUAN}
+  "Oyama Ramen": {cuisine_group: JAPANESE}
+  "Pinocchio Sushi": {cuisine_group: JAPANESE}
+  "Regent Hotel": {cuisine_group: PUB_AUSTRALIAN, venue_type: pub_bistro}
+  "Ros Niyom Thai Restaurant (Kingsford)": {cuisine_group: THAI}
+  "Rosebery Martabak": {cuisine_group: INDONESIAN}
+  "Sedap Rasa": {cuisine_group: INDONESIAN}
+  "Shalom Kingsford": {cuisine_group: INDONESIAN}
+  "Shanghai Washoku Kitchen": {cuisine_group: CHINESE, sub_cuisine: TAIWANESE_JIANGNAN}
+  "So Good Kitchen": {cuisine_group: CHINESE, sub_cuisine: CHINESE_GENERAL}
+  "Sundeck Brasserie, The Juniors Kingsford": {cuisine_group: PUB_AUSTRALIAN, venue_type: pub_bistro}
+  "Tasty Eating House": {cuisine_group: CHINESE, sub_cuisine: SICHUAN}
+  "The Best Taste of Asia": {cuisine_group: CHINESE, sub_cuisine: CHINESE_GENERAL}
+  "The New Dong Dong Noodles": {cuisine_group: CHINESE, sub_cuisine: CANTONESE}
+  "The Northeast Restaurant": {cuisine_group: CHINESE, sub_cuisine: DONGBEI_NORTHERN}
+  "Treasures at the Juniors": {cuisine_group: CHINESE, sub_cuisine: CANTONESE}
+  "Wewok New Chinese Kingsford Restaurant": {cuisine_group: CHINESE, sub_cuisine: CANTONESE}
+  "Xinjiang taste": {cuisine_group: CHINESE, sub_cuisine: NORTHWEST_XINJIANG}
+  "Xinweixuan": {cuisine_group: CHINESE, sub_cuisine: CANTONESE}
+  "Yang Guo Fu Ma La Tang": {cuisine_group: CHINESE, sub_cuisine: SICHUAN}
+  "Yummy Pepper House": {cuisine_group: CHINESE, sub_cuisine: SICHUAN}
+  "Zhou Mum Cafe": {cuisine_group: CHINESE, sub_cuisine: TAIWANESE_JIANGNAN}
+  "儿子娃娃新疆炒米粉": {cuisine_group: CHINESE, sub_cuisine: NORTHWEST_XINJIANG}
+  "湘聚 Taste Of Home": {cuisine_group: CHINESE, sub_cuisine: HUNAN}
+  "源味麵館": {cuisine_group: CHINESE, sub_cuisine: SICHUAN}
+  "状元烤场 Z Top Grill & Fish": {cuisine_group: CHINESE, sub_cuisine: SICHUAN}
+  "疆域": {cuisine_group: CHINESE, sub_cuisine: NORTHWEST_XINJIANG}
+  "百巷蹄花BAI XIANG": {cuisine_group: CHINESE, sub_cuisine: SICHUAN}
+  "食在不一样 味道广场": {cuisine_group: UNKNOWN, venue_type: food_court}
+  "馨园餐厅": {cuisine_group: CHINESE, sub_cuisine: SICHUAN}

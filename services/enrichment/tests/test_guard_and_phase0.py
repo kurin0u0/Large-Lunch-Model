@@ -1,0 +1,167 @@
+"""Unit tests for Guard hard safety invariants, Phase 0 cleanup, Wilson score, and variant granularity."""
+
+from __future__ import annotations
+
+import pytest
+
+from services.enrichment.guard import enforce_evidence_guards
+from services.enrichment.phase0 import classify_price_condition, to_cents
+from services.enrichment.tier1 import extract_menu_label_evidence, wilson_lower_bound
+from services.enrichment.tier2 import PEAL_ALLERGENS, RuleEngine
+
+
+def test_guard_blocks_unverified_confirmed_absent_allergen() -> None:
+    raw = [
+        {
+            "target_type": "VARIANT",
+            "target_id": "d1:REGULAR",
+            "attr_key": "allergen_peanut",
+            "attr_value": "CONFIRMED_ABSENT",
+            "evidence_type": "NAME_KEYWORD",
+            "evidence_ref": "bad_rule",
+            "confidence": 0.9,
+        }
+    ]
+    out, stats = enforce_evidence_guards(raw)
+    assert stats["blocked_unverified_absent_allergen"] == 1
+    assert len(out) == 0
+
+
+def test_guard_blocks_llm_absent_and_strict_cert() -> None:
+    raw = [
+        {
+            "target_type": "VARIANT",
+            "target_id": "d1:REGULAR",
+            "attr_key": "allergen_gluten",
+            "attr_value": "CONFIRMED_ABSENT",
+            "evidence_type": "LLM_INFERRED",
+            "evidence_ref": "llm",
+            "confidence": 0.9,
+        },
+        {
+            "target_type": "VARIANT",
+            "target_id": "d1:REGULAR",
+            "attr_key": "cert_halal",
+            "attr_value": "CONFIRMED_PRESENT",
+            "evidence_type": "LLM_INFERRED",
+            "evidence_ref": "llm",
+            "confidence": 0.9,
+        },
+    ]
+    out, stats = enforce_evidence_guards(raw)
+    assert stats["blocked_llm_absent_or_cert"] == 2
+    assert len(out) == 0
+
+
+def test_guard_blocks_low_ocr_quality_menu_label() -> None:
+    raw = extract_menu_label_evidence(
+        dish_id="d1",
+        variant_key="REGULAR",
+        canonical_ref=None,
+        name_original="Chicken Curry (GF) (Halal)",
+        description=None,
+        variant_label=None,
+        menu_label_raw_json='["gluten_free", "halal"]',
+        ocr_quality="LOW",
+        source_menu_image_id="img12345",
+    )
+    out, stats = enforce_evidence_guards(raw)
+    assert stats["blocked_low_ocr_menu_label"] >= 2
+    assert all(r["attr_value"] != "CONFIRMED_ABSENT" for r in out)
+    assert all(not (r["attr_key"] in ("cert_halal", "cert_gluten_free") and r["attr_value"] == "CONFIRMED_PRESENT") for r in out)
+
+
+def test_guard_forces_meat_veg_absent_pork_halal_absent_and_flags_conflict() -> None:
+    raw = [
+        {
+            "target_type": "VARIANT",
+            "target_id": "d_conflict:REGULAR",
+            "attr_key": "cert_vegetarian",
+            "attr_value": "CONFIRMED_PRESENT",
+            "evidence_type": "MENU_LABEL",
+            "evidence_ref": "lbl_veg|text|ocr:HIGH",
+            "confidence": 0.95,
+        },
+        {
+            "target_type": "VARIANT",
+            "target_id": "d_conflict:REGULAR",
+            "attr_key": "protein_pork",
+            "attr_value": "PRESENT",
+            "evidence_type": "DESC_KEYWORD",
+            "evidence_ref": "t2_protein_pork_desc",
+            "confidence": 0.9,
+        },
+    ]
+    out, stats = enforce_evidence_guards(raw)
+    pairs = {(r["attr_key"], r["attr_value"]) for r in out}
+    assert ("cert_vegetarian", "CONFIRMED_ABSENT") in pairs
+    assert ("cert_vegan", "CONFIRMED_ABSENT") in pairs
+    assert ("cert_halal", "CONFIRMED_ABSENT") in pairs
+    assert ("has_conflict", "1") in pairs
+    assert stats["conflicts_detected"] == 1
+
+
+def test_peal_12_allergens_split_correctly() -> None:
+    assert len(PEAL_ALLERGENS) == 12
+    assert "allergen_peanut" in PEAL_ALLERGENS
+    assert "allergen_tree_nut" in PEAL_ALLERGENS
+    assert "allergen_crustacea" in PEAL_ALLERGENS
+    assert "allergen_mollusc" in PEAL_ALLERGENS
+    assert "allergen_lupin" in PEAL_ALLERGENS
+    assert "allergen_wheat" in PEAL_ALLERGENS
+    assert "allergen_gluten" in PEAL_ALLERGENS
+
+
+def test_variant_level_separation_multi_protein_curry() -> None:
+    engine = RuleEngine()
+    ev_chk = engine.extract_variant_evidence(
+        dish_id="d_curry",
+        variant_key="CHICKEN",
+        variant_label="Chicken",
+        canonical_ref=None,
+        name_original="Yellow Curry",
+        name_zh=None,
+        name_en=None,
+        description="Rich yellow curry with potatoes",
+        original_category="Curry",
+        dish_type="CURRY",
+        cuisine_group="THAI",
+    )
+    ev_pork = engine.extract_variant_evidence(
+        dish_id="d_curry",
+        variant_key="CRISPY_PORK_BELLY",
+        variant_label="Crispy Pork Belly",
+        canonical_ref=None,
+        name_original="Yellow Curry",
+        name_zh=None,
+        name_en=None,
+        description="Rich yellow curry with potatoes",
+        original_category="Curry",
+        dish_type="CURRY",
+        cuisine_group="THAI",
+    )
+    chk_pairs = {(e["attr_key"], e["attr_value"]) for e in ev_chk}
+    pork_pairs = {(e["attr_key"], e["attr_value"]) for e in ev_pork}
+    assert ("protein_chicken", "PRESENT") in chk_pairs
+    assert ("protein_pork", "PRESENT") not in chk_pairs
+    assert ("protein_pork", "PRESENT") in pork_pairs
+    assert ("protein_chicken", "PRESENT") not in pork_pairs
+
+
+def test_wilson_lower_bound_downweights_small_samples() -> None:
+    s_small = float(wilson_lower_bound(100.0, 1))
+    s_large = float(wilson_lower_bound(97.0, 732))
+    assert 0.15 < s_small < 0.25
+    assert 0.94 < s_large < 0.97
+    assert s_large > s_small
+    assert wilson_lower_bound(100.0, 0) is None
+
+
+def test_phase0_price_condition_and_cents() -> None:
+    assert classify_price_condition("MEMBER", "Member", "Rump Steak") == "MEMBER_ONLY"
+    assert classify_price_condition("1_2_DOZEN_VISITOR", "1/2 Dozen (Visitor)", "Oysters") == "GUEST"
+    assert classify_price_condition("REGULAR", "Regular", "Lunch Combo - Before 4pm") == "PROMO"
+    assert classify_price_condition("LARGE", "Large", "Beef Noodles") == "STANDARD"
+    assert to_cents("18.50") == 1850
+    assert to_cents("0.00") == 0
+    assert to_cents(None) is None
