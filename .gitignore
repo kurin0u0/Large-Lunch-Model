@@ -237,3 +237,13 @@ services/annotation/.venv/
 services/enrichment/.venv/
 *.sqlite
 *.sqlite3
+
+# Java build outputs and machine-local secrets
+**/target/
+*.class
+*.iml
+.idea/
+.env.*
+!.env.example
+*.pem
+*.key

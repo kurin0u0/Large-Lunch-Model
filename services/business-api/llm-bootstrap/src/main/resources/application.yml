@@ -1,0 +1,65 @@
+spring:
+  application:
+    name: business-api
+  profiles:
+    active: ${APP_ENV:prod}
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
+  datasource:
+    url: jdbc:mysql://${DB_HOST:127.0.0.1}:${DB_PORT:3306}/${DB_NAME:large_lunch_local}?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&allowPublicKeyRetrieval=true&characterEncoding=utf8
+    username: ${DB_APP_USER:llm_app}
+    password: ${DB_APP_PASSWORD}
+    hikari:
+      maximum-pool-size: 16
+      connection-timeout: 3000
+  flyway:
+    enabled: ${FLYWAY_ENABLED:false}
+    user: ${DB_MIGRATION_USER:}
+    password: ${DB_MIGRATION_PASSWORD:}
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      connect-timeout: 1s
+      timeout: 2s
+  mail:
+    host: ${SMTP_HOST:127.0.0.1}
+    port: ${SMTP_PORT:1025}
+    username: ${SMTP_USERNAME:}
+    password: ${SMTP_PASSWORD:}
+    properties:
+      mail.smtp:
+        connectiontimeout: 3000
+        timeout: 5000
+        writetimeout: 5000
+        auth: ${SMTP_AUTH:true}
+        starttls.enable: ${SMTP_TLS:true}
+        starttls.required: ${SMTP_TLS:true}
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+  mvc:
+    async:
+      request-timeout: 95000
+mybatis-plus:
+  mapper-locations: classpath*:/mapper/**/*.xml
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false
+server:
+  address: ${SERVER_ADDRESS:127.0.0.1}
+  shutdown: graceful
+  error:
+    include-message: never
+management:
+  endpoints.web.exposure.include: health,info,prometheus
+  endpoint.health.probes.enabled: true
+springdoc:
+  api-docs.enabled: false
+  swagger-ui.enabled: false
+  writer-with-order-by-keys: true
+  writer-with-default-pretty-printer: true
+logging:
+  structured.format.console: logstash

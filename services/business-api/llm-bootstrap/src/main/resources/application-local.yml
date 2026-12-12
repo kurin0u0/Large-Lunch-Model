@@ -1,0 +1,19 @@
+spring:
+  datasource:
+    password: ${DB_APP_PASSWORD:local_app_only}
+  flyway:
+    enabled: true
+    user: ${DB_MIGRATION_USER:root}
+    password: ${DB_MIGRATION_PASSWORD:local_root_only}
+  mail:
+    properties:
+      mail.smtp:
+        auth: false
+        starttls.enable: false
+        starttls.required: false
+AI_TO_JAVA_TOKEN: local-ai-to-java-not-for-production-0000
+JAVA_TO_AI_TOKEN: local-java-to-ai-not-for-production-0000
+springdoc:
+  api-docs.enabled: true
+  swagger-ui.enabled: true
+logging.structured.format.console: ""
