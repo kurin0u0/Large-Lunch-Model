@@ -43,6 +43,7 @@ public final class AuthSettings {
             }
         }
         String aiToken = env.getProperty("AI_TO_JAVA_TOKEN", "");
+        String javaToken = env.getProperty("JAVA_TO_AI_TOKEN", "");
         internalToken = aiToken.getBytes(StandardCharsets.UTF_8);
         signingSecret = env.getProperty("JWT_SIGNING_SECRET", local ? randomToken() : "");
         kid = env.getProperty("JWT_KEY_ID", "v1");
@@ -51,9 +52,10 @@ public final class AuthSettings {
         accessSeconds = env.getProperty("JWT_ACCESS_TTL_SECONDS", Integer.class, 900);
         refreshDays = env.getProperty("REFRESH_TOKEN_TTL_DAYS", Integer.class, 7);
         if (kid.isBlank() || !safe(signingSecret) || !safe(aiToken) || aiToken.equals(signingSecret)
-                || aiToken.equals(env.getProperty("JAVA_TO_AI_TOKEN"))
+                || !safe(javaToken) || javaToken.equals(aiToken) || javaToken.equals(signingSecret)
                 || (!previousSecret.isEmpty() && (previousKid.isBlank() || previousKid.equals(kid)
-                    || !safe(previousSecret) || previousSecret.equals(aiToken)))
+                    || !safe(previousSecret) || previousSecret.equals(aiToken) || previousSecret.equals(javaToken)
+                    || previousSecret.equals(signingSecret)))
                 || accessSeconds < 60 || accessSeconds > 1800 || refreshDays < 1 || refreshDays > 14) {
             throw new IllegalStateException("Invalid JWT or service credentials / lifetime");
         }

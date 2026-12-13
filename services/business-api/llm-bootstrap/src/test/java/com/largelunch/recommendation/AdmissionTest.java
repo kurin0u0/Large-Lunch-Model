@@ -19,6 +19,7 @@ import org.springframework.test.context.jdbc.Sql;
 
 @Sql("/catalog/demo.sql")
 class AdmissionTest extends IntegrationTest {
+    @Autowired com.largelunch.app.recommendation.ReconciliationService receipts;
     @Autowired AdmissionLedger ledger;
     @Autowired RecommendationService service;
     @Autowired AccountStore accounts;
@@ -173,6 +174,28 @@ class AdmissionTest extends IntegrationTest {
         assertThat(service.usage(user)).containsEntry("requests",1L).containsEntry("active",0L);
         assertThat(json.valueToTree(service.detail(user,turn.conversationId(),5))
                 .at("/turns/0/result").isNull()).isTrue();
+    }
+
+    @Test
+    void manualReceiptRequiresEvidenceAndCannotOverwriteUsage() {
+        var job = prepare(turn);
+        service.claim(job.id());
+        ledger.close(user,job.id(),"PROVIDER_TIMEOUT");
+        assertThat(receipts.pending()).contains(job.id());
+        receipts.resolve(user,job.id(),"provider-ref-123",80,20);
+        receipts.resolve(user,job.id(),"provider-ref-123",80,20);
+        assertThat(receipts.pending()).doesNotContain(job.id());
+        assertThatThrownBy(() -> receipts.resolve(user,job.id(),"provider-ref-124",20,20))
+            .isInstanceOf(BizException.class);
+        assertThat(service.status(user,job.id()).state()).isEqualTo("FAILED");
+        assertThat(jdbc.queryForObject("SELECT input_tokens FROM ai_reconciliation WHERE request_id=?",Integer.class,job.id())).isEqualTo(80);
+    }
+
+    @Test
+    @org.springframework.security.test.context.support.WithMockUser(roles="OPERATOR")
+    void operatorCannotReconcileUsage() throws Exception {
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get("/api/v1/admin/ai-requests/unsettled"))
+                .andExpect(status().isForbidden());
     }
 
     @Test

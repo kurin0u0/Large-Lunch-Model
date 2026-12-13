@@ -160,6 +160,16 @@ public class AdmissionLedger {
             """).param(id).update()!=1) throw expired();
     }
 
+    public List<String> unsettledIds() {
+        return db.sql("SELECT id FROM ai_request WHERE reconcile=1 ORDER BY created_at,id LIMIT 100")
+                .query(String.class).list();
+    }
+
+    public boolean lockUnsettled(String id) {
+        return db.sql("SELECT reconcile FROM ai_request WHERE id=? FOR UPDATE")
+                .param(id).query(Boolean.class).optional().orElse(false);
+    }
+
     public void settle(String id, int input, int output) {
         if (input<0 || input>6000 || output<0 || output>1000) throw Turn.invalid();
         // An exact retry is safe. A conflicting receipt cannot overwrite a previous settlement.

@@ -5,6 +5,66 @@
     "version" : "v1"
   },
   "paths" : {
+    "/api/v1/admin/ai-requests/unsettled" : {
+      "get" : {
+        "operationId" : "pending",
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiResultListString"
+                }
+              }
+            },
+            "description" : "OK"
+          }
+        },
+        "security" : [ {
+          "accessToken" : [ ]
+        } ],
+        "tags" : [ "reconciliation-controller" ]
+      }
+    },
+    "/api/v1/admin/ai-requests/{id}/reconcile" : {
+      "post" : {
+        "operationId" : "settle",
+        "parameters" : [ {
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/Receipt"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiResultVoid"
+                }
+              }
+            },
+            "description" : "OK"
+          }
+        },
+        "security" : [ {
+          "accessToken" : [ ]
+        } ],
+        "tags" : [ "reconciliation-controller" ]
+      }
+    },
     "/api/v1/admin/catalog-releases" : {
       "get" : {
         "operationId" : "list_1",
@@ -1445,6 +1505,36 @@
           }
         }
       },
+      "ApiResultListString" : {
+        "type" : "object",
+        "properties" : {
+          "biz_code" : {
+            "type" : "string"
+          },
+          "code" : {
+            "type" : "string"
+          },
+          "data" : {
+            "type" : "array",
+            "items" : {
+              "type" : "string"
+            }
+          },
+          "message" : {
+            "type" : "string"
+          },
+          "request_id" : {
+            "type" : "string"
+          },
+          "retryable" : {
+            "type" : "boolean"
+          },
+          "timestamp" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }
+      },
       "ApiResultMapStringListString" : {
         "type" : "object",
         "properties" : {
@@ -2127,6 +2217,24 @@
             }
           }
         }
+      },
+      "Receipt" : {
+        "type" : "object",
+        "properties" : {
+          "evidenceRef" : {
+            "type" : "string",
+            "pattern" : "[A-Za-z0-9._:-]{1,128}"
+          },
+          "inputTokens" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "outputTokens" : {
+            "type" : "integer",
+            "format" : "int32"
+          }
+        },
+        "required" : [ "evidenceRef", "inputTokens", "outputTokens" ]
       },
       "Release" : {
         "type" : "object",
