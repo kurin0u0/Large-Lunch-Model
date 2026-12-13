@@ -1,9 +1,17 @@
-"""Stratified 300-dish Gold Standard sampler & Precision/Recall evaluator (Opus §4.6),
-plus 10-restaurant median price & budget tier audit."""
+"""Blind sampler, annotation consistency check and ten-restaurant price audit.
+
+Run `python services/enrichment/eval_gold_set.py sample` to create a new blind
+worksheet. Each annotator fills annotator, annotated_at (ISO timestamp with zone),
+guideline_version and blind, plus gold with proteins and allergens_positive
+lists and spice_level / portion_class values. Keep these files local. Evaluate
+a completed copy with `--gold PATH`. Metadata is a declaration, not proof.
+"""
 
 from __future__ import annotations
 
+import argparse
 from collections import defaultdict
+from datetime import datetime
 from decimal import Decimal
 import json
 from pathlib import Path
@@ -19,6 +27,7 @@ from services.enrichment.tier2 import PEAL_ALLERGENS, PROTEIN_KEYS
 ANN_SQLITE = REPO_ROOT / "data" / "annotated" / "large_lunch_annotated.sqlite"
 ENRICH_DIR = REPO_ROOT / "data" / "annotated" / "enrichment"
 GOLD_PATH = ENRICH_DIR / "gold_set_300.json"
+BLIND_PATH = ENRICH_DIR / "gold_sample_300_blind.json"
 EVAL_REPORT_PATH = ENRICH_DIR / "gold_eval_report.json"
 
 
@@ -27,20 +36,10 @@ def sample_stratified_300(conn: sqlite3.Connection, seed: int = 20261212) -> lis
     rows = conn.execute(
         """
         SELECT
-            f.dish_id, f.variant_key, r.name_original AS restaurant,
-            rp.cuisine_group, d.dish_type, d.name_original, d.name_zh, d.name_en,
-            d.description, d.menu_label_raw_json,
-            (SELECT MAX(variant_label) FROM prices p WHERE p.dish_id=f.dish_id AND p.variant_key=f.variant_key) AS variant_label,
-            (SELECT MAX(base_price) FROM prices p WHERE p.dish_id=f.dish_id AND p.variant_key=f.variant_key AND p.price_status='VALID') AS price,
-            f.protein_pork, f.protein_beef, f.protein_chicken, f.protein_lamb_goat, f.protein_seafood, f.protein_other_poultry,
-            f.allergen_peanut, f.allergen_tree_nut, f.allergen_milk, f.allergen_egg,
-            f.allergen_sesame, f.allergen_fish, f.allergen_crustacea, f.allergen_mollusc,
-            f.allergen_soy, f.allergen_lupin, f.allergen_wheat, f.allergen_gluten,
-            f.cert_vegetarian, f.cert_vegan, f.cert_halal, f.cert_gluten_free,
-            f.spice_level, f.portion_class
+            f.dish_id, f.variant_key, rp.cuisine_group, d.dish_type, d.name_original, d.description,
+            (SELECT MAX(variant_label) FROM prices p WHERE p.dish_id=f.dish_id AND p.variant_key=f.variant_key) AS variant_label
         FROM dish_filter_facets f
         JOIN dishes d ON d.dish_id = f.dish_id
-        JOIN restaurants r ON r.restaurant_id = f.restaurant_id
         JOIN restaurant_profile rp ON rp.restaurant_id = f.restaurant_id
         ORDER BY f.dish_id, f.variant_key
         """
@@ -71,22 +70,57 @@ def sample_stratified_300(conn: sqlite3.Connection, seed: int = 20261212) -> lis
         rest = [dict(r) for r in rows if (r["dish_id"], r["variant_key"]) not in used_keys]
         rng.shuffle(rest)
         selected.extend(rest[: 300 - len(selected)])
-    return selected[:300]
+    # Do not expose model labels, strata, scores or derived translations to annotators.
+    rng.shuffle(selected)
+    return [
+        {
+            **{field: row[field] for field in ("dish_id", "variant_key", "name_original", "description", "variant_label")},
+            "annotator": None,
+            "annotated_at": None,
+            "guideline_version": None,
+            "blind": None,
+            "gold": None,
+        }
+        for row in selected[:300]
+    ]
+
+
+def _declares_blind_review(item: dict) -> bool:
+    if item.get("blind") is not True or any(
+        not isinstance(item.get(key), str) or not item[key].strip()
+        for key in ("annotator", "annotated_at", "guideline_version")
+    ):
+        return False
+    try:
+        timestamp = datetime.fromisoformat(item["annotated_at"].replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return timestamp.tzinfo is not None and not any(
+        key.startswith(("protein_", "allergen_", "cert_")) or key in {"spice_level", "portion_class"}
+        for key in item
+    )
 
 
 def evaluate_gold_file(conn: sqlite3.Connection, gold_path: Path) -> dict:
-    """Compute per-label Precision, Recall, F1 comparing live DB `dish_filter_facets` against `gold_set_300.json`."""
+    """Report self-check agreement unless all rows declare a completed blind review."""
     gold_items = json.loads(gold_path.read_text(encoding="utf-8"))
+    if not isinstance(gold_items, list) or not gold_items:
+        raise ValueError("Expected a non-empty annotation list")
+    if len({(g["dish_id"], g["variant_key"]) for g in gold_items}) != len(gold_items):
+        raise ValueError("Duplicate annotated variants")
+    declared = sum(_declares_blind_review(g) for g in gold_items)
     facets = {}
     for r in conn.execute("SELECT * FROM dish_filter_facets"):
         facets[(r["dish_id"], r["variant_key"])] = dict(r)
 
     # Aggregate protein precision/recall (positive = PRESENT) and allergen positive precision/recall (positive = CONFIRMED_PRESENT | LIKELY_PRESENT)
     def calc_prf(tp: int, fp: int, fn: int) -> dict:
-        prec = tp / (tp + fp) if (tp + fp) else 1.0
-        rec = tp / (tp + fn) if (tp + fn) else 1.0
-        f1 = (2 * prec * rec / (prec + rec)) if (prec + rec) else 1.0
-        return {"tp": tp, "fp": fp, "fn": fn, "precision": round(prec, 4), "recall": round(rec, 4), "f1": round(f1, 4)}
+        return {
+            "tp": tp, "fp": fp, "fn": fn,
+            "precision": round(tp / (tp + fp), 4) if tp + fp else None,
+            "recall": round(tp / (tp + fn), 4) if tp + fn else None,
+            "f1": round(2 * tp / (2 * tp + fp + fn), 4) if tp + fp + fn else None,
+        }
 
     prot_counts = {pk: [0, 0, 0] for pk in PROTEIN_KEYS}
     all_counts = {ak: [0, 0, 0] for ak in PEAL_ALLERGENS}
@@ -95,11 +129,17 @@ def evaluate_gold_file(conn: sqlite3.Connection, gold_path: Path) -> dict:
     tot_eval = 0
 
     for g in gold_items:
+        gt = g.get("gold")
+        if not isinstance(gt, dict) or not all(
+            isinstance(gt.get(name), list) for name in ("proteins", "allergens_positive")
+        ) or not all(gt.get(name) for name in ("spice_level", "portion_class")):
+            raise ValueError("Missing or incomplete gold annotation")
+        if set(gt["proteins"]) - set(PROTEIN_KEYS) or set(gt["allergens_positive"]) - set(PEAL_ALLERGENS):
+            raise ValueError("Unrecognized gold label")
         f = facets.get((g["dish_id"], g["variant_key"]))
         if not f:
             continue
         tot_eval += 1
-        gt = g["gold"]
         for pk in PROTEIN_KEYS:
             pred_pos = f[pk] == "PRESENT"
             gold_pos = pk in gt["proteins"]
@@ -133,14 +173,31 @@ def evaluate_gold_file(conn: sqlite3.Connection, gold_path: Path) -> dict:
     a_fp = sum(v[1] for v in all_counts.values())
     a_fn = sum(v[2] for v in all_counts.values())
 
-    return {
+    report = {
         "evaluated_items": tot_eval,
+        "missing_variants": len(gold_items) - tot_eval,
+        "blind_review_declarations": declared,
+        "independence_verified": False,
+        "spice_exact_agreement": round(spice_exact / tot_eval, 4) if tot_eval else None,
+        "portion_exact_agreement": round(portion_exact / tot_eval, 4) if tot_eval else None,
+    }
+    if declared != len(gold_items) or tot_eval != len(gold_items):
+        def agreement(disagreements: int, labels: int) -> float | None:
+            return round(1 - disagreements / (labels * tot_eval), 4) if tot_eval else None
+
+        return {
+            **report,
+            "evaluation_mode": "SELF_CHECK_ONLY",
+            "protein_label_agreement": agreement(p_fp + p_fn, len(PROTEIN_KEYS)),
+            "allergen_label_agreement": agreement(a_fp + a_fn, len(PEAL_ALLERGENS)),
+        }
+    return {
+        **report,
+        "evaluation_mode": "BLIND_REVIEW_DECLARED",
         "protein_micro": calc_prf(p_tp, p_fp, p_fn),
         "protein_per_label": {pk: calc_prf(*v) for pk, v in prot_counts.items()},
         "allergen_positive_micro": calc_prf(a_tp, a_fp, a_fn),
         "allergen_per_label": {ak: calc_prf(*v) for ak, v in all_counts.items()},
-        "spice_exact_acc": round(spice_exact / tot_eval, 4) if tot_eval else 0.0,
-        "portion_exact_acc": round(portion_exact / tot_eval, 4) if tot_eval else 0.0,
     }
 
 
@@ -234,17 +291,28 @@ def verify_10_restaurants_budget(conn: sqlite3.Connection) -> dict:
 
 
 def main() -> int:
-    conn = sqlite3.connect(ANN_SQLITE)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", nargs="?", choices=["sample", "evaluate"], default="evaluate")
+    parser.add_argument("--gold", type=Path, help="Completed local annotation worksheet")
+    args = parser.parse_args()
+    if args.gold is not None and not args.gold.is_file():
+        parser.error("Annotation file does not exist")
+    gold_path = args.gold or GOLD_PATH
+    if gold_path.resolve() == EVAL_REPORT_PATH.resolve():
+        parser.error("The worksheet and report must be different files")
+    conn = sqlite3.connect(ANN_SQLITE.as_uri() + "?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
-    if len(sys.argv) > 1 and sys.argv[1] == "sample":
+    if args.command == "sample":
         items = sample_stratified_300(conn)
         ENRICH_DIR.mkdir(parents=True, exist_ok=True)
-        (ENRICH_DIR / "gold_sample_300_raw.json").write_text(
-            json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        print(f"Sampled {len(items)} stratified variants across {len({i['cuisine_group'] for i in items})} cuisines.")
-    elif GOLD_PATH.exists():
-        ev = evaluate_gold_file(conn, GOLD_PATH)
+        try:
+            with BLIND_PATH.open("x", encoding="utf-8") as out:
+                json.dump(items, out, ensure_ascii=False, indent=2)
+        except FileExistsError:
+            parser.error(f"Move the existing worksheet first: {BLIND_PATH}")
+        print(f"Sampled {len(items)} variants for blind review: {BLIND_PATH}")
+    elif gold_path.exists():
+        ev = evaluate_gold_file(conn, gold_path)
         p10 = verify_10_restaurants_budget(conn)
         out = {"gold_300_eval": ev, "ten_restaurant_price_audit": p10}
         EVAL_REPORT_PATH.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")

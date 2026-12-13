@@ -15,7 +15,7 @@ pytestmark = pytest.mark.skipif(not ANN_SQLITE.exists(), reason="Local annotated
 
 @pytest.fixture(scope="module")
 def db() -> sqlite3.Connection:
-    conn = sqlite3.connect(ANN_SQLITE)
+    conn = sqlite3.connect(ANN_SQLITE.as_uri() + "?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     yield conn
     conn.close()

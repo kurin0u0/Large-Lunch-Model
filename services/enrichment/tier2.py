@@ -244,7 +244,10 @@ class RuleEngine:
                 if not (ak in ("allergen_fish", "allergen_crustacea", "allergen_mollusc") and (is_veg_variant or (is_non_seafood_variant and is_seafood_option_note))):
                     emit(ak, "CONFIRMED_PRESENT", "DESC_KEYWORD", f"t2_{ak}_desc", 0.88)
             else:
-                if self._any_match(l_pats, n_clean):
+                # Variant-only seafood/sashimi options must not disappear into the base dish.
+                if ak in ("allergen_fish", "allergen_crustacea", "allergen_mollusc") and self._any_match(l_pats, v_clean):
+                    emit(ak, "LIKELY_PRESENT", "VARIANT_KEYWORD", f"t2_{ak}_likely_var", 0.78)
+                elif self._any_match(l_pats, n_clean):
                     # Skip animal allergen likely-priors on explicitly vegetarian/vegan variants
                     if not (
                         ak in ("allergen_fish", "allergen_crustacea", "allergen_mollusc")

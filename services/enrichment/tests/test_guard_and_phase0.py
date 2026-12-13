@@ -165,3 +165,35 @@ def test_phase0_price_condition_and_cents() -> None:
     assert to_cents("18.50") == 1850
     assert to_cents("0.00") == 0
     assert to_cents(None) is None
+
+
+@pytest.mark.parametrize("value", ["PRESENT", "LIKELY_PRESENT"])
+def test_unspecified_seafood_emits_traceable_evidence_only_for_unknown_group(value: str) -> None:
+    seafood = {"target_type": "VARIANT", "target_id": "sample:MIXED", "attr_key": "protein_seafood",
+               "attr_value": value, "evidence_type": "VARIANT_KEYWORD"}
+    guarded, stats = enforce_evidence_guards([seafood])
+    assert stats["seafood_fallbacks"] == 1
+    assert {r["attr_key"] for r in guarded if r.get("evidence_ref") == "guard_unspecified_seafood"
+            and r["attr_value"] == "LIKELY_PRESENT"} == {"allergen_fish", "allergen_crustacea", "allergen_mollusc"}
+    _, stats = enforce_evidence_guards([seafood, {**seafood, "attr_key": "allergen_crustacea",
+                                                   "attr_value": "CONFIRMED_PRESENT"}])
+    assert stats["seafood_fallbacks"] == 0
+
+
+def test_vegan_cheesy_bread_preserves_independent_dairy_warning_for_review() -> None:
+    values = dict(dish_id="demo", variant_key="REGULAR", canonical_ref=None, variant_label=None,
+                  name_original="Vegan Cheesy Garlic Bread", description=None)
+    labels = extract_menu_label_evidence(**values, menu_label_raw_json='["vegan"]',
+                                         ocr_quality="HIGH", source_menu_image_id=None)
+    evidence = RuleEngine().extract_variant_evidence(
+        **values, name_zh=None, name_en=None, original_category=None,
+        cuisine_group="ITALIAN", dish_type="APPETIZER_SNACK",
+        has_explicit_vegan_or_veg_label=True, has_explicit_vegan_label=True,
+    )
+    guarded, _ = enforce_evidence_guards(labels + evidence)
+    pairs = {(record["attr_key"], record["attr_value"]) for record in guarded}
+    assert ("cert_vegan", "CONFIRMED_PRESENT") in pairs
+    assert ("cert_vegan", "CONFIRMED_ABSENT") not in pairs
+    assert ("allergen_milk", "CONFIRMED_PRESENT") not in pairs
+    assert ("allergen_milk", "LIKELY_PRESENT") in pairs
+    assert ("has_conflict", "1") in pairs

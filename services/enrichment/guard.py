@@ -26,6 +26,7 @@ SAFE_CERT_KEYS = {"cert_vegan", "cert_halal", "cert_gluten_free", "cert_vegetari
 STRICT_CERT_KEYS = {"cert_vegan", "cert_halal", "cert_gluten_free"}
 ALLERGEN_SET = set(PEAL_ALLERGENS)
 PROTEIN_SET = set(PROTEIN_KEYS)
+SEAFOOD_ALLERGENS = ("allergen_fish", "allergen_crustacea", "allergen_mollusc")
 
 
 def enforce_evidence_guards(raw_evidence: list[dict]) -> tuple[list[dict], dict]:
@@ -42,6 +43,7 @@ def enforce_evidence_guards(raw_evidence: list[dict]) -> tuple[list[dict], dict]
         "forced_meat_veg_absent": 0,
         "forced_pork_halal_absent": 0,
         "conflicts_detected": 0,
+        "seafood_fallbacks": 0,
     }
 
     passed: list[dict] = []
@@ -116,6 +118,25 @@ def enforce_evidence_guards(raw_evidence: list[dict]) -> tuple[list[dict], dict]
         canonical_ref = next((r.get("canonical_ref") for r in recs if r.get("canonical_ref")), None)
         conflict_reasons: list[str] = []
 
+        # Persist the reason with the evidence, before reducing to wide facets. Do not
+        # turn a known single ingredient (e.g. shrimp) into a blanket seafood warning.
+        if any(r["attr_key"] == "protein_seafood" and r["attr_value"] in ("PRESENT", "LIKELY_PRESENT")
+               for r in recs) and not any(
+            r["attr_key"] in SEAFOOD_ALLERGENS and r["attr_value"] != "UNKNOWN" for r in recs
+        ):
+            stats["seafood_fallbacks"] += 1
+            for key in SEAFOOD_ALLERGENS:
+                derived_additions.append({
+                    "target_type": "VARIANT",
+                    "target_id": tid,
+                    "canonical_ref": canonical_ref,
+                    "attr_key": key,
+                    "attr_value": "LIKELY_PRESENT",
+                    "evidence_type": "DETERMINISTIC_CALC",
+                    "evidence_ref": "guard_unspecified_seafood",
+                    "confidence": 0.70,
+                })
+
         if has_meat:
             derived_additions.append(
                 {
@@ -177,6 +198,13 @@ def enforce_evidence_guards(raw_evidence: list[dict]) -> tuple[list[dict], dict]
             stats["forced_pork_halal_absent"] += 1
             if claimed_halal:
                 conflict_reasons.append("halal_label_vs_pork_present")
+
+        # Keep independent warnings such as garlic bread's dairy prior visible for review.
+        if claimed_vegan and any(
+            r["attr_key"] in ("allergen_egg", "allergen_milk") and r["attr_value"] == "LIKELY_PRESENT"
+            for r in recs
+        ):
+            conflict_reasons.append("vegan_label_vs_possible_egg_or_dairy")
 
         if claimed_gf and has_gluten_confirmed:
             conflict_reasons.append("gf_label_vs_gluten_keyword")

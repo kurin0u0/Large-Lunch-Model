@@ -189,3 +189,35 @@ def test_trap8_cuisine_priors_only_likely_present(name: str, cuisine: str, expec
     prior_evs = [e for e in evs if e["evidence_type"] == "CUISINE_PRIOR"]
     assert all(e["attr_value"] == "LIKELY_PRESENT" for e in prior_evs)
     assert any(e["attr_key"] == expected_likely and e["attr_value"] == "LIKELY_PRESENT" for e in prior_evs)
+
+
+@pytest.mark.parametrize("name", ["Sashimi Twelve", "Chirashi Bowl", "Assorted Nigiri", "Salmone Pasta", "三文鱼刺身", "刺身拼盘"])
+def test_fish_terms_are_not_unknown(name: str) -> None:
+    res = _run(name)
+    assert any(k == "allergen_fish" and v in ("LIKELY_PRESENT", "CONFIRMED_PRESENT") for k, v in res)
+
+
+@pytest.mark.parametrize("name", ["Avocado Nigiri", "Kappa roll", "Inari nigiri"])
+def test_no_blanket_fish_rule_for_sushi(name: str) -> None:
+    assert not any(k == "allergen_fish" for k, _ in _run(name))
+
+
+def test_mixed_seafood_option_covers_all_three_risks_without_contaminating_siblings() -> None:
+    risks = {"allergen_fish", "allergen_crustacea", "allergen_mollusc"}
+    mixed = _run("Basil stir fry", variant="MIXED_SEAFOOD")
+    assert {k for k, v in mixed if v == "LIKELY_PRESENT"} >= risks
+    assert not any(k in risks for k, _ in _run("Basil stir fry", variant="CHICKEN"))
+
+
+@pytest.mark.parametrize("name, key", [
+    ("Vegan Peri Beef Pizza (VG)", "protein_beef"),
+    ("VEGAN SCHNITZEL BURGER", "protein_chicken"),
+    ("Vegan Cheese", "allergen_milk"),
+    ("Plant-based mozzarella", "allergen_milk"),
+    ("植物基芝士", "allergen_milk"),
+])
+def test_plant_alternative_masks_only_the_modified_ingredient(name: str, key: str) -> None:
+    assert not any(k == key for k, _ in _run(name, veg_lbl=True))
+    # A separate, explicit ingredient must still win over a vegan label.
+    with_dairy = _run(name, "with extra mozzarella", veg_lbl=True)
+    assert ("allergen_milk", "CONFIRMED_PRESENT") in with_dairy

@@ -42,7 +42,7 @@ from services.enrichment.tier2 import (
 )
 from services.enrichment.tier3_llm import run_tier3_if_allowed
 
-PIPELINE_VERSION = "v4.0.0-opus"
+PIPELINE_VERSION = "v4.1.0-astra"
 ANNOTATED_DIR = REPO_ROOT / "data" / "annotated"
 ENRICH_DIR = ANNOTATED_DIR / "enrichment"
 ANN_SQLITE = ANNOTATED_DIR / "large_lunch_annotated.sqlite"
