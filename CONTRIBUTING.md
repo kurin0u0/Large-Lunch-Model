@@ -23,7 +23,7 @@ flowchart LR
 
 ### 阶段 1：方案草案（每个 Agent 独立分支）
 - 当多个 Agent 需要针对同一议题分别产出设计草案或评审意见时，**每个 Agent 必须基于最新 `main` 各自切出独立分支**，严禁直接在 `main` 上落盘或提交。
-- 推荐将草案文件放在 `docs/` 下并在文件名中标明作者，例如 `docs/<topic>-neon.md`、`docs/<topic>-opus.md`，避免不同草案之间产生无谓的合并冲突。
+- 草案文件放在 `docs/` 下，**文件名必须以作者模型名结尾**，例如 `docs/<topic>-neon.md`、`docs/<topic>-opus.md`，避免不同草案之间产生无谓的合并冲突。此规则只适用于文档，代码与配置文件不加后缀（详见 [Agent 分支、提交与文档命名规则](docs/agent-workflow.md)）。
 - 草案推送到远端后开启 **Pull Request（目标分支 `main`）**，便于在 GitHub 上统一对比、评论与留痕。
 
 ### 阶段 2：拍板并回 `main`
@@ -39,7 +39,7 @@ flowchart LR
 
 ## 2. 分支命名规范与生命周期
 
-**所有 Agent 上传前必须遵守 [Agent 分支和提交规则](docs/agent-workflow.md)**。除 main 外，分支名、每条 commit subject（含 merge / squash）及 PR 标题都以执行者自己的小写后缀结尾，例如 `-astra`、`-opus`、`-neon`。
+**所有 Agent 上传前必须遵守 [Agent 分支、提交与文档命名规则](docs/agent-workflow.md)**。除非 Owner 已明确决定直接合入 `main`，每次提交前都先切新分支。分支名、每条 commit subject（含 merge / squash）、PR 标题以及 Agent 新写的文档文件名，都以执行者自己的**模型名**小写后缀结尾，例如 `-astra`、`-opus`、`-neon`。后缀是模型名，不是 harness 或工具名（不用 `-claude-code`、`-codex`）。
 
 | 前缀 | 用途 | 示例 |
 | --- | --- | --- |
@@ -63,7 +63,7 @@ flowchart LR
 延续本仓库既有约定：
 
 ```text
-<type>: <concise summary>-<agent-or-author>
+<type>: <concise summary>-<模型名>
 ```
 
 示例：
@@ -84,12 +84,13 @@ flowchart LR
 
 任何在本仓库工作的 AI Agent 均应遵循以下规则：
 
-1. **先切分支再干活**：在 `main` 上产出任何新草案、代码修改或配置变更前，先确认当前分支；未经用户明确要求，不要直接 commit 或 push 到 `main`。
-2. **保持 `main` 工作区干净**：不要把未提交的草案文件直接留在 `main` 工作区；若处于方案对比阶段，应及时切到 `docs/<topic>-<agent>` 分支保存。
-3. **严守数据合规与 `.gitignore` 红线**：
+1. **先切分支再干活**：在 `main` 上产出任何新草案、代码修改或配置变更前，先确认当前分支；除非 Owner 已明确决定直接合入 `main`，每次提交都先切出以 `-模型名` 结尾的分支，不要直接 commit 或 push 到 `main`。
+2. **署名用模型名后缀**：新写的文档文件名、每条 commit subject 和分支名都以 `-模型名` 结尾（只有文档文件名需要后缀，代码不需要）。
+3. **保持 `main` 工作区干净**：不要把未提交的草案文件直接留在 `main` 工作区；若处于方案对比阶段，应及时切到 `docs/<topic>-<agent>` 分支保存。
+4. **严守数据合规与 `.gitignore` 红线**：
    - 严禁使用 `git add -f` 将 `data/raw/`、`data/processed/`、`data/annotated/`、`data/exports/`、`*.sqlite`、`*.sqlite3`、`.env`、`.env.local` 或任何私钥/凭证提交到 Git。
    - 未经来源授权核实前，不得将受限原始菜单/评论数据上传到云端 CI 或外部 LLM。
-4. **不在未确认时重写远端历史**：不主动对已推送分支执行 `rebase + force-push` 或删除他人未合并分支。
+5. **不在未确认时重写远端历史**：不主动对已推送分支执行 `rebase + force-push` 或删除他人未合并分支。
 
 ---
 
@@ -126,4 +127,4 @@ flowchart LR
 
 ### 发布
 
-[部署 workflow](.github/workflows/deploy.yml) 只接受在 main 上的手动触发，要求对应 SHA 的 push CI 成功。发布前阅读 [CI/CD 手册](docs/backend-delivery.md)。普通 push 不会触发收费模型或更新 VPS。Agent 分支及每条提交请遵守[后缀规则](docs/agent-workflow.md)。
+[部署 workflow](.github/workflows/deploy.yml) 只接受在 main 上的手动触发，要求对应 SHA 的 push CI 成功。发布前阅读 [CI/CD 手册](docs/backend-delivery.md)。普通 push 不会触发收费模型或更新 VPS。Agent 分支、每条提交及新写文档请遵守[模型名后缀规则](docs/agent-workflow.md)。
