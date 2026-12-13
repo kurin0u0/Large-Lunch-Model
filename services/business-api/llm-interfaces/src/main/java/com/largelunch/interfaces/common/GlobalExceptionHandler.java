@@ -49,7 +49,7 @@ public class GlobalExceptionHandler {
             LoggerFactory.getLogger(getClass()).error("failure code={} class={} at={}", code,
                     ex.getClass().getName(), ex.getStackTrace().length == 0 ? "unknown" : ex.getStackTrace()[0]);
         }
-        var response = ResponseEntity.status(status);
+        var response = ResponseEntity.status(status).contentType(org.springframework.http.MediaType.APPLICATION_JSON);
         if (status == 429 || status == 503) response.header("Retry-After", "60");
         return response.body(ApiResult.error(code, message, status == 429 || status == 503));
     }
