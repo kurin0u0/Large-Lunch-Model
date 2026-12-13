@@ -1,0 +1,84 @@
+name: Deploy backend to staging
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: staging-backend
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    outputs:
+      api: ${{ steps.publish.outputs.api }}
+      ai: ${{ steps.publish.outputs.ai }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Require green push CI on this main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          result=$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --branch main --event push --limit 1 --json conclusion --jq '.[0].conclusion')
+          test "$result" = success
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: services/business-api/**/pom.xml
+      - name: Verify JAR and image pair
+        run: |
+          (cd services/business-api && ./mvnw -B -ntp verify)
+          BACKEND_RELEASE_TAG="$GITHUB_SHA" ./scripts/verify-backend.sh
+      - name: Publish tested image digests
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          for service in api ai; do
+            package="ghcr.io/${GITHUB_REPOSITORY,,}-$service"
+            image="$package:$GITHUB_SHA"
+            docker tag "lunch-$service:$GITHUB_SHA" "$image"
+            docker push "$image"
+            digest=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image" | grep -F "$package@sha256:" | head -1)
+            test -n "$digest"
+            echo "$service=$digest" >> "$GITHUB_OUTPUT"
+            echo "$service $digest" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+  deploy:
+    needs: release
+    environment: staging
+    runs-on: [self-hosted, linux, x64, large-lunch-staging]
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Back up, migrate, switch digests and smoke test
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API_IMAGE: ${{ needs.release.outputs.api }}
+          AI_IMAGE: ${{ needs.release.outputs.ai }}
+        run: |
+          export DOCKER_CONFIG
+          DOCKER_CONFIG=$(mktemp -d "$RUNNER_TEMP/lunch-docker.XXXXXXXX")
+          trap 'docker logout ghcr.io && rm -f "$DOCKER_CONFIG/config.json"' EXIT
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          ./deploy/staging.sh
