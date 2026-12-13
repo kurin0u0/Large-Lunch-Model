@@ -1,0 +1,24 @@
+# Optional applications on top of the development MySQL / Redis / Mailpit project.
+services:
+  api:
+    build: ./services/business-api
+    environment:
+      APP_ENV: local
+      DB_HOST: mysql
+      REDIS_HOST: redis
+      SMTP_HOST: mailpit
+      AI_BASE_URL: http://ai:8000
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on:
+      mysql: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      mailpit: {condition: service_started}
+  ai:
+    build: ./services/ai-service
+    environment:
+      APP_ENV: local
+      AI_PROVIDER: mock
+      JAVA_BASE_URL: http://api:8080
+      JAVA_TO_AI_TOKEN: local-java-to-ai-not-for-production-0000
+      AI_TO_JAVA_TOKEN: local-ai-to-java-not-for-production-0000
+    ports: ["127.0.0.1:8000:8000"]

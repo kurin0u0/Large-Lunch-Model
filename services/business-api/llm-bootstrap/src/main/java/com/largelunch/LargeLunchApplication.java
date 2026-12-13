@@ -10,6 +10,10 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 @EnableScheduling
 public class LargeLunchApplication {
     public static void main(String[] args) {
+        if (args.length == 1 && args[0].equals("migrate")) {
+            SchemaMigration.run();
+            return;
+        }
         SpringApplication.run(LargeLunchApplication.class, args);
     }
 

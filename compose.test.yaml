@@ -1,0 +1,50 @@
+# Disposable project only. See scripts/verify-backend.sh.
+x-api-env: &api-env
+  APP_ENV: local
+  DB_HOST: mysql
+  REDIS_HOST: redis
+  SMTP_HOST: mailpit
+  JWT_SIGNING_SECRET: local-integration-only-jwt-key-0000000000
+  AI_BASE_URL: http://ai:8000
+  AI_CONTROL_URLS: http://ai:8000,http://ai2:8000
+x-api: &api
+  build: ./services/business-api
+  environment: *api-env
+  ports: ["127.0.0.1:18080:8080"]
+  depends_on:
+    mysql: {condition: service_healthy}
+    redis: {condition: service_healthy}
+    mailpit: {condition: service_started}
+x-ai-env: &ai-env
+  APP_ENV: local
+  JAVA_TO_AI_TOKEN: local-java-to-ai-not-for-production-0000
+  AI_TO_JAVA_TOKEN: local-ai-to-java-not-for-production-0000
+  JAVA_BASE_URL: http://api:8080
+  AI_MOCK_BARRIER: "true"
+x-ai: &ai
+  build: ./services/ai-service
+  ports: ["127.0.0.1:18000:8000"]
+  environment: *ai-env
+services:
+  mysql:
+    ports: !reset []
+  redis:
+    ports: !reset []
+  mailpit:
+    ports: !override ["127.0.0.1:18025:8025"]
+  api: *api
+  api2:
+    <<: *api
+    environment:
+      <<: *api-env
+      AI_BASE_URL: http://ai2:8000
+    depends_on:
+      api: {condition: service_healthy}
+    ports: ["127.0.0.1:18081:8080"]
+  ai: *ai
+  ai2:
+    <<: *ai
+    environment:
+      <<: *ai-env
+      JAVA_BASE_URL: http://api2:8080
+    ports: ["127.0.0.1:18001:8000"]
