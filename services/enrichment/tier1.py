@@ -210,6 +210,8 @@ MENU_LABEL_PATTERNS: list[tuple[str, str, str, str]] = [
     (r"(?:\(\s*nf\s*\)|\[\s*nf\s*\]|\bnut[- ]?free\b|\bpeanut[- ]?free\b)", "allergen_peanut", "CONFIRMED_ABSENT", "lbl_nf_peanut"),
     (r"\begg[- ]?free\b", "allergen_egg", "CONFIRMED_ABSENT", "lbl_egg_free"),
     (r"\bsoy[- ]?free\b", "allergen_soy", "CONFIRMED_ABSENT", "lbl_soy_free"),
+    (r"\bcontains\s+shellfish\b", "allergen_crustacea", "CONFIRMED_PRESENT", "lbl_contains_shellfish_crust"),
+    (r"\bcontains\s+shellfish\b", "allergen_mollusc", "LIKELY_PRESENT", "lbl_contains_shellfish_moll"),
 ]
 
 # Trailing compact menu legend codes like The Lounge UNSW ("... h gf v", "... h vgn gf", "... v h df")
@@ -276,7 +278,10 @@ def extract_menu_label_evidence(
         "contains_dairy": [("allergen_milk", "CONFIRMED_PRESENT")],
         "contains_nuts": [("allergen_tree_nut", "CONFIRMED_PRESENT")],
         "contains_peanuts": [("allergen_peanut", "CONFIRMED_PRESENT")],
-        "contains_shellfish": [("allergen_crustacea", "CONFIRMED_PRESENT")],
+        "contains_shellfish": [
+            ("allergen_crustacea", "CONFIRMED_PRESENT"),
+            ("allergen_mollusc", "LIKELY_PRESENT"),
+        ],
         "spicy": [("spice_level", "MEDIUM")],
     }
     # Check whether this specific non-REGULAR variant explicitly selects a meat/seafood protein
