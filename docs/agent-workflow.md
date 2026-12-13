@@ -1,6 +1,6 @@
 # Agent 分支、提交与文档命名规则
 
-本仓库执行 [CONTRIBUTING.md](../CONTRIBUTING.md) 的分支流程。所有 AI Agent 与人类协作者上传前都必须遵守下面三条规则。
+本仓库执行 [CONTRIBUTING.md](../CONTRIBUTING.md) 的分支流程。所有 AI Agent 与人类协作者上传前都必须遵守下面四条规则。
 
 ## 后缀用的是模型名
 
@@ -24,6 +24,27 @@
 - 云端工具自动生成的随机分支名（如 `claude/...`）不符合规则，提交前先切到符合规则的分支。
 - 是否开 PR、何时合并由 Owner 决定。禁止强推 `main`。
 
+## 规则 4：每次合并 `main` 都是一个开发节点
+
+每次合并进 `main` 都视为完成一个开发节点。合并前，分支里必须带齐下面这套文档，缺一项不合并：
+
+| 文档 | 内容 | 位置与命名 |
+| --- | --- | --- |
+| Spec | 本节点的完整规格：目标、范围、不做什么、数据与接口变更 | `docs/<node>/spec-<模型名>.md` |
+| AC | 验收标准，逐条可验证，写明验证方式与结果 | `docs/<node>/ac-<模型名>.md` |
+| TDD | 测试设计：测试先行的用例清单、覆盖的风险、对应的测试文件与运行结果 | `docs/<node>/tdd-<模型名>.md` |
+| HLD | 概要设计：模块划分、数据流、与现有系统的边界 | `docs/<node>/hld-<模型名>.md` |
+| LLD | 详细设计：类与函数、SQL 与迁移、错误码、并发与事务细节 | `docs/<node>/lld-<模型名>.md` |
+| ADR | 本节点每个关键技术决策一份：背景、选项、决定、后果 | `docs/adr/<编号>-<决策>-<模型名>.md`，编号四位递增 |
+| API doc | 接口变更说明，并同步 `contracts/openapi/` 快照与 `docs/*-api.md` | `docs/<node>/api-<模型名>.md` |
+| Change log | 本节点的变更条目 | 仓库根目录 `CHANGELOG.md`，追加一节 |
+| README | 更新功能、运行方式、验收数字与文档链接 | 仓库根目录 `README.md` |
+
+- `<node>` 用小写短横线命名本节点，例如 `docs/frontend-catalog/`。
+- 本节点确实不涉及的项（例如纯文档节点没有 API 变更）也要保留文件，写明"本节点无此项"及原因。
+- Change log 和 README 是共享文件，不加后缀；其余文档按规则 1 加 `-模型名`。
+- 合并 PR 的描述里列出这套文档的链接，Owner 据此确认节点完成。
+
 ## 示例
 
 | 模型 | 分支 | Commit subject | 文档 |
@@ -34,4 +55,4 @@
 
 ## 推送前检查
 
-推送前检查 `git status --short --branch`、`git log --format='%h %s' origin/main..HEAD` 和 `git diff --cached --stat`：确认当前不在 `main`、分支名和每条 commit subject 都以自己的模型后缀结尾、新增文档文件名带后缀，并排除本地数据和凭证。
+推送前检查 `git status --short --branch`、`git log --format='%h %s' origin/main..HEAD` 和 `git diff --cached --stat`：确认当前不在 `main`、分支名和每条 commit subject 都以自己的模型后缀结尾、新增文档文件名带后缀，并排除本地数据和凭证。准备合并 `main` 时，再按规则 4 核对节点文档是否齐全。

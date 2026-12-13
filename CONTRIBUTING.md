@@ -34,6 +34,7 @@ flowchart LR
 ### 阶段 3：落地修改再上 `main`
 - 设计拍板合并后，从最新 `main` 切出实现分支（如 `feat/...`、`fix/...`、`ci/...`）进行编码、数据库迁移与正式规范修订。
 - 推送并提 PR，待 **GitHub Actions CI 全部通过**、且必要的本地验收（见 §6）完成后，通过 PR 合并回 `main` 并删除实现分支。
+- **每次合并 `main` 即完成一个开发节点**：合并前分支里必须带齐 Spec、AC、TDD（测试设计）、HLD、LLD、ADR、API doc、`CHANGELOG.md` 条目与 `README.md` 更新，缺一项不合并。清单、存放位置与命名见 [Agent 分支、提交与文档命名规则 · 规则 4](docs/agent-workflow.md#规则-4每次合并-main-都是一个开发节点)。
 
 ---
 
@@ -90,7 +91,8 @@ flowchart LR
 4. **严守数据合规与 `.gitignore` 红线**：
    - 严禁使用 `git add -f` 将 `data/raw/`、`data/processed/`、`data/annotated/`、`data/exports/`、`*.sqlite`、`*.sqlite3`、`.env`、`.env.local` 或任何私钥/凭证提交到 Git。
    - 未经来源授权核实前，不得将受限原始菜单/评论数据上传到云端 CI 或外部 LLM。
-5. **不在未确认时重写远端历史**：不主动对已推送分支执行 `rebase + force-push` 或删除他人未合并分支。
+5. **合并 `main` 前带齐节点文档**：Spec、AC、TDD、HLD、LLD、ADR、API doc、CHANGELOG、README，见 [规则 4](docs/agent-workflow.md)。
+6. **不在未确认时重写远端历史**：不主动对已推送分支执行 `rebase + force-push` 或删除他人未合并分支。
 
 ---
 

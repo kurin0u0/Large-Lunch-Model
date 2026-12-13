@@ -77,6 +77,7 @@ curl -fsS 'http://127.0.0.1:8080/api/v1/menu-items/search?mode=DINE_IN&maxPrice=
 - [V5 数据挖掘规范](docs/data-mining-v5-spec-neon.md)（承接 [V4 规范](docs/data-mining-enrichment-spec.md)）已完成鱼类/海鲜规则 `1.5.0`、盲标严格白名单拒收门禁、MySQL Flyway V9 精确键隔离、SQLite V5 原子迁移与 `price_condition DEFAULT 'UNKNOWN'` 修复，并在本地重算主库（0 次外部 LLM 调用）；旧 300 菜样本仅作自检一致率。真实菜单未上传、未公开、未送外部模型，真实来源默认 `UNKNOWN`，只读校验可运行 `python3 tools/catalog-release/import_catalog.py`。
 - 首版推荐限定单人、单店、单渠道的一份已知价规格，未覆盖多件组合或加料定价。Next.js、真实模型、线上发信、live Turnstile、VPS / Cloudflare 和异地备份恢复仍需独立验收。
 - [Agent 分支、提交与文档命名规则](docs/agent-workflow.md)：除非 Owner 已决定直接合入 `main`，每次提交先开分支；分支名、PR 标题、每条 commit subject（含 merge、squash）以及 Agent 新写的文档文件名，都以执行者的**模型名**小写后缀结尾，例如 `-astra`、`-opus`、`-neon`（是模型名，不是 harness 名）。
+- 每次合并 `main` 都视为完成一个开发节点，合并前须带齐 Spec、AC、TDD、HLD、LLD、ADR、API doc、[CHANGELOG](CHANGELOG.md) 与本 README 的更新，详见[规则 4](docs/agent-workflow.md)。
 - 当前差距与后续里程碑见 [开发计划书（Opus）](docs/development-plan-opus.md)。
 
 ## 2026-12-12
