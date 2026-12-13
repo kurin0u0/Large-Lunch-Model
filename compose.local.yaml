@@ -1,7 +1,14 @@
 # Optional applications on top of the development MySQL / Redis / Mailpit project.
 services:
+  # Containers use service DNS. Do not compete with host MySQL or Redis installations.
+  mysql:
+    ports: !reset []
+  redis:
+    ports: !reset []
   api:
-    build: ./services/business-api
+    build:
+      context: ./services/business-api
+      target: development
     environment:
       APP_ENV: local
       DB_HOST: mysql

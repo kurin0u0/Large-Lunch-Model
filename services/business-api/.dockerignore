@@ -1,2 +1,6 @@
 **
+!pom.xml
+!llm-*/pom.xml
+!llm-*/src/main/**
+!src/main/resources/db/migration/*.sql
 !llm-bootstrap/target/business-api.jar

@@ -19,10 +19,9 @@
 
 ### 启动本地后端
 
-需要 Java 21、Docker Compose v2.24.4+ 和可用的 Docker daemon。Maven Wrapper 已随仓库提供。运行以下命令会使用本机 loopback 端口和独立开发数据库。Docker Desktop 仅使用用户级 socket 时，先按[本地验收说明](docs/backend-delivery.md)设置 Testcontainers。
+使用 Docker Compose v2.24.4+ 和 BuildKit 即可启动。容器会自行编译 Java 21 项目，无需在本机安装 JDK。运行以下命令会使用本机 loopback 端口和独立开发数据库。完整 Compose 模式下，MySQL 与 Redis 只走容器网络，不占用宿主机的 3306 和 6379。
 
 ```sh
-(cd services/business-api && ./mvnw -B -ntp verify)
 docker compose -f compose.yaml -f compose.local.yaml up -d --build --wait
 curl -fsS http://127.0.0.1:8080/actuator/health/readiness
 ```
@@ -38,7 +37,7 @@ docker compose exec -T mysql sh -ec '
 curl -fsS 'http://127.0.0.1:8080/api/v1/menu-items/search?mode=DINE_IN&maxPrice=12.00'
 ```
 
-停止服务可执行 `docker compose -f compose.yaml -f compose.local.yaml down`，保留开发数据卷。要在临时环境验证双实例并发，在 Maven 构建完成后运行 `./scripts/verify-backend.sh`。后端 HTTP 与 SSE 示例见[推荐协议](docs/recommendation-api.md)。
+停止服务可执行 `docker compose -f compose.yaml -f compose.local.yaml down`，保留开发数据卷。需要开发或运行全套测试时，依照[本地验收说明](docs/backend-delivery.md)使用 Java 21、Maven Wrapper 与 `./scripts/verify-backend.sh`。后端 HTTP 与 SSE 示例见[推荐协议](docs/recommendation-api.md)。
 
 ### 验收与边界
 
