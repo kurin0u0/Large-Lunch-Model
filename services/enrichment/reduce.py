@@ -16,6 +16,7 @@ from collections import defaultdict
 import csv
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -113,6 +114,7 @@ def reduce_and_persist(
 
     # Reduce all active variants -> facets rows
     facets_rows: list[tuple] = []
+    reducer_derived_evidence: list[dict] = []
     portion_by_variant: dict[tuple[str, str], str] = {}
     halal_dishes_by_rest: dict[str, set[str]] = defaultdict(set)
     veg_dishes_by_rest: dict[str, set[str]] = defaultdict(set)
@@ -151,17 +153,48 @@ def reduce_and_persist(
         elif allergens[wheat_idx] == "LIKELY_PRESENT" and allergens[gluten_idx] == "UNKNOWN":
             allergens[gluten_idx] = "LIKELY_PRESENT"
 
-        # Defense-in-depth marine allergen invariant (P0-A):
-        # `protein_seafood IN ('PRESENT', 'LIKELY_PRESENT')` must never leave all 3 marine allergens UNKNOWN.
+        # Defense-in-depth marine allergen invariant (P0-A / Astra A4):
+        # `protein_seafood IN ('PRESENT', 'LIKELY_PRESENT')` must have at least one positive marine allergen.
+        # Only fill UNKNOWN marine groups (never overwrite an explicit HUMAN/MENU_LABEL CONFIRMED_ABSENT),
+        # and emit traceable evidence records so item_attribute_evidence stays aligned with dish_filter_facets.
         seafood_idx = PROTEIN_KEYS.index("protein_seafood")
         fish_idx = PEAL_ALLERGENS.index("allergen_fish")
         crust_idx = PEAL_ALLERGENS.index("allergen_crustacea")
         moll_idx = PEAL_ALLERGENS.index("allergen_mollusc")
-        if proteins[seafood_idx] in ("PRESENT", "LIKELY_PRESENT") and all(
-            allergens[idx] == "UNKNOWN" for idx in (fish_idx, crust_idx, moll_idx)
+        marine_idxs = (fish_idx, crust_idx, moll_idx)
+        if proteins[seafood_idx] in ("PRESENT", "LIKELY_PRESENT") and not any(
+            allergens[idx] in ("CONFIRMED_PRESENT", "LIKELY_PRESENT") for idx in marine_idxs
         ):
-            for idx in (fish_idx, crust_idx, moll_idx):
-                allergens[idx] = "LIKELY_PRESENT"
+            unknown_idxs = [idx for idx in marine_idxs if allergens[idx] == "UNKNOWN"]
+            if unknown_idxs:
+                for idx in unknown_idxs:
+                    allergens[idx] = "LIKELY_PRESENT"
+                    reducer_derived_evidence.append(
+                        {
+                            "target_type": "VARIANT",
+                            "target_id": tid,
+                            "canonical_ref": vmeta.get("canonical_ref"),
+                            "attr_key": PEAL_ALLERGENS[idx],
+                            "attr_value": "LIKELY_PRESENT",
+                            "evidence_type": "DETERMINISTIC_CALC",
+                            "evidence_ref": "guard_unspecified_seafood",
+                            "confidence": 0.70,
+                        }
+                    )
+            else:
+                has_conflict = 1
+                reducer_derived_evidence.append(
+                    {
+                        "target_type": "VARIANT",
+                        "target_id": tid,
+                        "canonical_ref": vmeta.get("canonical_ref"),
+                        "attr_key": "has_conflict",
+                        "attr_value": "1",
+                        "evidence_type": "DETERMINISTIC_CALC",
+                        "evidence_ref": "conflict:seafood_protein_vs_all_marine_absent",
+                        "confidence": 1.0,
+                    }
+                )
 
         portion_by_variant[(did, vkey)] = portion_class
 
@@ -250,10 +283,10 @@ def reduce_and_persist(
             )
         )
 
-    # Prepare deduplicated evidence rows for item_attribute_evidence
+    # Prepare deduplicated evidence rows for item_attribute_evidence (incl. reducer fallback evidence)
     ev_rows: list[tuple] = []
     seen_ev_ids: set[str] = set()
-    for rec in guarded_evidence:
+    for rec in (*guarded_evidence, *reducer_derived_evidence):
         eid = stable_ev_id(
             mining_run_id,
             rec["target_type"],
@@ -311,19 +344,26 @@ def reduce_and_persist(
         )
 
     with conn:
-        # Clear previous auto-mined projection tables (preserve HUMAN_VERIFIED evidence if any)
+        # Clear previous auto-mined projection tables (preserve HUMAN_VERIFIED evidence & its mining_run!)
         cur.execute("DELETE FROM dish_filter_facets")
         cur.execute("DELETE FROM restaurant_profile")
         cur.execute("DELETE FROM restaurant_review_features")
         cur.execute("DELETE FROM item_attribute_evidence WHERE review_state = 'AUTO'")
-        cur.execute("DELETE FROM mining_run WHERE mining_run_id = ?", (mining_run_id,))
 
+        # Upsert mining_run safely so same-day reruns never fail FK checks when HUMAN_VERIFIED rows exist
         cur.execute(
             """
             INSERT INTO mining_run (
                 mining_run_id, pipeline_version, rules_version, llm_model,
                 input_snapshot_hash, stats_json, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(mining_run_id) DO UPDATE SET
+                pipeline_version = excluded.pipeline_version,
+                rules_version = excluded.rules_version,
+                llm_model = excluded.llm_model,
+                input_snapshot_hash = excluded.input_snapshot_hash,
+                stats_json = excluded.stats_json,
+                created_at = excluded.created_at
             """,
             (
                 mining_run_id,
@@ -338,7 +378,7 @@ def reduce_and_persist(
 
         cur.executemany(
             """
-            INSERT INTO item_attribute_evidence (
+            INSERT OR IGNORE INTO item_attribute_evidence (
                 evidence_id, target_type, target_id, canonical_ref, attr_key, attr_value,
                 evidence_type, evidence_ref, confidence, review_state, mining_run_id, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -464,13 +504,35 @@ def export_all_v4_artifacts(
             w.writerow(cols)
             w.writerows(rows)
 
-    # 2. Export MySQL 8.4 dump (V3 DDL + V4 DDL + INSERT IGNORE for all 13 tables)
+    # 2. Export standalone MySQL 8.4 dump (V3 + V4 + standalone V5 safety parity DDL + INSERT IGNORE)
+    # NOTE: Authoritative application schema is Flyway V1-V9 under services/business-api.
     v4_mysql_ddl = load_mysql_v4_ddl(repo_root)
+    standalone_v5_ddl = """
+-- === Standalone V5 Safety Parity (authoritative app schema: Flyway V1-V9) ===
+ALTER TABLE prices
+    MODIFY COLUMN price_condition VARCHAR(32) COLLATE utf8mb4_0900_bin NOT NULL DEFAULT 'UNKNOWN',
+    ADD CONSTRAINT chk_prices_condition CHECK (price_condition IN ('UNKNOWN','STANDARD','GUEST','TIME_WINDOW','MEMBER_ONLY','PROMO'));
+
+CREATE TABLE IF NOT EXISTS facet_verification (
+    release_id VARCHAR(64) NOT NULL,
+    dish_id VARCHAR(64) COLLATE utf8mb4_0900_bin NOT NULL,
+    variant_key VARCHAR(128) COLLATE utf8mb4_0900_bin NOT NULL,
+    attr_key VARCHAR(48) COLLATE utf8mb4_0900_bin NOT NULL,
+    verified_value VARCHAR(20) NOT NULL,
+    verified_by VARCHAR(64) NOT NULL,
+    verified_at DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    evidence_ref VARCHAR(256) NOT NULL,
+    PRIMARY KEY (release_id, dish_id, variant_key, attr_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+""".strip()
     lines = [
+        "-- Standalone annotated export (V3 + V4 + V5 safety parity). Authoritative service schema: Flyway V1-V9.",
         V3_MYSQL_DDL.strip(),
         "",
         "-- === Flyway V4 Enrichment & Phase 0 Tables ===",
         v4_mysql_ddl.strip(),
+        "",
+        standalone_v5_ddl,
         "",
         "SET FOREIGN_KEY_CHECKS = 0;",
         "SET NAMES utf8mb4;",
@@ -489,54 +551,60 @@ def export_all_v4_artifacts(
             lines.append(f"INSERT IGNORE INTO `{tbl}` ({col_list}) VALUES\n" + ",\n".join(vals_sql) + ";")
         lines.append("")
     lines.append("SET FOREIGN_KEY_CHECKS = 1;")
-    out_mysql_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    tmp_mysql = out_mysql_path.with_suffix(".sql.tmp")
+    tmp_mysql.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.replace(tmp_mysql, out_mysql_path)
 
-    # 3. Rebuild enriched V1+V2+V3+V4 canonical SQLite (preserving original large_lunch_local.sqlite untouched!)
+    # 3. Rebuild enriched V1+V2+V3+V4+V5 canonical SQLite atomically via temp file
     if canonical_base_sqlite.exists():
         from services.annotation.schema import SQLITE_DDL as V3_SQLITE_DDL
 
-        shutil.copy2(canonical_base_sqlite, canonical_out_sqlite)
-        can = sqlite3.connect(canonical_out_sqlite)
-        can.executescript(V3_SQLITE_DDL)
-        apply_sqlite_v5_migration(can)
-        ann_path = ann_conn.execute("PRAGMA database_list").fetchone()[2]
-        can.execute("ATTACH DATABASE ? AS ann", (ann_path,))
-        for tbl in all_tables:
-            can.execute(f'DELETE FROM "{tbl}"')
-            can.execute(f'INSERT INTO "{tbl}" SELECT * FROM ann."{tbl}"')
-        ann_has_fv = ann_conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='facet_verification'"
-        ).fetchone()
-        if ann_has_fv:
-            can.execute('DELETE FROM "facet_verification"')
-            can.execute('INSERT INTO "facet_verification" SELECT * FROM ann."facet_verification"')
-        # Keep V1/V2 branch cuisine & menu_image category enrichments synced
-        can.execute(
-            """
-            UPDATE branch
-            SET cuisine_tags_json = (SELECT r.cuisine_tags_json FROM ann.restaurants r WHERE r.restaurant_id = branch.branch_id)
-            WHERE (cuisine_tags_json IS NULL OR cuisine_tags_json = '[]')
-              AND EXISTS (SELECT 1 FROM ann.restaurants r WHERE r.restaurant_id = branch.branch_id AND r.cuisine_tags_json IS NOT NULL)
-            """
-        )
-        can.execute(
-            """
-            UPDATE menu_image
-            SET image_category = (
-                SELECT CASE m.image_category
-                    WHEN 'MENU_PRICE_LIST' THEN 'MENU'
-                    WHEN 'MENU_NO_PRICE' THEN 'MENU'
-                    WHEN 'DISH_PHOTO' THEN 'DISH'
-                    WHEN 'DRINK_PHOTO' THEN 'DISH'
-                    WHEN 'STOREFRONT' THEN 'STOREFRONT'
-                    ELSE 'OTHER'
-                END
-                FROM ann.menu_image_cv_annotations m
-                WHERE m.menu_image_id = menu_image.menu_image_id
+        tmp_canonical = canonical_out_sqlite.with_suffix(".sqlite.tmp")
+        shutil.copy2(canonical_base_sqlite, tmp_canonical)
+        can = sqlite3.connect(tmp_canonical)
+        try:
+            can.executescript(V3_SQLITE_DDL)
+            apply_sqlite_v5_migration(can)
+            ann_path = ann_conn.execute("PRAGMA database_list").fetchone()[2]
+            can.execute("ATTACH DATABASE ? AS ann", (ann_path,))
+            for tbl in all_tables:
+                can.execute(f'DELETE FROM "{tbl}"')
+                can.execute(f'INSERT INTO "{tbl}" SELECT * FROM ann."{tbl}"')
+            ann_has_fv = ann_conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='facet_verification'"
+            ).fetchone()
+            if ann_has_fv:
+                can.execute('DELETE FROM "facet_verification"')
+                can.execute('INSERT INTO "facet_verification" SELECT * FROM ann."facet_verification"')
+            # Keep V1/V2 branch cuisine & menu_image category enrichments synced
+            can.execute(
+                """
+                UPDATE branch
+                SET cuisine_tags_json = (SELECT r.cuisine_tags_json FROM ann.restaurants r WHERE r.restaurant_id = branch.branch_id)
+                WHERE (cuisine_tags_json IS NULL OR cuisine_tags_json = '[]')
+                  AND EXISTS (SELECT 1 FROM ann.restaurants r WHERE r.restaurant_id = branch.branch_id AND r.cuisine_tags_json IS NOT NULL)
+                """
             )
-            WHERE EXISTS (SELECT 1 FROM ann.menu_image_cv_annotations m WHERE m.menu_image_id = menu_image.menu_image_id)
-            """
-        )
-        can.commit()
-        can.execute("DETACH DATABASE ann")
-        can.close()
+            can.execute(
+                """
+                UPDATE menu_image
+                SET image_category = (
+                    SELECT CASE m.image_category
+                        WHEN 'MENU_PRICE_LIST' THEN 'MENU'
+                        WHEN 'MENU_NO_PRICE' THEN 'MENU'
+                        WHEN 'DISH_PHOTO' THEN 'DISH'
+                        WHEN 'DRINK_PHOTO' THEN 'DISH'
+                        WHEN 'STOREFRONT' THEN 'STOREFRONT'
+                        ELSE 'OTHER'
+                    END
+                    FROM ann.menu_image_cv_annotations m
+                    WHERE m.menu_image_id = menu_image.menu_image_id
+                )
+                WHERE EXISTS (SELECT 1 FROM ann.menu_image_cv_annotations m WHERE m.menu_image_id = menu_image.menu_image_id)
+                """
+            )
+            can.commit()
+            can.execute("DETACH DATABASE ann")
+        finally:
+            can.close()
+        os.replace(tmp_canonical, canonical_out_sqlite)

@@ -362,159 +362,219 @@ def _compute_v5_checksum() -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def apply_sqlite_v5_migration(conn: sqlite3.Connection) -> dict[str, str]:
-    """Apply V5 SQLite schema parity: `facet_verification` + `prices.price_condition DEFAULT 'UNKNOWN'` with CHECK.
+def _verify_v5_objects(conn: sqlite3.Connection) -> None:
+    """Assert that every required V5 table, constraint, index, and view is intact."""
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    if "facet_verification" not in tables:
+        raise RuntimeError("V5 integrity error: missing table 'facet_verification'")
+    prices_sql_row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='prices'"
+    ).fetchone()
+    prices_sql = (prices_sql_row[0] if prices_sql_row else "") or ""
+    if "DEFAULT 'UNKNOWN'" not in prices_sql or "CHECK" not in prices_sql.upper():
+        raise RuntimeError("V5 integrity error: 'prices' table lacks DEFAULT 'UNKNOWN' or CHECK constraint")
+    indexes = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()}
+    required_indexes = {
+        "idx_prices_restaurant_channel",
+        "idx_prices_dish",
+        "idx_prices_status",
+        "idx_prices_condition_fresh",
+        "idx_prices_cents",
+        "idx_fv_release_variant",
+    }
+    missing_idx = sorted(required_indexes - indexes)
+    if missing_idx:
+        raise RuntimeError(f"V5 integrity error: missing index(es): {missing_idx}")
+    views = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='view'").fetchall()}
+    if "v_strict_budget_candidates" not in views:
+        raise RuntimeError("V5 integrity error: missing view 'v_strict_budget_candidates'")
+    fk_errors = conn.execute("PRAGMA foreign_key_check").fetchall()
+    if fk_errors:
+        raise RuntimeError(f"V5 integrity error: foreign key violations present: {fk_errors[:10]}")
 
-    Never modifies V4 checksum; rebuilds `prices` cleanly per SQLite ALTER TABLE procedure
-    so new inserts without `price_condition` default to `'UNKNOWN'` and invalid values fail.
+
+def apply_sqlite_v5_migration(conn: sqlite3.Connection) -> dict[str, str]:
+    """Apply V5 SQLite schema parity atomically inside BEGIN IMMEDIATE.
+
+    - Never silently commits caller's uncommitted transaction.
+    - Wraps all DDL, table rebuild, index/view recreation, PRAGMA foreign_key_check,
+      and schema_migrations ledger update inside a single explicit BEGIN IMMEDIATE transaction
+      so any failure rolls back 100% cleanly without losing views or leaving temp tables.
+    - Verifies required V5 schema objects on ALREADY_APPLIED runs.
     """
+    if conn.in_transaction:
+        raise RuntimeError("Cannot run V5 migration on a connection with an active uncommitted transaction")
+
     apply_sqlite_v4_migration(conn)
     checksum = _compute_v5_checksum()
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-
-    existing = conn.execute(
-        "SELECT checksum_sha256, applied_at FROM schema_migrations WHERE version = ?",
-        (MIGRATION_V5_VERSION,),
-    ).fetchone()
-    if existing:
-        if existing[0] != checksum:
-            raise RuntimeError(
-                f"Migration checksum mismatch for {MIGRATION_V5_VERSION}: "
-                f"db={existing[0]} != code={checksum}"
-            )
-        return {"status": "ALREADY_APPLIED", "version": MIGRATION_V5_VERSION, "checksum": checksum}
-
     col_csv = ", ".join(f'"{c}"' for c in PRICES_V5_COLUMNS)
-    # SQLite requires PRAGMA foreign_keys = OFF outside the transaction when rebuilding a referenced table.
-    conn.commit()
-    conn.execute("PRAGMA foreign_keys = OFF")
+
+    orig_fk = conn.execute("PRAGMA foreign_keys").fetchone()[0]
+    orig_isolation = conn.isolation_level
+    conn.isolation_level = None  # Explicit transaction control so DDL participates in BEGIN/ROLLBACK
+    in_tx = False
     try:
-        with conn:
-            for stmt in SQLITE_V5_TABLES_DDL.split(";"):
-                s = stmt.strip()
-                if s:
-                    conn.execute(s)
+        conn.execute("PRAGMA foreign_keys = OFF")
+        conn.execute("BEGIN IMMEDIATE")
+        in_tx = True
 
-            # Rebuild `prices` to enforce DEFAULT 'UNKNOWN' and CHECK constraint matching MySQL V5.
-            existing_views = {
-                r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='view'").fetchall()
-            }
-            conn.execute("DROP VIEW IF EXISTS v_strict_budget_candidates")
-            conn.execute("DROP VIEW IF EXISTS v_price_comparison_dinein_vs_delivery")
-            conn.execute("DROP TABLE IF EXISTS prices_v5_new")
-            conn.execute(SQLITE_V5_PRICES_TABLE_DDL)
+        existing = conn.execute(
+            "SELECT checksum_sha256, applied_at FROM schema_migrations WHERE version = ?",
+            (MIGRATION_V5_VERSION,),
+        ).fetchone()
+        if existing:
+            if existing[0] != checksum:
+                raise RuntimeError(
+                    f"Migration checksum mismatch for {MIGRATION_V5_VERSION}: "
+                    f"db={existing[0]} != code={checksum}"
+                )
+            _verify_v5_objects(conn)
+            conn.execute("COMMIT")
+            in_tx = False
+            return {"status": "ALREADY_APPLIED", "version": MIGRATION_V5_VERSION, "checksum": checksum}
+
+        for stmt in SQLITE_V5_TABLES_DDL.split(";"):
+            s = stmt.strip()
+            if s:
+                conn.execute(s)
+
+        # Rebuild `prices` to enforce DEFAULT 'UNKNOWN' and CHECK constraint matching MySQL V5.
+        existing_tables = {
+            r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        conn.execute("DROP VIEW IF EXISTS v_strict_budget_candidates")
+        conn.execute("DROP VIEW IF EXISTS v_price_comparison_dinein_vs_delivery")
+        conn.execute("DROP TABLE IF EXISTS prices_v5_new")
+        conn.execute(SQLITE_V5_PRICES_TABLE_DDL)
+        conn.execute(
+            f"""
+            INSERT INTO prices_v5_new ({col_csv})
+            SELECT {col_csv} FROM prices
+            """
+        )
+        conn.execute("DROP TABLE prices")
+        conn.execute("ALTER TABLE prices_v5_new RENAME TO prices")
+
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_prices_restaurant_channel ON prices(restaurant_id, source_channel, fulfillment_type)"
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_prices_dish ON prices(dish_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_prices_status ON prices(price_status, base_price)")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_prices_condition_fresh ON prices(price_condition, freshness_state, is_placeholder)"
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_prices_cents ON prices(base_price_cents)")
+
+        # Always recreate canonical analytical views deterministically (never depend on pre-run view state).
+        # NOTE: Offline analytical view only; does NOT apply Java query-time freshness TTL.
+        # `has_human_verified` is display-only; STRICT mode MUST query `facet_verification`.
+        conn.execute(
+            """
+            CREATE VIEW v_strict_budget_candidates AS
+            SELECT
+                p.price_id,
+                p.restaurant_id,
+                r.area_id,
+                r.name_original AS restaurant_name,
+                rp.cuisine_group,
+                rp.sub_cuisine,
+                rp.serves_lunch,
+                rp.budget_tier,
+                p.dish_id,
+                d.name_original AS dish_name,
+                d.dish_type,
+                d.dish_type_zh,
+                p.source_channel,
+                p.fulfillment_type,
+                p.variant_key,
+                p.variant_label,
+                p.base_price,
+                p.base_price_cents,
+                p.price_condition,
+                p.freshness_state,
+                dff.spice_level,
+                dff.portion_class,
+                dff.protein_pork,
+                dff.protein_beef,
+                dff.protein_chicken,
+                dff.protein_seafood,
+                dff.cert_vegetarian,
+                dff.cert_vegan,
+                dff.cert_halal,
+                dff.cert_gluten_free,
+                dff.allergen_peanut,
+                dff.allergen_tree_nut,
+                dff.allergen_milk,
+                dff.allergen_egg,
+                dff.allergen_sesame,
+                dff.allergen_fish,
+                dff.allergen_crustacea,
+                dff.allergen_mollusc,
+                dff.allergen_soy,
+                dff.allergen_lupin,
+                dff.allergen_wheat,
+                dff.allergen_gluten,
+                dff.wilson_score,
+                dff.has_human_verified
+            FROM prices p
+            JOIN restaurants r ON r.restaurant_id = p.restaurant_id
+            JOIN dishes d ON d.dish_id = p.dish_id
+            LEFT JOIN restaurant_profile rp ON rp.restaurant_id = p.restaurant_id
+            LEFT JOIN dish_filter_facets dff
+              ON dff.dish_id = p.dish_id AND dff.variant_key = p.variant_key
+            WHERE p.price_status = 'VALID'
+              AND p.price_condition = 'STANDARD'
+              AND p.is_placeholder = 0
+              AND p.base_price_cents IS NOT NULL
+              AND p.base_price_cents > 0
+            """
+        )
+        if {"dishes", "restaurants", "prices"}.issubset(existing_tables):
             conn.execute(
-                f"""
-                INSERT INTO prices_v5_new ({col_csv})
-                SELECT {col_csv} FROM prices
                 """
-            )
-            conn.execute("DROP TABLE prices")
-            conn.execute("ALTER TABLE prices_v5_new RENAME TO prices")
-
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_prices_restaurant_channel ON prices(restaurant_id, source_channel, fulfillment_type)"
-            )
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_prices_dish ON prices(dish_id)")
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_prices_status ON prices(price_status, base_price)")
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_prices_condition_fresh ON prices(price_condition, freshness_state, is_placeholder)"
-            )
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_prices_cents ON prices(base_price_cents)")
-
-            # Recreate views cleanly; MEMBER_ONLY and UNKNOWN are excluded from budget candidates.
-            # NOTE: has_human_verified is display-only; STRICT mode MUST query facet_verification.
-            conn.execute(
-                """
-                CREATE VIEW v_strict_budget_candidates AS
+                CREATE VIEW v_price_comparison_dinein_vs_delivery AS
                 SELECT
-                    p.price_id,
-                    p.restaurant_id,
                     r.area_id,
                     r.name_original AS restaurant_name,
-                    rp.cuisine_group,
-                    rp.sub_cuisine,
-                    rp.serves_lunch,
-                    rp.budget_tier,
-                    p.dish_id,
+                    d.dish_id,
                     d.name_original AS dish_name,
                     d.dish_type,
                     d.dish_type_zh,
-                    p.source_channel,
-                    p.fulfillment_type,
-                    p.variant_key,
-                    p.variant_label,
-                    p.base_price,
-                    p.base_price_cents,
-                    p.price_condition,
-                    p.freshness_state,
-                    dff.spice_level,
-                    dff.portion_class,
-                    dff.protein_pork,
-                    dff.protein_beef,
-                    dff.protein_chicken,
-                    dff.protein_seafood,
-                    dff.cert_vegetarian,
-                    dff.cert_vegan,
-                    dff.cert_halal,
-                    dff.cert_gluten_free,
-                    dff.allergen_peanut,
-                    dff.allergen_tree_nut,
-                    dff.allergen_milk,
-                    dff.allergen_egg,
-                    dff.allergen_gluten,
-                    dff.wilson_score,
-                    dff.has_human_verified
-                FROM prices p
-                JOIN restaurants r ON r.restaurant_id = p.restaurant_id
-                JOIN dishes d ON d.dish_id = p.dish_id
-                LEFT JOIN restaurant_profile rp ON rp.restaurant_id = p.restaurant_id
-                LEFT JOIN dish_filter_facets dff
-                  ON dff.dish_id = p.dish_id AND dff.variant_key = p.variant_key
-                WHERE p.price_status = 'VALID'
-                  AND p.price_condition = 'STANDARD'
-                  AND p.is_placeholder = 0
-                  AND p.base_price_cents IS NOT NULL
-                  AND p.base_price_cents > 0
+                    MIN(CASE WHEN p.source_channel = 'GOOGLE_MAPS' AND p.price_status = 'VALID' THEN CAST(p.base_price AS REAL) END) AS dine_in_min_aud,
+                    MIN(CASE WHEN p.source_channel = 'UBER_EATS' AND p.price_status = 'VALID' THEN CAST(p.base_price AS REAL) END) AS ubereats_min_aud,
+                    ROUND(
+                        MIN(CASE WHEN p.source_channel = 'UBER_EATS' AND p.price_status = 'VALID' THEN CAST(p.base_price AS REAL) END) -
+                        MIN(CASE WHEN p.source_channel = 'GOOGLE_MAPS' AND p.price_status = 'VALID' THEN CAST(p.base_price AS REAL) END),
+                        2
+                    ) AS delivery_markup_aud
+                FROM dishes d
+                JOIN restaurants r ON r.restaurant_id = d.restaurant_id
+                JOIN prices p ON p.dish_id = d.dish_id
+                WHERE d.source_channels = 'BOTH'
+                GROUP BY r.area_id, r.name_original, d.dish_id, d.name_original, d.dish_type, d.dish_type_zh
+                HAVING dine_in_min_aud IS NOT NULL AND ubereats_min_aud IS NOT NULL
                 """
             )
-            if "v_price_comparison_dinein_vs_delivery" in existing_views:
-                conn.execute(
-                    """
-                    CREATE VIEW v_price_comparison_dinein_vs_delivery AS
-                    SELECT
-                        r.area_id,
-                        r.name_original AS restaurant_name,
-                        d.dish_id,
-                        d.name_original AS dish_name,
-                        d.dish_type,
-                        d.dish_type_zh,
-                        MIN(CASE WHEN p.source_channel = 'GOOGLE_MAPS' AND p.price_status = 'VALID' THEN CAST(p.base_price AS REAL) END) AS dine_in_min_aud,
-                        MIN(CASE WHEN p.source_channel = 'UBER_EATS' AND p.price_status = 'VALID' THEN CAST(p.base_price AS REAL) END) AS ubereats_min_aud,
-                        ROUND(
-                            MIN(CASE WHEN p.source_channel = 'UBER_EATS' AND p.price_status = 'VALID' THEN CAST(p.base_price AS REAL) END) -
-                            MIN(CASE WHEN p.source_channel = 'GOOGLE_MAPS' AND p.price_status = 'VALID' THEN CAST(p.base_price AS REAL) END),
-                            2
-                        ) AS delivery_markup_aud
-                    FROM dishes d
-                    JOIN restaurants r ON r.restaurant_id = d.restaurant_id
-                    JOIN prices p ON p.dish_id = d.dish_id
-                    WHERE d.source_channels = 'BOTH'
-                    GROUP BY r.area_id, r.name_original, d.dish_id, d.name_original, d.dish_type, d.dish_type_zh
-                    HAVING dine_in_min_aud IS NOT NULL AND ubereats_min_aud IS NOT NULL
-                    """
-                )
 
-            conn.execute(
-                "INSERT INTO schema_migrations (version, checksum_sha256, applied_at) VALUES (?, ?, ?)",
-                (MIGRATION_V5_VERSION, checksum, now_iso),
-            )
+        # Verify foreign keys BEFORE recording schema_migrations and BEFORE COMMIT!
+        fk_errors = conn.execute("PRAGMA foreign_key_check").fetchall()
+        if fk_errors:
+            raise RuntimeError(f"Foreign key violations after V5 migration: {fk_errors[:10]}")
+
+        conn.execute(
+            "INSERT INTO schema_migrations (version, checksum_sha256, applied_at) VALUES (?, ?, ?)",
+            (MIGRATION_V5_VERSION, checksum, now_iso),
+        )
+        conn.execute("COMMIT")
+        in_tx = False
+    except Exception:
+        if in_tx:
+            conn.execute("ROLLBACK")
+        raise
     finally:
-        conn.execute("PRAGMA foreign_keys = ON")
-
-    fk_errors = conn.execute("PRAGMA foreign_key_check").fetchall()
-    if fk_errors:
-        raise RuntimeError(f"Foreign key violations after V5 migration: {fk_errors[:10]}")
+        conn.execute(f"PRAGMA foreign_keys = {'ON' if orig_fk else 'OFF'}")
+        conn.isolation_level = orig_isolation
 
     return {"status": "APPLIED", "version": MIGRATION_V5_VERSION, "checksum": checksum}
 

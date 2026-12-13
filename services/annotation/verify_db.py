@@ -154,6 +154,19 @@ def main() -> int:
     if has_v4:
         mig_cnt = cur.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0]
         check(mig_cnt >= 1, f"P0-7 schema_migrations checksum ledger populated ({mig_cnt} version(s))", failures)
+        has_v5_mig = cur.execute(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 'V5__catalog_releases_and_strict_verification'"
+        ).fetchone()[0]
+        check(has_v5_mig == 1, f"V5 schema_migrations entry present (got {has_v5_mig})", failures)
+        check("facet_verification" in existing_tables, "V5 facet_verification table present in SQLite", failures)
+        prices_ddl = (
+            cur.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='prices'").fetchone()[0] or ""
+        )
+        check(
+            "DEFAULT 'UNKNOWN'" in prices_ddl and "CHECK" in prices_ddl.upper(),
+            "V5 SQLite prices.price_condition has DEFAULT 'UNKNOWN' and CHECK constraint",
+            failures,
+        )
         bad_abs = cur.execute(
             """
             SELECT COUNT(*) FROM item_attribute_evidence
@@ -182,6 +195,15 @@ def main() -> int:
             check(csv_n == db_n, f"CSV row count matches SQLite for {tbl}: {csv_n} == {db_n}", failures)
 
     check(MYSQL_PATH.exists() and MYSQL_PATH.stat().st_size > 1_000_000, f"MySQL SQL dump generated ({MYSQL_PATH.stat().st_size if MYSQL_PATH.exists() else 0:,} bytes)", failures)
+    if MYSQL_PATH.exists():
+        mysql_head = MYSQL_PATH.read_text(encoding="utf-8", errors="ignore")[:30000]
+        check(
+            "DEFAULT 'UNKNOWN'" in mysql_head
+            and "chk_prices_condition" in mysql_head
+            and "CREATE TABLE IF NOT EXISTS facet_verification" in mysql_head,
+            "MySQL SQL dump contains standalone V5 safety parity DDL (DEFAULT 'UNKNOWN', CHECK, facet_verification)",
+            failures,
+        )
     check(CANONICAL_SQLITE.exists() and CANONICAL_SQLITE.stat().st_size > 10_000_000, f"Enriched canonical SQLite generated ({CANONICAL_SQLITE.stat().st_size if CANONICAL_SQLITE.exists() else 0:,} bytes)", failures)
 
     if CANONICAL_SQLITE.exists():

@@ -1,4 +1,4 @@
-"""Read a V4 snapshot without modifying it. Only --stage sends records to an authorized Java API."""
+"""Read a V4/V5 annotated SQLite snapshot without modifying it. Only --stage sends records to an authorized Java API."""
 
 from __future__ import annotations
 
@@ -21,9 +21,21 @@ sys.path.insert(0, str(ROOT))
 from services.enrichment.tier1 import parse_day_intervals  # noqa: E402
 
 DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
-FISH = re.compile(r"sashimi|chirashi|nigiri|salmon|\btuna\b|\bfish\b|刺身|三文鱼|金枪鱼|鳗鱼", re.I)
+FISH_MASK = re.compile(
+    r"\b(?:avocado|inari|kappa|cucumber)\s+nigiri\b|鱼香|魚香|\byu\s*xiang\b|"
+    r"\bfish[- ]?flavou?r(?:ed)?\b|\bfish\s+fragrant\b|\bfish[- ]?free\b|\bno\s+fish\b|"
+    r"\b(?:vegan|vegetarian)\s+fish\b",
+    re.I,
+)
+FISH = re.compile(r"sashimi|chirashi|nigiri|salmon|\btuna\b|\bfish\b|刺身|三文鱼|三文魚|金枪鱼|金槍魚|鳗鱼|鰻魚", re.I)
 POSITIVE = {"CONFIRMED_PRESENT", "LIKELY_PRESENT"}
 DB_CONDITIONS = {"UNKNOWN", "STANDARD", "GUEST", "TIME_WINDOW", "MEMBER_ONLY", "PROMO"}
+EXACT_WINDOW_RE = re.compile(r"^(BEFORE_4PM|AFTER_4PM)(?:_.*)?$", re.I)
+CONFLICT_MEMBER_PROMO_RE = re.compile(
+    r"\b(?:member|members|vip|promo|promotion|happy\s+hour|student\s+discount)\b|会员|會員|特价|特價|优惠|優惠",
+    re.I,
+)
+TIME_WINDOW_HINT_RE = re.compile(r"\b(?:before|after)\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|下午四[点點]", re.I)
 
 
 def check(ok, message):
@@ -92,31 +104,49 @@ def restaurants(conn):
 
 
 def guard(facets, name):
-    """Legacy snapshots lack the fish fallback. Never infer a verified absence from keywords."""
-    if FISH.search(name) and facets["allergen_fish"] not in POSITIVE:
+    """Legacy snapshots lack the fish fallback. Respect anti-pattern masks and never overwrite verified absences."""
+    masked_name = FISH_MASK.sub(" ", name or "")
+    if FISH.search(masked_name) and facets["allergen_fish"] not in POSITIVE:
         facets["allergen_fish"] = "LIKELY_PRESENT"
     marine = ("allergen_fish", "allergen_crustacea", "allergen_mollusc")
     if facets["protein_seafood"] in {"PRESENT", "LIKELY_PRESENT"} and not any(facets[k] in POSITIVE for k in marine):
         for key in marine:
-            facets[key] = "LIKELY_PRESENT"
+            if facets[key] == "UNKNOWN":
+                facets[key] = "LIKELY_PRESENT"
 
 
-def normalize_condition(raw_condition, variant_key, price_status):
+def normalize_condition(raw_condition, variant_key, price_status, variant_label=None):
     """Map DB price_condition to release offer condition without ever implicitly defaulting to STANDARD."""
     if raw_condition is None or not str(raw_condition).strip():
         return "UNKNOWN"
     condition = str(raw_condition).strip().upper()
     check(condition in DB_CONDITIONS, f"Unsupported price_condition: {raw_condition}")
-    if price_status != "VALID" and condition == "STANDARD":
+    if price_status != "VALID":
         return "UNKNOWN"
-    if condition in ("PROMO", "TIME_WINDOW"):
-        vkey = (variant_key or "").upper()
-        for label in ("BEFORE_4PM", "AFTER_4PM"):
-            if vkey.startswith(label):
-                return label
-        if condition == "TIME_WINDOW":
-            # Unwindowed time-restricted prices cannot enter budget safely until explicit bounds exist.
+
+    vkey_raw = (variant_key or "").strip()
+    vkey_spaced = vkey_raw.replace("_", " ")
+    label_text = f"{vkey_spaced} {variant_label or ''}"
+
+    # Legacy uncleaned snapshots: refuse to emit STANDARD when variant clearly signals member/promo/time-window.
+    if condition == "STANDARD":
+        if CONFLICT_MEMBER_PROMO_RE.search(label_text) or TIME_WINDOW_HINT_RE.search(label_text):
             return "UNKNOWN"
+        return "STANDARD"
+
+    # Never weaken PROMO or MEMBER_ONLY into a budget-eligible window.
+    if condition in ("MEMBER_ONLY", "PROMO"):
+        return condition
+
+    if condition == "TIME_WINDOW":
+        if CONFLICT_MEMBER_PROMO_RE.search(label_text):
+            return "UNKNOWN"
+        m = EXACT_WINDOW_RE.match(vkey_raw)
+        if m:
+            return m.group(1).upper()
+        # Unwindowed or ambiguous time-restricted prices cannot enter budget safely.
+        return "UNKNOWN"
+
     return condition
 
 
@@ -140,7 +170,12 @@ def offers(conn):
             check(Decimal(money(row["base_price"])) * 100 == cents, "Price and cents mirror disagree")
         facets = {k: row[k] for k in row.keys() if k.startswith(("allergen_", "protein_", "cert_"))}
         guard(facets, row["name_original"] + " " + row["variant_key"])
-        condition = normalize_condition(row["price_condition"], row["variant_key"], row["price_status"])
+        condition = normalize_condition(
+            row["price_condition"],
+            row["variant_key"],
+            row["price_status"],
+            row["variant_label"],
+        )
         yield dict(
             priceId=row["price_id"], restaurantId=row["restaurant_id"], dishId=row["dish_id"],
             dishName=row["name_original"], nameZh=row["name_zh"], nameEn=row["name_en"],
@@ -168,13 +203,19 @@ def build(path):
         db.execute("BEGIN")
         check(db.execute("PRAGMA integrity_check").fetchone()[0] == "ok", "SQLite integrity check failed")
         check(not db.execute("PRAGMA foreign_key_check").fetchone(), "Broken foreign keys")
-        run = db.execute("SELECT rules_version,input_snapshot_hash FROM mining_run ORDER BY created_at DESC LIMIT 1").fetchone()
+        run = db.execute("SELECT mining_run_id,rules_version,input_snapshot_hash FROM mining_run ORDER BY created_at DESC LIMIT 1").fetchone()
         check(run and not db.execute("""
             SELECT 1 FROM item_attribute_evidence WHERE evidence_type='LLM_INFERRED'
               OR (attr_key LIKE 'allergen_%' AND attr_value='CONFIRMED_ABSENT' AND evidence_type NOT IN ('MENU_LABEL','HUMAN'))
               OR (attr_key LIKE 'cert_%' AND attr_value='CONFIRMED_PRESENT' AND evidence_type NOT IN ('MENU_LABEL','HUMAN'))
               LIMIT 1
         """).fetchone(), "Missing mining run or unsupported evidence")
+        for proj in ("dish_filter_facets", "restaurant_profile", "restaurant_review_features"):
+            mismatched = db.execute(
+                f'SELECT 1 FROM "{proj}" WHERE mining_run_id != ? LIMIT 1',
+                (run["mining_run_id"],),
+            ).fetchone()
+            check(not mismatched, f"Mixed-batch projection detected in {proj}")
         chunks = []
         counts = {}
         for kind, rows, count_query in [

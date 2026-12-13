@@ -499,14 +499,21 @@ def test_p0_d_sqlite_v5_default_unknown_check_and_budget_exclusion() -> None:
     run_phase0(conn)
     conds = {
         r["price_id"]: r["price_condition"]
-        for r in conn.execute("SELECT price_id, price_condition FROM prices WHERE price_id IN ('p_unpriced','p_upstream_mem','p_unknown_ch','p_member')")
+        for r in conn.execute("SELECT price_id, price_condition FROM prices WHERE price_id IN ('p_default','p_unpriced','p_upstream_mem','p_unknown_ch','p_member')")
     }
+    # Sticky UNKNOWN: p_default MUST remain UNKNOWN even after run_phase0()! (Astra D2)
     assert conds == {
+        "p_default": "UNKNOWN",
         "p_unpriced": "UNKNOWN",
         "p_upstream_mem": "MEMBER_ONLY",
         "p_unknown_ch": "UNKNOWN",
         "p_member": "MEMBER_ONLY",
     }
+    # Budget view and price profiles STILL exclude p_default & p_member after run_phase0()
+    budget_ids_after = {r["price_id"] for r in conn.execute("SELECT price_id FROM v_strict_budget_candidates")}
+    assert "p_default" not in budget_ids_after
+    assert "p_member" not in budget_ids_after
+    assert compute_restaurant_price_profiles(conn, {})["r1"]["typical_main_price_dinein"] == "20.00"
     conn.close()
 
 
@@ -519,7 +526,306 @@ def test_p0_d_importer_never_implicitly_writes_standard() -> None:
     assert imp.normalize_condition("UNKNOWN", "REGULAR", "VALID") == "UNKNOWN"
     assert imp.normalize_condition("TIME_WINDOW", "BEFORE_4PM_下午四點之前", "VALID") == "BEFORE_4PM"
     assert imp.normalize_condition("TIME_WINDOW", "AFTER_4PM_下午四點之後", "VALID") == "AFTER_4PM"
+    assert imp.normalize_condition("TIME_WINDOW", "AFTER_4PMISH", "VALID") == "UNKNOWN"
+    assert imp.normalize_condition("TIME_WINDOW", "AFTER_4PM_MEMBER", "VALID") == "UNKNOWN"
     assert imp.normalize_condition("TIME_WINDOW", "LUNCH_SPECIAL", "VALID") == "UNKNOWN"
+    # Never weaken PROMO into budget-eligible BEFORE_4PM (Astra D1)
+    assert imp.normalize_condition("PROMO", "BEFORE_4PM", "VALID") == "PROMO"
+    # Legacy uncleaned STANDARD with member/4pm cues is downgraded to UNKNOWN (Astra D4)
+    assert imp.normalize_condition("STANDARD", "MEMBER", "VALID") == "UNKNOWN"
+    assert imp.normalize_condition("STANDARD", "AFTER_4PM_下午四點之後", "VALID") == "UNKNOWN"
     assert imp.normalize_condition("STANDARD", "REGULAR", "VALID") == "STANDARD"
     with pytest.raises(ValueError, match="Unsupported price_condition"):
         imp.normalize_condition("VIP_HACK", "REGULAR", "VALID")
+
+
+# ==============================================================================
+# Peer-review regressions (Astra A1-A4, C2, D1-D6, E1 & Opus P0-1..P0-3, P1-4..P1-6)
+# ==============================================================================
+@pytest.mark.parametrize(
+    "text,expected_allergen",
+    [
+        ("Salt and Pepper Squids", "allergen_mollusc"),
+        ("Stir-fried vermicelli with shrimps", "allergen_crustacea"),
+        ("Garlic Prawns", "allergen_crustacea"),
+        ("Steamed Crabs", "allergen_crustacea"),
+        ("Grilled Lobsters", "allergen_crustacea"),
+        ("Baby Octopuses", "allergen_mollusc"),
+        ("Crispy Calamaris", "allergen_mollusc"),
+        ("Pan Seared Scallops", "allergen_mollusc"),
+        ("Braised Eels", "allergen_fish"),
+        ("Sashimi拼盘", "allergen_fish"),
+        ("鮭魚壽司", "allergen_fish"),
+        ("炸魚餅", "allergen_fish"),
+        ("California Roll", "allergen_fish"),
+        ("Volcano Roll", "allergen_fish"),
+        ("Agedashi Tofu", "allergen_fish"),
+        ("Dashimaki tamago", "allergen_fish"),
+    ],
+)
+def test_review_p0_a_plurals_cjk_and_sushi_dashi_coverage(text: str, expected_allergen: str) -> None:
+    engine = RuleEngine()
+    ev = engine.extract_variant_evidence(
+        dish_id="d_rev",
+        variant_key="REGULAR",
+        variant_label=None,
+        canonical_ref=None,
+        name_original=text,
+        name_zh=None,
+        name_en=None,
+        description=None,
+        original_category=None,
+        dish_type="SUSHI_SASHIMI",
+        cuisine_group="JAPANESE",
+    )
+    hits = {(e["attr_key"], e["attr_value"]) for e in ev}
+    assert any(k == expected_allergen and v in ("CONFIRMED_PRESENT", "LIKELY_PRESENT") for k, v in hits)
+
+
+def test_review_p0_a_contains_punctuation_negation_and_tier2_fallthrough() -> None:
+    # Astra A2: isolated punctuation, lists, and non-underscore JSON labels on VEGETABLE/TOFU variants
+    for desc, raw_json in (
+        ("Contains: Shellfish", None),
+        ("Contains milk and shellfish", None),
+        (None, '["Contains Shellfish"]'),
+    ):
+        t1 = extract_menu_label_evidence(
+            dish_id="d_s",
+            variant_key="VEGETABLE",
+            canonical_ref=None,
+            name_original="Satay",
+            description=desc,
+            variant_label="Vegetable",
+            menu_label_raw_json=raw_json,
+            ocr_quality="HIGH",
+            source_menu_image_id=None,
+        )
+        pairs = {(r["attr_key"], r["attr_value"]) for r in t1}
+        assert ("allergen_crustacea", "CONFIRMED_PRESENT") in pairs
+        assert ("allergen_mollusc", "LIKELY_PRESENT") in pairs
+
+    # Explicit "Contains: fish sauce" on TOFU variant must not be suppressed
+    t1_fish = extract_menu_label_evidence(
+        dish_id="d_tofu",
+        variant_key="TOFU",
+        canonical_ref=None,
+        name_original="Stir Fry",
+        description="Contains: fish sauce",
+        variant_label="Tofu",
+        menu_label_raw_json=None,
+        ocr_quality="HIGH",
+        source_menu_image_id=None,
+    )
+    assert ("allergen_fish", "CONFIRMED_PRESENT") in {(r["attr_key"], r["attr_value"]) for r in t1_fish}
+
+    # Astra A4: shellfish negation and kombu/vegan dashi masks
+    engine = RuleEngine()
+    for safe_name in ("Shellfish-Free Pad Thai", "No shellfish soup", "Kombu Dashi Soup"):
+        ev_safe = engine.extract_variant_evidence(
+            dish_id="d_safe",
+            variant_key="REGULAR",
+            variant_label=None,
+            canonical_ref=None,
+            name_original=safe_name,
+            name_zh=None,
+            name_en=None,
+            description=None,
+            original_category=None,
+            dish_type="SOUP_STEW",
+            cuisine_group="JAPANESE",
+        )
+        assert not any(
+            e["attr_key"] in ("allergen_crustacea", "allergen_mollusc") and e["attr_value"] == "CONFIRMED_PRESENT"
+            for e in ev_safe
+        )
+        if "Kombu Dashi" in safe_name:
+            assert not any(e["attr_key"] == "allergen_fish" for e in ev_safe)
+
+    # Opus P0-2: Tom Yum Fried Rice [BEEF] with Seafood(...) option note falls through to tom yum likely
+    ev_ty = engine.extract_variant_evidence(
+        dish_id="d_ty",
+        variant_key="BEEF",
+        variant_label="Beef",
+        canonical_ref=None,
+        name_original="Tom Yum Fried Rice",
+        name_zh=None,
+        name_en=None,
+        description="Spicy fried rice with Tom Yum paste. Seafood (prawns, squid) $25",
+        original_category=None,
+        dish_type="RICE_BOWL",
+        cuisine_group="THAI",
+    )
+    ty_pairs = {(e["attr_key"], e["attr_value"]) for e in ev_ty}
+    assert ("allergen_fish", "LIKELY_PRESENT") in ty_pairs
+    assert ("allergen_crustacea", "LIKELY_PRESENT") in ty_pairs
+
+    # Opus P0-3: "Not Vegetarian" variant must NOT suppress laksa fish/crustacea likely
+    ev_laksa = engine.extract_variant_evidence(
+        dish_id="d_laksa",
+        variant_key="VEGETABLES_NOT_VEGETARIAN",
+        variant_label="Vegetables (Not Vegetarian)",
+        canonical_ref=None,
+        name_original="CURRY LAKSA",
+        name_zh=None,
+        name_en=None,
+        description=None,
+        original_category=None,
+        dish_type="NOODLES",
+        cuisine_group="MALAYSIAN",
+    )
+    lk_pairs = {(e["attr_key"], e["attr_value"]) for e in ev_laksa}
+    assert ("allergen_fish", "LIKELY_PRESENT") in lk_pairs
+    assert ("allergen_crustacea", "LIKELY_PRESENT") in lk_pairs
+
+    # Opus P1-5: OCR (V) label conflicting with chicken broth must not suppress laksa marine risk
+    ev_tofu_laksa = engine.extract_variant_evidence(
+        dish_id="d_tl",
+        variant_key="REGULAR",
+        variant_label=None,
+        canonical_ref=None,
+        name_original="Tofu Laksa (V)",
+        name_zh=None,
+        name_en=None,
+        description="Chicken broth",
+        original_category=None,
+        dish_type="NOODLES",
+        cuisine_group="MALAYSIAN",
+        has_explicit_vegan_or_veg_label=True,
+    )
+    tl_pairs = {(e["attr_key"], e["attr_value"]) for e in ev_tofu_laksa}
+    assert ("allergen_fish", "LIKELY_PRESENT") in tl_pairs
+    assert ("allergen_crustacea", "LIKELY_PRESENT") in tl_pairs
+
+    # Astra A4: REGULAR variant with meaningful variant_label="Salmon" still detects fish
+    ev_reg_lbl = engine.extract_variant_evidence(
+        dish_id="d_rl",
+        variant_key="REGULAR",
+        variant_label="Salmon",
+        canonical_ref=None,
+        name_original="Poke Bowl",
+        name_zh=None,
+        name_en=None,
+        description=None,
+        original_category=None,
+        dish_type="RICE_BOWL",
+        cuisine_group="JAPANESE",
+    )
+    assert ("allergen_fish", "CONFIRMED_PRESENT") in {(e["attr_key"], e["attr_value"]) for e in ev_reg_lbl}
+
+
+def test_review_a3_and_a4_importer_masks_and_partial_absent_marine_fallback() -> None:
+    imp = _load_import_catalog()
+    for safe_title in ("Avocado Nigiri", "Inari Nigiri", "Vegan Fish", "Braised eggplant with fish flavor sauce"):
+        facets = {"protein_seafood": "UNKNOWN", "allergen_fish": "UNKNOWN", "allergen_crustacea": "UNKNOWN", "allergen_mollusc": "UNKNOWN"}
+        imp.guard(facets, safe_title)
+        assert facets["allergen_fish"] == "UNKNOWN"
+
+    # Positive combo with masked prefix still catches real salmon
+    combo = {"protein_seafood": "UNKNOWN", "allergen_fish": "UNKNOWN", "allergen_crustacea": "UNKNOWN", "allergen_mollusc": "UNKNOWN"}
+    imp.guard(combo, "Avocado Nigiri with Salmon")
+    assert combo["allergen_fish"] == "LIKELY_PRESENT"
+
+    # Astra A4: protein_seafood=PRESENT + HUMAN allergen_fish=CONFIRMED_ABSENT fills only UNKNOWN marine groups
+    guarded, _ = enforce_evidence_guards(
+        [
+            {"target_type": "VARIANT", "target_id": "d1:REGULAR", "attr_key": "protein_seafood", "attr_value": "PRESENT", "evidence_type": "NAME_KEYWORD"},
+            {"target_type": "VARIANT", "target_id": "d1:REGULAR", "attr_key": "allergen_fish", "attr_value": "CONFIRMED_ABSENT", "evidence_type": "HUMAN", "review_state": "HUMAN_VERIFIED"},
+        ]
+    )
+    pairs = {(r["attr_key"], r["attr_value"]) for r in guarded}
+    assert ("allergen_fish", "CONFIRMED_ABSENT") in pairs
+    assert ("allergen_fish", "LIKELY_PRESENT") not in pairs
+    assert ("allergen_crustacea", "LIKELY_PRESENT") in pairs
+    assert ("allergen_mollusc", "LIKELY_PRESENT") in pairs
+
+
+def test_review_d3_d6_sqlite_v5_migration_is_atomic_and_checks_integrity() -> None:
+    from services.enrichment.migrate import apply_sqlite_v4_migration
+
+    # 1. Invalid price_condition='BOGUS' in V4 must roll back ALL DDL (no lost views, no temp tables)
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.executescript(V3_SQLITE_DDL)
+    apply_sqlite_v4_migration(conn)
+    now = "2026-12-13T00:00:00Z"
+    conn.execute("INSERT INTO dish_type_taxonomy VALUES ('NOODLES', '面食', 'Noodles', '')")
+    conn.execute("INSERT INTO restaurants (restaurant_id, name_original, area_id, suburb, postcode, created_at, updated_at) VALUES ('r1', 'Demo', 'sydney_kingsford', 'Kingsford', '2032', ?, ?)", (now, now))
+    conn.execute("INSERT INTO dishes (dish_id, restaurant_id, area_id, name_original, normalized_name_key, dish_type, dish_type_zh, source_channels, extraction_method, created_at, updated_at) VALUES ('d1', 'r1', 'sydney_kingsford', 'Noodles', 'n', 'NOODLES', '面食', 'GOOGLE_MAPS', 'CV_VLM_OCR', ?, ?)", (now, now))
+    conn.execute("INSERT INTO prices (price_id, restaurant_id, dish_id, source_channel, fulfillment_type, variant_key, base_price, price_status, price_condition, extraction_method, observed_at, created_at) VALUES ('p1', 'r1', 'd1', 'GOOGLE_MAPS', 'DINE_IN', 'REGULAR', '12.00', 'VALID', 'BOGUS', 'CV_VLM_OCR', ?, ?)", (now, now))
+    conn.commit()
+
+    with pytest.raises(sqlite3.IntegrityError):
+        apply_sqlite_v5_migration(conn)
+
+    # Views MUST still exist and prices_v5_new / facet_verification MUST NOT be orphaned!
+    views_after_fail = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='view'")}
+    tables_after_fail = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert "v_strict_budget_candidates" in views_after_fail
+    assert "v_price_comparison_dinein_vs_delivery" in views_after_fail
+    assert "prices_v5_new" not in tables_after_fail
+    assert "facet_verification" not in tables_after_fail
+
+    # Fix BOGUS -> UNKNOWN and retry; BOTH views and V5 constraints must succeed!
+    conn.execute("UPDATE prices SET price_condition = 'UNKNOWN' WHERE price_id = 'p1'")
+    conn.commit()
+    res = apply_sqlite_v5_migration(conn)
+    assert res["status"] == "APPLIED"
+    views_after_ok = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='view'")}
+    assert {"v_strict_budget_candidates", "v_price_comparison_dinein_vs_delivery"} <= views_after_ok
+
+    # 2. Tampering with a required V5 index must be detected on retry (not ALREADY_APPLIED)
+    conn.execute("DROP INDEX idx_prices_cents")
+    conn.commit()
+    with pytest.raises(RuntimeError, match="missing index"):
+        apply_sqlite_v5_migration(conn)
+    conn.close()
+
+    # 3. Pre-existing dangling FK must fail BEFORE committing schema_migrations
+    conn_fk = sqlite3.connect(":memory:")
+    conn_fk.executescript(V3_SQLITE_DDL)
+    apply_sqlite_v4_migration(conn_fk)
+    conn_fk.execute("PRAGMA foreign_keys = OFF")
+    conn_fk.execute("INSERT INTO prices (price_id, restaurant_id, dish_id, source_channel, fulfillment_type, variant_key, base_price, price_status, price_condition, extraction_method, observed_at, created_at) VALUES ('p_orphan', 'missing_r', 'missing_d', 'GOOGLE_MAPS', 'DINE_IN', 'REGULAR', '12.00', 'VALID', 'UNKNOWN', 'CV_VLM_OCR', ?, ?)", (now, now))
+    conn_fk.commit()
+    with pytest.raises(RuntimeError, match="Foreign key violations"):
+        apply_sqlite_v5_migration(conn_fk)
+    v5_logged = conn_fk.execute("SELECT COUNT(*) FROM schema_migrations WHERE version = 'V5__catalog_releases_and_strict_verification'").fetchone()[0]
+    assert v5_logged == 0
+    conn_fk.close()
+
+
+def test_review_e1_same_day_reducer_rerun_preserves_human_verified_without_fk_error() -> None:
+    conn = _make_v5_db()
+    now = "2026-12-13T00:00:00Z"
+    conn.execute("INSERT INTO dishes (dish_id, restaurant_id, area_id, name_original, normalized_name_key, dish_type, dish_type_zh, source_channels, extraction_method, created_at, updated_at) VALUES ('d1', 'r1', 'sydney_kingsford', 'Chicken Curry', 'cc', 'CURRY', '咖喱', 'GOOGLE_MAPS', 'CV_VLM_OCR', ?, ?)", (now, now))
+    conn.commit()
+    ev = [
+        {"target_type": "VARIANT", "target_id": "d1:CHICKEN", "attr_key": "protein_chicken", "attr_value": "PRESENT", "evidence_type": "HUMAN", "evidence_ref": "h1", "confidence": 1.0, "review_state": "HUMAN_VERIFIED"},
+    ]
+    base_kwargs = dict(
+        conn=conn,
+        mining_run_id="run_v5_same_day",
+        pipeline_version="v5.0.0-neon",
+        rules_version="allergens:1.5.0",
+        llm_model=None,
+        input_snapshot_hash="3" * 64,
+        guarded_evidence=ev,
+        variant_meta={("d1", "CHICKEN"): {"restaurant_id": "r1", "canonical_ref": None}},
+        wilson_by_dish={},
+        cuisine_rules=load_cuisine_rules(),
+        review_features={
+            "r1": {
+                "portion_signal": "UNKNOWN", "value_for_money": "UNKNOWN", "service_speed": "UNKNOWN",
+                "solo_lunch_friendly": "UNKNOWN", "review_halal_mentioned": 0, "review_veg_mentioned": 0,
+                "cash_only_mentioned": 0, "card_surcharge_mentioned": 0, "signature_dishes_json": None,
+                "raw_review_count": 0, "weighted_sample_size": "0.00", "oldest_bucket": None,
+                "newest_bucket": None, "signal_reliability": "NONE",
+            }
+        },
+        run_stats={},
+    )
+    reduce_and_persist(**base_kwargs)
+    # Re-running with the SAME mining_run_id while HUMAN_VERIFIED rows exist must NOT raise FK error!
+    reduce_and_persist(**base_kwargs)
+    assert conn.execute("SELECT has_human_verified FROM dish_filter_facets WHERE dish_id='d1'").fetchone()[0] == 1
+    conn.close()

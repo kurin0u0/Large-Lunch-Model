@@ -75,12 +75,14 @@ class CatalogReleaseTest extends IntegrationTest {
     void strictAllergenModeRejectsAutoConfirmedAbsentWhenOnlyProteinIsVerified() {
         // Simulate an AUTO MENU_LABEL allergen_peanut=CONFIRMED_ABSENT in offer payload while ONLY
         // protein_chicken is human-verified in facet_verification.
-        jdbc.update(
-                """
+        int updated =
+                jdbc.update(
+                        """
                 UPDATE catalog_offer
                 SET payload = JSON_SET(payload, '$.facets.allergen_peanut', 'CONFIRMED_ABSENT')
                 WHERE release_id = 'demo' AND price_id = 'demo-dine'
                 """);
+        assertThat(updated).isEqualTo(1);
         releases.verify(
                 "reviewer-1",
                 new Verification(
@@ -118,6 +120,226 @@ class CatalogReleaseTest extends IntegrationTest {
         assertThat(allowed.items()).hasSize(1);
         assertThat(allowed.items().getFirst().dishId()).isEqualTo("demo-curry");
         assertThat(allowed.items().getFirst().variantKey()).isEqualTo("CHICKEN");
+    }
+
+    @Test
+    void variantVerificationIsCaseAndAccentExactAcrossItemsAndCandidates() throws Exception {
+        String id = "release-exact-variant";
+        long gmRev = ((Number) releases.policyFor("GOOGLE_MAPS").get("revision")).longValue();
+        long ueRev = ((Number) releases.policyFor("UBER_EATS").get("revision")).longValue();
+        try {
+            releases.updatePolicy(
+                    "operator",
+                    "GOOGLE_MAPS",
+                    new Policy(
+                            gmRev,
+                            "ALLOWED",
+                            "ALLOWED",
+                            "UNKNOWN",
+                            Instant.now().plusSeconds(600),
+                            "perm-exact-variant"));
+            releases.updatePolicy(
+                    "operator",
+                    "UBER_EATS",
+                    new Policy(
+                            ueRev,
+                            "ALLOWED",
+                            "ALLOWED",
+                            "UNKNOWN",
+                            Instant.now().plusSeconds(600),
+                            "perm-exact-variant"));
+            releases.create(
+                    "operator", new NewRelease(id, "b".repeat(64), "allergens:1.5.0", 1, 4));
+
+            var venue =
+                    json.readValue(
+                            jdbc.queryForObject(
+                                    "SELECT profile FROM catalog_venue WHERE release_id='demo'",
+                                    String.class),
+                            Venue.class);
+            Instant now = Instant.now().minusSeconds(60);
+            Offer upperChicken =
+                    new Offer(
+                            "p-upper",
+                            venue.restaurantId(),
+                            "dish-case",
+                            "Peanut Test Curry",
+                            null,
+                            null,
+                            null,
+                            "CURRY",
+                            "CHICKEN",
+                            "Chicken",
+                            "GOOGLE_MAPS",
+                            1200,
+                            "VALID",
+                            "STANDARD",
+                            "OBSERVED",
+                            now,
+                            Map.of(
+                                    "protein_chicken",
+                                    "PRESENT",
+                                    "allergen_peanut",
+                                    "CONFIRMED_ABSENT"),
+                            "MILD",
+                            "SINGLE",
+                            false,
+                            null);
+            Offer lowerChicken =
+                    new Offer(
+                            "p-lower",
+                            venue.restaurantId(),
+                            "dish-case",
+                            "Peanut Test Curry",
+                            null,
+                            null,
+                            null,
+                            "CURRY",
+                            "chicken",
+                            "Satay Chicken",
+                            "GOOGLE_MAPS",
+                            1200,
+                            "VALID",
+                            "STANDARD",
+                            "OBSERVED",
+                            now,
+                            Map.of(
+                                    "protein_chicken",
+                                    "PRESENT",
+                                    "allergen_peanut",
+                                    "CONFIRMED_PRESENT"),
+                            "MILD",
+                            "SINGLE",
+                            false,
+                            null);
+            Offer plainCafe =
+                    new Offer(
+                            "p-cafe",
+                            venue.restaurantId(),
+                            "dish-accent",
+                            "House Special",
+                            null,
+                            null,
+                            null,
+                            "CURRY",
+                            "CAFE",
+                            "Cafe",
+                            "GOOGLE_MAPS",
+                            1300,
+                            "VALID",
+                            "STANDARD",
+                            "OBSERVED",
+                            now,
+                            Map.of("allergen_peanut", "UNKNOWN"),
+                            "MILD",
+                            "SINGLE",
+                            false,
+                            null);
+            Offer accentedCafe =
+                    new Offer(
+                            "p-cafe-acc",
+                            venue.restaurantId(),
+                            "dish-accent",
+                            "House Special",
+                            null,
+                            null,
+                            null,
+                            "CURRY",
+                            "CAFÉ",
+                            "Café",
+                            "GOOGLE_MAPS",
+                            1300,
+                            "VALID",
+                            "STANDARD",
+                            "OBSERVED",
+                            now,
+                            Map.of("allergen_peanut", "CONFIRMED_PRESENT"),
+                            "MILD",
+                            "SINGLE",
+                            false,
+                            null);
+
+            byte[] chunkBytes =
+                    json.writeValueAsBytes(
+                            new Chunk(
+                                    0,
+                                    List.of(venue),
+                                    List.of(upperChicken, lowerChicken, plainCafe, accentedCafe)));
+            String hash = releases.append(id, chunkBytes);
+            String manifest =
+                    HexFormat.of()
+                            .formatHex(
+                                    MessageDigest.getInstance("SHA-256")
+                                            .digest(hash.getBytes(StandardCharsets.US_ASCII)));
+            releases.complete("operator", id, new Check(manifest));
+            releases.review("reviewer", id, new Review(manifest, true, "exact-key-test"));
+            releases.activate("publisher", id, false);
+
+            // Verify ONLY uppercase CHICKEN and plain CAFE for allergen_peanut=CONFIRMED_ABSENT.
+            releases.verify(
+                    "reviewer-1",
+                    new Verification(
+                            id,
+                            "dish-case",
+                            "CHICKEN",
+                            "allergen_peanut",
+                            "CONFIRMED_ABSENT",
+                            "ev-upper"));
+            releases.verify(
+                    "reviewer-1",
+                    new Verification(
+                            id,
+                            "dish-accent",
+                            "CAFE",
+                            "allergen_peanut",
+                            "CONFIRMED_ABSENT",
+                            "ev-cafe"));
+
+            var strictFilters =
+                    Map.of("mode", "DINE_IN", "allergens", "peanut", "allergenMode", "STRICT");
+            var strictItems = catalog.items(strictFilters, null).items();
+            assertThat(strictItems)
+                    .extracting("priceId")
+                    .containsExactlyInAnyOrder("p-upper", "p-cafe");
+            assertThat(catalog.candidates(strictFilters, false))
+                    .extracting("priceId")
+                    .containsExactlyInAnyOrder("p-upper", "p-cafe");
+
+            // Confirm lowercase 'chicken' and accented 'CAFÉ' retain their original
+            // CONFIRMED_PRESENT
+            // facet!
+            var allItems = catalog.items(Map.of("mode", "DINE_IN"), null).items();
+            assertThat(allItems)
+                    .filteredOn(it -> "p-lower".equals(it.priceId()))
+                    .singleElement()
+                    .satisfies(
+                            it ->
+                                    assertThat(it.facets())
+                                            .containsEntry("allergen_peanut", "CONFIRMED_PRESENT"));
+            assertThat(allItems)
+                    .filteredOn(it -> "p-cafe-acc".equals(it.priceId()))
+                    .singleElement()
+                    .satisfies(
+                            it ->
+                                    assertThat(it.facets())
+                                            .containsEntry("allergen_peanut", "CONFIRMED_PRESENT"));
+        } finally {
+            jdbc.update(
+                    "UPDATE catalog_state SET active_release_id='demo', catalog_revision=catalog_revision+1 WHERE state_id=1");
+            jdbc.update("UPDATE catalog_release SET status='PUBLISHED' WHERE release_id='demo'");
+            jdbc.update("DELETE FROM facet_verification WHERE release_id=?", id);
+            jdbc.update("DELETE FROM catalog_offer WHERE release_id=?", id);
+            jdbc.update("DELETE FROM catalog_venue WHERE release_id=?", id);
+            jdbc.update("DELETE FROM catalog_chunk WHERE release_id=?", id);
+            jdbc.update("DELETE FROM catalog_release WHERE release_id=?", id);
+            jdbc.update(
+                    """
+                    UPDATE source_policy
+                    SET storage_allowed='UNKNOWN', display_allowed='UNKNOWN', llm_processing_allowed='UNKNOWN',
+                        expires_at=NULL, evidence_ref=NULL, revision=1
+                    WHERE channel IN ('GOOGLE_MAPS','UBER_EATS')
+                    """);
+        }
     }
 
     @Test

@@ -11,6 +11,7 @@ import com.largelunch.app.catalog.CatalogService;
 import com.largelunch.common.error.BizException;
 import com.largelunch.domain.catalog.Candidate;
 import com.largelunch.domain.catalog.CatalogData.Offer;
+import com.largelunch.domain.catalog.CatalogValidation;
 import java.time.Instant;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -113,9 +114,10 @@ class CatalogSearchTest extends IntegrationTest {
 
     @Test
     void v5PriceConditionDefaultsToUnknownAndExcludesMemberOrUnknownFromBudget() {
-        // 1. Verify Flyway V5 default 'UNKNOWN' and CHECK constraint on MySQL `prices` table.
+        // 1. Verify Flyway V5 default 'UNKNOWN' and V9 exact-case CHECK constraint on MySQL
+        // `prices`.
         jdbc.update(
-                "INSERT IGNORE INTO dish_type_taxonomy (dish_type, dish_type_zh, dish_type_en) VALUES ('CURRY', '咖喱', 'Curry')");
+                "INSERT IGNORE INTO dish_type_taxonomy (dish_type, dish_type_zh, dish_type_en) VALUES ('STIR_FRY_MAIN', '热菜/炒菜/主菜', 'Stir Fry Main')");
         jdbc.update(
                 """
                 INSERT IGNORE INTO restaurants (restaurant_id, name_original, area_id, suburb, postcode)
@@ -124,29 +126,46 @@ class CatalogSearchTest extends IntegrationTest {
         jdbc.update(
                 """
                 INSERT IGNORE INTO dishes (dish_id, restaurant_id, area_id, name_original, normalized_name_key, dish_type, dish_type_zh, source_channels, extraction_method)
-                VALUES ('v5-dish', 'v5-rest', 'sydney_kingsford', 'Steak', 'steak', 'CURRY', '咖喱', 'GOOGLE_MAPS', 'CV_VLM_OCR')
+                VALUES ('v5-dish', 'v5-rest', 'sydney_kingsford', 'Steak', 'steak', 'STIR_FRY_MAIN', '热菜/炒菜/主菜', 'GOOGLE_MAPS', 'CV_VLM_OCR')
                 """);
-        jdbc.update("DELETE FROM prices WHERE price_id IN ('v5-default-price', 'v5-bad-price')");
-        jdbc.update(
-                """
-                INSERT INTO prices (price_id, restaurant_id, dish_id, source_channel, fulfillment_type, variant_key, base_price, price_status, extraction_method)
-                VALUES ('v5-default-price', 'v5-rest', 'v5-dish', 'GOOGLE_MAPS', 'DINE_IN', 'MEMBER', 9.00, 'VALID', 'CV_VLM_OCR')
-                """);
-        assertThat(
-                        jdbc.queryForObject(
-                                "SELECT price_condition FROM prices WHERE price_id = 'v5-default-price'",
-                                String.class))
-                .isEqualTo("UNKNOWN");
-        assertThatThrownBy(
-                        () ->
-                                jdbc.update(
-                                        """
-                                        INSERT INTO prices (price_id, restaurant_id, dish_id, source_channel, fulfillment_type, variant_key, base_price, price_status, price_condition, extraction_method)
-                                        VALUES ('v5-bad-price', 'v5-rest', 'v5-dish', 'GOOGLE_MAPS', 'DINE_IN', 'BAD', 9.00, 'VALID', 'INVALID_COND', 'CV_VLM_OCR')
-                                        """))
-                .isInstanceOf(DataAccessException.class)
-                .hasMessageContaining("chk_prices_condition");
-        jdbc.update("DELETE FROM prices WHERE price_id = 'v5-default-price'");
+        try {
+            jdbc.update(
+                    "DELETE FROM prices WHERE price_id IN ('v5-default-price', 'v5-bad-price', 'v5-lower-price')");
+            jdbc.update(
+                    """
+                    INSERT INTO prices (price_id, restaurant_id, dish_id, source_channel, fulfillment_type, variant_key, base_price, price_status, extraction_method)
+                    VALUES ('v5-default-price', 'v5-rest', 'v5-dish', 'GOOGLE_MAPS', 'DINE_IN', 'MEMBER', 9.00, 'VALID', 'CV_VLM_OCR')
+                    """);
+            assertThat(
+                            jdbc.queryForObject(
+                                    "SELECT price_condition FROM prices WHERE price_id = 'v5-default-price'",
+                                    String.class))
+                    .isEqualTo("UNKNOWN");
+            assertThatThrownBy(
+                            () ->
+                                    jdbc.update(
+                                            """
+                                            INSERT INTO prices (price_id, restaurant_id, dish_id, source_channel, fulfillment_type, variant_key, base_price, price_status, price_condition, extraction_method)
+                                            VALUES ('v5-bad-price', 'v5-rest', 'v5-dish', 'GOOGLE_MAPS', 'DINE_IN', 'BAD', 9.00, 'VALID', 'INVALID_COND', 'CV_VLM_OCR')
+                                            """))
+                    .isInstanceOf(DataAccessException.class)
+                    .hasMessageContaining("chk_prices_condition");
+            // V9 utf8mb4_0900_bin rejects lowercase 'standard' just like SQLite CHECK.
+            assertThatThrownBy(
+                            () ->
+                                    jdbc.update(
+                                            """
+                                            INSERT INTO prices (price_id, restaurant_id, dish_id, source_channel, fulfillment_type, variant_key, base_price, price_status, price_condition, extraction_method)
+                                            VALUES ('v5-lower-price', 'v5-rest', 'v5-dish', 'GOOGLE_MAPS', 'DINE_IN', 'LOW', 9.00, 'VALID', 'standard', 'CV_VLM_OCR')
+                                            """))
+                    .isInstanceOf(DataAccessException.class)
+                    .hasMessageContaining("chk_prices_condition");
+        } finally {
+            jdbc.update(
+                    "DELETE FROM prices WHERE price_id IN ('v5-default-price', 'v5-bad-price', 'v5-lower-price')");
+            jdbc.update("DELETE FROM dishes WHERE dish_id = 'v5-dish'");
+            jdbc.update("DELETE FROM restaurants WHERE restaurant_id = 'v5-rest'");
+        }
 
         // 2. Verify domain eligibility windows return null for MEMBER_ONLY and UNKNOWN.
         var memberOffer =
@@ -202,20 +221,24 @@ class CatalogSearchTest extends IntegrationTest {
 
         // 3. Valid, fresh $5.00 offers marked MEMBER_ONLY or UNKNOWN must never enter budget
         // queries.
-        jdbc.update(
-                """
-                UPDATE catalog_offer
-                SET price_cents = 500, eligible_from = NULL, eligible_until = NULL,
-                    payload = JSON_SET(payload, '$.priceCents', 500, '$.condition', 'MEMBER_ONLY')
-                WHERE release_id = 'demo' AND price_id = 'demo-dine'
-                """);
-        jdbc.update(
-                """
-                UPDATE catalog_offer
-                SET price_cents = 500, eligible_from = NULL, eligible_until = NULL,
-                    payload = JSON_SET(payload, '$.priceCents', 500, '$.condition', 'UNKNOWN')
-                WHERE release_id = 'demo' AND price_id = 'demo-delivery'
-                """);
+        int u1 =
+                jdbc.update(
+                        """
+                        UPDATE catalog_offer
+                        SET price_cents = 500, eligible_from = NULL, eligible_until = NULL,
+                            payload = JSON_SET(payload, '$.priceCents', 500, '$.condition', 'MEMBER_ONLY')
+                        WHERE release_id = 'demo' AND price_id = 'demo-dine'
+                        """);
+        int u2 =
+                jdbc.update(
+                        """
+                        UPDATE catalog_offer
+                        SET price_cents = 500, eligible_from = NULL, eligible_until = NULL,
+                            payload = JSON_SET(payload, '$.priceCents', 500, '$.condition', 'UNKNOWN')
+                        WHERE release_id = 'demo' AND price_id = 'demo-delivery'
+                        """);
+        assertThat(u1).isEqualTo(1);
+        assertThat(u2).isEqualTo(1);
         assertThat(catalog.items(Map.of("maxPrice", "10.00"), null).items()).isEmpty();
         assertThat(catalog.candidates(Map.of("mode", "DINE_IN", "maxPrice", "10.00"), false))
                 .isEmpty();
@@ -226,5 +249,58 @@ class CatalogSearchTest extends IntegrationTest {
         assertThat(catalog.items(Map.of("maxPrice", "20.00"), null).items())
                 .extracting("priceId")
                 .containsExactlyInAnyOrder("demo-pork", "demo-fish");
+
+        // 4. Verify CatalogValidation fish anti-pattern masks align with enrichment/importer.
+        Instant now = Instant.now();
+        Offer avocadoNigiri =
+                new Offer(
+                        "p-avo",
+                        "demo-cafe",
+                        "demo-avo",
+                        "Avocado Nigiri",
+                        null,
+                        null,
+                        null,
+                        "SUSHI_SASHIMI",
+                        "REGULAR",
+                        "Regular",
+                        "GOOGLE_MAPS",
+                        600,
+                        "VALID",
+                        "STANDARD",
+                        "OBSERVED",
+                        now,
+                        Map.of("allergen_fish", "UNKNOWN"),
+                        "NONE",
+                        "SINGLE",
+                        false,
+                        null);
+        CatalogValidation.offer(avocadoNigiri, now);
+
+        Offer avocadoNigiriWithSalmon =
+                new Offer(
+                        "p-avo-salmon",
+                        "demo-cafe",
+                        "demo-avo-s",
+                        "Avocado Nigiri with Salmon",
+                        null,
+                        null,
+                        null,
+                        "SUSHI_SASHIMI",
+                        "REGULAR",
+                        "Regular",
+                        "GOOGLE_MAPS",
+                        800,
+                        "VALID",
+                        "STANDARD",
+                        "OBSERVED",
+                        now,
+                        Map.of("allergen_fish", "UNKNOWN"),
+                        "NONE",
+                        "SINGLE",
+                        false,
+                        null);
+        assertThatThrownBy(() -> CatalogValidation.offer(avocadoNigiriWithSalmon, now))
+                .isInstanceOf(BizException.class);
     }
 }
