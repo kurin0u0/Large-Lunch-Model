@@ -119,23 +119,40 @@ def enforce_evidence_guards(raw_evidence: list[dict]) -> tuple[list[dict], dict]
         conflict_reasons: list[str] = []
 
         # Persist the reason with the evidence, before reducing to wide facets. Do not
-        # turn a known single ingredient (e.g. shrimp) into a blanket seafood warning.
-        if any(r["attr_key"] == "protein_seafood" and r["attr_value"] in ("PRESENT", "LIKELY_PRESENT")
-               for r in recs) and not any(
-            r["attr_key"] in SEAFOOD_ALLERGENS and r["attr_value"] != "UNKNOWN" for r in recs
-        ):
-            stats["seafood_fallbacks"] += 1
-            for key in SEAFOOD_ALLERGENS:
-                derived_additions.append({
-                    "target_type": "VARIANT",
-                    "target_id": tid,
-                    "canonical_ref": canonical_ref,
-                    "attr_key": key,
-                    "attr_value": "LIKELY_PRESENT",
-                    "evidence_type": "DETERMINISTIC_CALC",
-                    "evidence_ref": "guard_unspecified_seafood",
-                    "confidence": 0.70,
-                })
+        # turn a known single positive marine allergen (e.g. shrimp) into a blanket seafood warning,
+        # and never overwrite an explicit HUMAN/MENU_LABEL CONFIRMED_ABSENT on a specific marine group.
+        has_seafood_protein = any(
+            r["attr_key"] == "protein_seafood" and r["attr_value"] in ("PRESENT", "LIKELY_PRESENT")
+            for r in recs
+        )
+        has_positive_marine = any(
+            r["attr_key"] in SEAFOOD_ALLERGENS and r["attr_value"] in ("CONFIRMED_PRESENT", "LIKELY_PRESENT")
+            for r in recs
+        )
+        if has_seafood_protein and not has_positive_marine:
+            explicit_absent_marine = {
+                r["attr_key"]
+                for r in recs
+                if r["attr_key"] in SEAFOOD_ALLERGENS
+                and r["attr_value"] == "CONFIRMED_ABSENT"
+                and r["evidence_type"] in ("MENU_LABEL", "HUMAN")
+            }
+            missing_marine = [k for k in SEAFOOD_ALLERGENS if k not in explicit_absent_marine]
+            if missing_marine:
+                stats["seafood_fallbacks"] += 1
+                for key in missing_marine:
+                    derived_additions.append({
+                        "target_type": "VARIANT",
+                        "target_id": tid,
+                        "canonical_ref": canonical_ref,
+                        "attr_key": key,
+                        "attr_value": "LIKELY_PRESENT",
+                        "evidence_type": "DETERMINISTIC_CALC",
+                        "evidence_ref": "guard_unspecified_seafood",
+                        "confidence": 0.70,
+                    })
+            else:
+                conflict_reasons.append("seafood_protein_vs_all_marine_absent")
 
         if has_meat:
             derived_additions.append(

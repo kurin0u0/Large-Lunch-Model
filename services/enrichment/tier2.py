@@ -144,7 +144,11 @@ class RuleEngine:
         ev: list[dict] = []
 
         name_text = " ".join(x for x in (name_original, name_zh, name_en) if x)
-        var_text = "" if variant_key == "REGULAR" else f"{variant_label or ''} {variant_key.replace('_', ' ')}"
+        if variant_key == "REGULAR":
+            v_lbl = (variant_label or "").strip()
+            var_text = v_lbl if v_lbl and v_lbl.lower() not in ("regular", "standard", "default") else ""
+        else:
+            var_text = f"{variant_label or ''} {variant_key.replace('_', ' ')}"
         desc_text = description or ""
         cat_text = original_category or ""
 
@@ -162,13 +166,23 @@ class RuleEngine:
                 }
             )
 
-        # ----- 1. Proteins (with mock/vegan meat mask!) -----
-        is_veg_variant = bool(re.search(r"\b(veg|veggie|vegetable|vegetarian|vegan|tofu)\b|素|豆腐|蔬菜", var_text, re.I))
+        # ----- 1. Proteins (with mock/vegan meat + fish + shellfish_negation masks!) -----
+        # Explicit "Not Vegetarian" / "Non-Veg" negates any vegetarian variant assumption (Opus P0-3).
+        has_non_veg_marker = bool(
+            re.search(
+                r"\b(?:not\s+veg(?:etarian|an)?|non[- ]?veg(?:etarian|an)?)\b|非素",
+                f"{name_text} {var_text}",
+                re.I,
+            )
+        )
+        is_veg_variant = (not has_non_veg_marker) and bool(
+            re.search(r"\b(veg|veggie|vegetable|vegetables|vegetarian|vegan|tofu)\b|素|豆腐|蔬菜", var_text, re.I)
+        )
         # Check whether variant explicitly chooses a specific meat/seafood (e.g. Yellow curry -> Chicken)
-        var_masked_meat = self._apply_masks(var_text, ["meat_mock", "fish"])
-        name_masked_meat = self._apply_masks(name_text, ["meat_mock", "fish"])
-        desc_masked_meat = self._apply_masks(desc_text, ["meat_mock", "fish"])
-        # Note: fish mask masks "鱼香" so "鱼香茄子" doesn't trigger fish/seafood!
+        var_masked_meat = self._apply_masks(var_text, ["meat_mock", "fish", "shellfish_negation"])
+        name_masked_meat = self._apply_masks(name_text, ["meat_mock", "fish", "shellfish_negation"])
+        desc_masked_meat = self._apply_masks(desc_text, ["meat_mock", "fish", "shellfish_negation"])
+        # Note: fish mask masks "鱼香"/"魚香" so "鱼香茄子" doesn't trigger fish/seafood!
 
         variant_hits_any_protein = False
         for pk in PROTEIN_KEYS:
@@ -194,12 +208,21 @@ class RuleEngine:
                     emit(pk, "LIKELY_PRESENT", "DESC_KEYWORD", f"t2_{pk}_likely_desc", 0.72)
 
         # ----- 2. FSANZ PEAL 12 Allergens (with per-allergen anti-pattern masks!) -----
+        # Track whether this variant already has an explicit meat hit (so a conflicting OCR "(V)" label
+        # does not suppress marine allergen likely-priors on meat dishes like Chicken Curry Laksa).
+        variant_has_confirmed_meat = any(
+            e["attr_key"] in PROTEIN_KEYS and e["attr_value"] == "PRESENT" for e in ev
+        )
+        suppress_animal_likely = is_veg_variant or (
+            has_explicit_vegan_or_veg_label and not variant_has_confirmed_meat
+        )
+
         mask_map = {
             "allergen_egg": ["egg"],
             "allergen_milk": ["milk"],
             "allergen_fish": ["fish", "meat_mock"],
-            "allergen_crustacea": ["meat_mock"],
-            "allergen_mollusc": ["meat_mock", "mollusc_negation"],
+            "allergen_crustacea": ["meat_mock", "shellfish_negation"],
+            "allergen_mollusc": ["meat_mock", "mollusc_negation", "shellfish_negation"],
             "allergen_peanut": ["peanut_negation"],
             "allergen_tree_nut": ["tree_nut_negation"],
             "allergen_gluten": ["gluten_negation"],
@@ -231,33 +254,38 @@ class RuleEngine:
             c_pats = self.allergens[ak]["confirmed"]
             l_pats = self.allergens[ak]["likely"]
 
+            is_non_seafood_variant = variant_hits_any_protein and not any(
+                e["attr_key"] == "protein_seafood" and e["evidence_type"] == "VARIANT_KEYWORD" for e in ev
+            )
+            is_seafood_option_note = bool(re.search(r"\bseafood\s*\(", desc_text, re.I))
+            desc_confirmed_blocked = ak in ("allergen_fish", "allergen_crustacea", "allergen_mollusc") and (
+                is_veg_variant or (is_non_seafood_variant and is_seafood_option_note)
+            )
+
             if v_clean and self._any_match(c_pats, v_clean):
                 emit(ak, "CONFIRMED_PRESENT", "VARIANT_KEYWORD", f"t2_{ak}_var", 0.95)
             elif self._any_match(c_pats, n_clean):
                 emit(ak, "CONFIRMED_PRESENT", "NAME_KEYWORD", f"t2_{ak}_name", 0.93)
-            elif d_clean and self._any_match(c_pats, d_clean):
-                # Skip seafood-option parentheticals in base description when variant explicitly chose non-seafood meat (e.g. Pad See Ew [Chicken] with "Seafood (prawns, squid) $25")
-                is_non_seafood_variant = variant_hits_any_protein and not any(
-                    e["attr_key"] == "protein_seafood" and e["evidence_type"] == "VARIANT_KEYWORD" for e in ev
-                )
-                is_seafood_option_note = bool(re.search(r"\bseafood\s*\(", desc_text, re.I))
-                if not (ak in ("allergen_fish", "allergen_crustacea", "allergen_mollusc") and (is_veg_variant or (is_non_seafood_variant and is_seafood_option_note))):
-                    emit(ak, "CONFIRMED_PRESENT", "DESC_KEYWORD", f"t2_{ak}_desc", 0.88)
+            elif d_clean and not desc_confirmed_blocked and self._any_match(c_pats, d_clean):
+                emit(ak, "CONFIRMED_PRESENT", "DESC_KEYWORD", f"t2_{ak}_desc", 0.88)
             else:
                 # Variant-only seafood/sashimi options must not disappear into the base dish.
+                # Note: When desc_confirmed_blocked is True (e.g. Tom Yum Fried Rice [BEEF] with
+                # "Seafood (prawns, squid)" option note), control cleanly falls through here so
+                # dish-level likely rules like "tom yum" still emit LIKELY_PRESENT (Opus P0-2)!
                 if ak in ("allergen_fish", "allergen_crustacea", "allergen_mollusc") and self._any_match(l_pats, v_clean):
                     emit(ak, "LIKELY_PRESENT", "VARIANT_KEYWORD", f"t2_{ak}_likely_var", 0.78)
                 elif self._any_match(l_pats, n_clean):
-                    # Skip animal allergen likely-priors on explicitly vegetarian/vegan variants
+                    # Skip animal allergen likely-priors only on genuinely vegetarian/vegan variants
                     if not (
                         ak in ("allergen_fish", "allergen_crustacea", "allergen_mollusc")
-                        and (is_veg_variant or has_explicit_vegan_or_veg_label)
+                        and suppress_animal_likely
                     ):
                         emit(ak, "LIKELY_PRESENT", "NAME_KEYWORD", f"t2_{ak}_likely_name", 0.76)
                 elif d_clean and self._any_match(l_pats, d_clean):
                     if not (
                         ak in ("allergen_fish", "allergen_crustacea", "allergen_mollusc")
-                        and (is_veg_variant or has_explicit_vegan_or_veg_label)
+                        and suppress_animal_likely
                     ):
                         emit(ak, "LIKELY_PRESENT", "DESC_KEYWORD", f"t2_{ak}_likely_desc", 0.70)
 
@@ -272,7 +300,7 @@ class RuleEngine:
                         continue
                     if (
                         ak in ("allergen_fish", "allergen_crustacea", "allergen_mollusc", "allergen_egg", "allergen_milk")
-                        and (is_veg_variant or has_explicit_vegan_or_veg_label)
+                        and suppress_animal_likely
                     ):
                         continue
                     emit(ak, "LIKELY_PRESENT", "CUISINE_PRIOR", f"t2_prior_{ak}", 0.72)
