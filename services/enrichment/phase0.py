@@ -25,11 +25,11 @@ ALLOWED_PRICE_CONDITIONS = frozenset({"UNKNOWN", "STANDARD", "GUEST", "TIME_WIND
 STANDARD_ELIGIBLE_CHANNELS = frozenset({"UBER_EATS", "GOOGLE_MAPS"})
 RESTRICTED_CONDITIONS = frozenset({"MEMBER_ONLY", "GUEST", "TIME_WINDOW", "PROMO"})
 
-MEMBER_RE = re.compile(r"\b(member|members|club\s+member|members?\s+only|vip)\b|会员|會員", re.IGNORECASE)
-MEMBER_DISH_RE = re.compile(r"\b(members?\s+only|member\s+price|club\s+member)\b|会员价|會員價", re.IGNORECASE)
+MEMBER_RE = re.compile(r"\b(member|members|club[- ]?member|members?[- ]?only|member[- ]?price|vip)\b|会员|會員", re.IGNORECASE)
+MEMBER_DISH_RE = re.compile(r"\b(members?[- ]?only|member[- ]?price|club[- ]?member)\b|会员价|會員價", re.IGNORECASE)
 GUEST_RE = re.compile(r"\b(guest|guests|visitor|visitors|non[- ]?member)\b|非会员|非會員", re.IGNORECASE)
 TIME_WINDOW_RE = re.compile(
-    r"(?:\b(?:before|after)\s*\d{1,2}\s*(?:am|pm)\b|\b(?:lunch|dinner|breakfast)\s+only\b|下午四[点點]之?[前后後]|午市限定|晚市限定)",
+    r"(?:\b(?:before|after)\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\b(?:lunch|dinner|breakfast)\s+only\b|下午四[点點]之?[前后後]|午市限定|晚市限定)",
     re.IGNORECASE,
 )
 PROMO_RE = re.compile(
@@ -82,38 +82,58 @@ def classify_price_condition(
     price_status: str | None = None,
     source_channel: str | None = None,
     price_raw_text: str | None = None,
+    dish_description: str | None = None,
     existing_condition: str | None = None,
 ) -> str:
-    """Classify `price_condition` safely without implicitly falling back to `STANDARD` (P0-D).
+    """Classify `price_condition` monotonically safely (P0-D).
 
-    `STANDARD` is ONLY emitted when:
-    1. No member/guest/time-window/promo/ambiguous cue matches,
-    2. No upstream restricted condition (`MEMBER_ONLY`/`GUEST`/`TIME_WINDOW`/`PROMO`) is already set,
-    3. `price_status == 'VALID'`, AND
-    4. `source_channel` is an explicitly verified standard menu channel (`UBER_EATS` / `GOOGLE_MAPS`).
-    Otherwise defaults conservatively to `'UNKNOWN'` (excluded from budget calculations).
+    Precedence & safety invariants:
+    1. Non-`VALID` prices or non-whitelisted `source_channel` always return `'UNKNOWN'`.
+    2. Upstream exclusionary conditions (`MEMBER_ONLY`, `PROMO`) are NEVER weakened into
+       `GUEST`, `TIME_WINDOW`, or `STANDARD` by weaker text cues.
+    3. Explicit `UNKNOWN` (`existing_condition == 'UNKNOWN'`) is sticky and NEVER silently
+       promoted to `STANDARD`; only unclassified rows (`existing_condition is None`) or
+       existing `STANDARD` rows on verified channels without any conditional/ambiguous cues
+       resolve to `STANDARD`.
     """
+    if price_status != "VALID" or source_channel not in STANDARD_ELIGIBLE_CHANNELS:
+        return "UNKNOWN"
+
     vkey_spaced = (variant_key or "").replace("_", " ")
     var_text = f"{vkey_spaced} {variant_label or ''}"
     raw_text = price_raw_text or ""
     dish_text = dish_name or ""
-    all_text = f"{var_text} {dish_text} {raw_text}"
+    desc_text = dish_description or ""
+    all_text = f"{var_text} {dish_text} {desc_text} {raw_text}"
 
-    if MEMBER_RE.search(var_text) or MEMBER_RE.search(raw_text) or MEMBER_DISH_RE.search(dish_text):
+    # Strongest exclusions first: upstream or text MEMBER_ONLY cannot be weakened to GUEST/TIME_WINDOW.
+    if (
+        existing_condition == "MEMBER_ONLY"
+        or MEMBER_RE.search(var_text)
+        or MEMBER_RE.search(raw_text)
+        or MEMBER_DISH_RE.search(dish_text)
+        or MEMBER_DISH_RE.search(desc_text)
+    ):
         return "MEMBER_ONLY"
+
+    # Upstream PROMO is never weakened into a budget-eligible TIME_WINDOW or GUEST price.
+    if existing_condition == "PROMO":
+        return "PROMO"
+
+    # Ambiguous conditional cues stay UNKNOWN rather than entering standard budget.
+    if AMBIGUOUS_CONDITION_RE.search(all_text):
+        return "UNKNOWN"
+
     if GUEST_RE.search(var_text) or GUEST_RE.search(raw_text):
         return "GUEST"
     if TIME_WINDOW_RE.search(all_text):
         return "TIME_WINDOW"
     if PROMO_RE.search(all_text):
         return "PROMO"
-    if AMBIGUOUS_CONDITION_RE.search(all_text):
-        return "UNKNOWN"
     if existing_condition in RESTRICTED_CONDITIONS:
         return existing_condition
-    if price_status != "VALID":
-        return "UNKNOWN"
-    if source_channel not in STANDARD_ELIGIBLE_CHANNELS:
+    if existing_condition == "UNKNOWN":
+        # Sticky UNKNOWN: never auto-promote an upstream or default UNKNOWN row to STANDARD!
         return "UNKNOWN"
     return "STANDARD"
 
@@ -192,7 +212,7 @@ def run_phase0(conn: sqlite3.Connection) -> dict:
             """
             SELECT p.price_id, p.dish_id, p.source_channel, p.variant_key, p.variant_label,
                    p.base_price, p.price_raw_text, p.price_status, p.price_condition,
-                   p.extraction_method, d.name_original AS dish_name
+                   p.extraction_method, d.name_original AS dish_name, d.description AS dish_description
             FROM prices p
             JOIN dishes d ON d.dish_id = p.dish_id
             """
@@ -218,6 +238,7 @@ def run_phase0(conn: sqlite3.Connection) -> dict:
                 price_status=pr["price_status"],
                 source_channel=pr["source_channel"],
                 price_raw_text=pr["price_raw_text"],
+                dish_description=pr["dish_description"],
                 existing_condition=pr["price_condition"],
             )
             cond_counts[cond] += 1

@@ -4,13 +4,45 @@
 
 面向悉尼 CBD 及周边的门店和菜品目录，以可追溯的菜单事实支持预算内选餐，逐步扩展不同 Model、Persona 与 Skill。
 
+## 2026-12-13 · 数据挖掘 V5 修复与同行审阅闭环（Neon）
+
+基于 [Opus V4 复核提案](docs/backend-development-proposal-opus.md)（P0-A..P0-D 与 §2.4）以及两份独立同行审阅（[Codex/Astra 审阅](docs/data-mining-v5-review-astra.md) 与 [Claude Code/Opus 审阅](docs/data-mining-v5-review-opus.md)），完成了 V5 数据挖掘与安全缺陷的完整闭环修复，详见正式 [数据挖掘 V5 规范（Neon）](docs/data-mining-v5-spec-neon.md)（**零修改既有 Flyway `V1`–`V8`**；新增前向迁移 `V9__exact_variant_key_collation.sql` 消除 MySQL 大小写/重音碰撞；SQLite 侧通过原子化 `BEGIN IMMEDIATE` 的 V5 迁移对齐）：
+
+| 编号 | 修改内容 | 关键落地与验证 |
+| --- | --- | --- |
+| **P0-A** 刺身/寿司与海鲜过敏原 | [allergens_and_proteins.yaml](services/enrichment/rules/allergens_and_proteins.yaml) 升级至 **`1.5.0`**（补齐鱼类/刺身/日文鱼名/繁体词、`shrimps?`/`squids?`/`crabs?`/`lobsters?`/`octopuses?`/`eels?` 等复数、CJK 混排、`California`/`Volcano` 卷、`agedashi`/`dashimaki` + `kombu dashi` 屏蔽、`shellfish` 否定屏蔽）；[tier1.py](services/enrichment/tier1.py) 规范化标签并解析带冒号/列表 `Contains` 子句；[tier2.py](services/enrichment/tier2.py) 修复 `desc_confirmed` 跳过后回落 `likely`、`Not Vegetarian` 否定与肉类冲突不被 `(V)` 压制；[guard.py](services/enrichment/guard.py)/[reduce.py](services/enrichment/reduce.py) 局部阴性兜底并写可追溯证据；[import_catalog.py](tools/catalog-release/import_catalog.py) 与 [CatalogValidation.java](services/business-api/llm-domain/src/main/java/com/largelunch/domain/catalog/CatalogValidation.java) 同步反模式鱼类屏蔽 | 本地主库按 `v5.0.0-neon` 重算：`allergen_fish` 达 `761` 确认 / `676` 可能（`CONFIRMED_ABSENT 0`），海鲜蛋白无过敏原漏标 = **0**，`shrimps`/`squids` 与非素 `laksa`/`tom yum` 漏标 = **0**，导入器反模式 0 误改 |
+| **P0-B** 盲标严格拒收与口径统一 | [eval_gold_set.py](services/enrichment/eval_gold_set.py) 实施严格嵌套白名单（禁额外顶层键、`gold` 嵌套键与重复 JSON 键）、枚举类型校验、95%/85% 门槛判定与 `independence_verified=false` 分离（未审核或未达标 `acceptance_passed` 恒为 `false`）；缺文件、非盲标、未达标或十店价格失配均返回退出码 **`2`** 并原子写入失败报告；新增 `price-audit` 独立子命令 | 统一将历史 95.36% / 96.92% 改称“自检一致率”并注明原分母；[test_blind_review.py](services/enrichment/tests/test_blind_review.py) 覆盖嵌套泄漏/缺文件/低召回/畸形行拒收；独立人工盲标仍待人工执行 |
+| **P0-C** 逐属性 `facet_verification` 与精确键隔离 | 新增 [V9__exact_variant_key_collation.sql](services/business-api/src/main/resources/db/migration/V9__exact_variant_key_collation.sql) 将 MySQL `catalog_offer`/`facet_verification` 键列统一为 `COLLATE utf8mb4_0900_bin`，杜绝 `CHICKEN`/`chicken` 与 `CAFE`/`CAFÉ` 跨规格误放行；SQLite V5 建 `facet_verification` 与离线参考器 [strict_filter.py](services/enrichment/strict_filter.py)（`has_human_verified` 仅作展示） | Python（[test_v5_p0_fixes.py](services/enrichment/tests/test_v5_p0_fixes.py)）与 Java/MySQL 8.4（[CatalogReleaseTest.java](services/business-api/llm-bootstrap/src/test/java/com/largelunch/catalog/CatalogReleaseTest.java)）双端证明：仅核 `protein_chicken` 不放行 AUTO 花生阴性，且核实严格区分大小写与重音（覆盖 `items` 与 `candidates`） |
+| **P0-D** `price_condition` 默认 `UNKNOWN`、原子迁移与预算隔离 | SQLite V5 通过 `BEGIN IMMEDIATE` 原子重建 `prices`（`DEFAULT 'UNKNOWN'` + `CHECK` + 先检 FK 后记账）；MySQL V9 将 `price_condition` 升为 `utf8mb4_0900_bin` 拒收小写；[phase0.py](services/enrichment/phase0.py) 实施单调优先级（上游 `MEMBER_ONLY`/`PROMO` 不弱化、粘性 `UNKNOWN` 不静默升格、检查描述/连字符/分钟）；[import_catalog.py](tools/catalog-release/import_catalog.py) 精确匹配窗口、拦截旧快照脏 `STANDARD` 并校验同批 `mining_run_id`；独立 MySQL dump 补 V5 安全 DDL | 实库分布：`STANDARD 8,145`、`UNKNOWN 1,611`（全部非 `VALID` 行）、`GUEST 107`、`MEMBER_ONLY 84`、`TIME_WINDOW 4`、`PROMO 2`；Python 与 Java/MySQL 8.4（[CatalogSearchTest.java](services/business-api/llm-bootstrap/src/test/java/com/largelunch/catalog/CatalogSearchTest.java)）双端验证默认 `UNKNOWN`、大小写敏感 `CHECK` 及 `MEMBER_ONLY`/`UNKNOWN` 不进预算 |
+
+### V5 数据挖掘复现与验收命令（本地）
+
+```bash
+# 1. 运行全量 V5 管线（SQLite V5 原子迁移 + Phase 0 + Tier 1/2 + Guard + Reduce + 原子导出，0 次外部 LLM 调用）
+python3 services/enrichment/run_pipeline.py
+
+# 2. 运行 156 项 enrichment 单测与本地主库不变量 + 52 项多格式对账 + 目录导入器只读校验
+PYTHONPATH=. pytest -v services/enrichment/tests/
+python3 services/annotation/verify_db.py
+python3 tools/catalog-release/import_catalog.py
+
+# 3. 盲标验收检查（默认退出码 2 拒收；十店价格独立复核用 price-audit；历史自检加 --allow-self-check）
+python3 services/enrichment/eval_gold_set.py price-audit
+python3 services/enrichment/eval_gold_set.py --allow-self-check
+
+# 4. 运行 Java 全套 31 项 MySQL 8.4 集成测试与 Spotless（需 Java 21 与 Docker）
+(cd services/business-api && ./mvnw -B -ntp verify)
+```
+
+> 本地已通过 **156 / 156** 项 enrichment 测试（含 13 项本地 SQLite 不变量）、**31 / 31** 项 Java/MySQL 8.4 集成测试（Flyway V1–V9 + Java 21 Spotless 通过）、**52 / 52** 项 `verify_db.py` 与 `import_catalog.py` 只读校验（99 门店 / 9,910 报价）。真实菜单与本地数据库均保持 gitignored，未上传、未公开、未送外部模型。
+
 ## 2026-12-13 · Astra 后端交付
 
 [最终设计](docs/backend-final-astra.md) 合并了 [Opus](docs/backend-development-proposal-opus.md) 与 [Neon](docs/backend-development-proposal-neon.md) 的草稿。后端包括一个六模块 Java 服务和一个内部 FastAPI 服务。前端可按 [OpenAPI](contracts/openapi/business-api.json) 联调，当前契约有 42 个路径、44 个 HTTP 操作。
 
 | 模块 | 已实现内容 |
 | --- | --- |
-| [Business API](services/business-api) | Java 21、Spring Boot 3.5、Spring Security、MyBatis-Plus 与 XML、MySQL 8.4、Redis 7、Caffeine、Flyway V1–V8。统一响应、业务错误码、request ID、Spotless 与 ArchUnit |
+| [Business API](services/business-api) | Java 21、Spring Boot 3.5、Spring Security、MyBatis-Plus 与 XML、MySQL 8.4、Redis 7、Caffeine、Flyway V1–V9。统一响应、业务错误码、request ID、Spotless 与 ArchUnit |
 | [目录与发布](docs/catalog-api.md) | 门店、菜单、规格级搜索、预算与忌口过滤、来源授权、逐属性人工核实、整批导入、审核、原子发布、撤回与回滚 |
 | [认证](docs/auth-api.md) | 邮箱验证码、Redis Lua 防刷、BCrypt、Access JWT、Refresh Cookie 轮换与重放撤销、密码重置、RBAC |
 | [会话与推荐](docs/recommendation-api.md) | 私人会话、SSE、幂等、跨实例配额、候选与来源复核、取消、迟到 usage 和人工核账 |
@@ -41,8 +73,8 @@ curl -fsS 'http://127.0.0.1:8080/api/v1/menu-items/search?mode=DINE_IN&maxPrice=
 
 ### 验收与边界
 
-- 本地通过 28 项 Java 测试、35 项 FastAPI 测试、84 项 enrichment 测试。其中 9 项需要本地 SQLite。2 Java + 2 FastAPI 的 mock 压测中，50 个用户同时提交最多 5 个在途，同账号 10 个 tab 最多 1 个在途，20 个相同 key 只触发 1 次 dispatch。这些是配额验证，不能作为生产吞吐量承诺。
-- [V4 安全修订](docs/data-mining-enrichment-spec.md) 补充了鱼和混合海鲜规则、植物肉识别及盲标采样。旧样本只作一致性自检。历史库未重算，真实菜单未上传、未公开、未送外部模型。真实来源默认 `UNKNOWN`，只读校验可运行 `python3 tools/catalog-release/import_catalog.py`。
+- 截至 V5 与同行审阅闭环后，本地通过 31 项 Java 测试、35 项 FastAPI 测试、156 项 enrichment 测试（其中 13 项需要本地 SQLite；原 Astra 交付节点为 28 项 Java / 84 项 enrichment）。2 Java + 2 FastAPI 的 mock 压测中，50 个用户同时提交最多 5 个在途，同账号 10 个 tab 最多 1 个在途，20 个相同 key 只触发 1 次 dispatch。这些是配额验证，不能作为生产吞吐量承诺。
+- [V5 数据挖掘规范](docs/data-mining-v5-spec-neon.md)（承接 [V4 规范](docs/data-mining-enrichment-spec.md)）已完成鱼类/海鲜规则 `1.5.0`、盲标严格白名单拒收门禁、MySQL Flyway V9 精确键隔离、SQLite V5 原子迁移与 `price_condition DEFAULT 'UNKNOWN'` 修复，并在本地重算主库（0 次外部 LLM 调用）；旧 300 菜样本仅作自检一致率。真实菜单未上传、未公开、未送外部模型，真实来源默认 `UNKNOWN`，只读校验可运行 `python3 tools/catalog-release/import_catalog.py`。
 - 首版推荐限定单人、单店、单渠道的一份已知价规格，未覆盖多件组合或加料定价。Next.js、真实模型、线上发信、live Turnstile、VPS / Cloudflare 和异地备份恢复仍需独立验收。
 - [Agent 上传规则](docs/agent-workflow.md) 要求新分支、PR 标题和每条 commit subject（含 merge、squash）使用执行者自己的小写后缀，例如 `-astra`、`-opus`、`-neon`。
 

@@ -216,3 +216,41 @@ def test_p0_d_v5_price_conditions_and_budget_exclusion(db: sqlite3.Connection) -
         "SELECT COUNT(*) FROM v_strict_budget_candidates WHERE price_condition IN ('MEMBER_ONLY', 'UNKNOWN')"
     ).fetchone()[0]
     assert leaked == 0
+
+
+def test_p0_a_live_db_shellfish_plurals_and_non_veg_laksa_tom_yum_california_covered(db: sqlite3.Connection) -> None:
+    """Independent ingredient audit (Astra A1 / Opus P0-1..P0-3): plural seafood words and
+    non-vegetarian laksa / tom yum / california roll items must not leave all 3 marine allergens UNKNOWN.
+    """
+    bad_plurals = db.execute(
+        """
+        SELECT d.name_original, f.variant_key
+        FROM dish_filter_facets f
+        JOIN dishes d ON d.dish_id = f.dish_id
+        WHERE (lower(coalesce(d.name_original, '') || ' ' || coalesce(d.description, '')) LIKE '%shrimps%'
+            OR lower(coalesce(d.name_original, '') || ' ' || coalesce(d.description, '')) LIKE '%squids%')
+          AND f.allergen_fish NOT IN ('CONFIRMED_PRESENT', 'LIKELY_PRESENT')
+          AND f.allergen_crustacea NOT IN ('CONFIRMED_PRESENT', 'LIKELY_PRESENT')
+          AND f.allergen_mollusc NOT IN ('CONFIRMED_PRESENT', 'LIKELY_PRESENT')
+        """
+    ).fetchall()
+    assert [tuple(r) for r in bad_plurals] == []
+
+    bad_non_veg = db.execute(
+        """
+        SELECT d.name_original, f.variant_key
+        FROM dish_filter_facets f
+        JOIN dishes d ON d.dish_id = f.dish_id
+        WHERE (lower(d.name_original) LIKE '%laksa%'
+            OR lower(d.name_original) LIKE '%tom yum%'
+            OR lower(d.name_original) LIKE '%california%roll%'
+            OR d.name_original LIKE '%冬阴功%'
+            OR d.name_original LIKE '%叻沙%')
+          AND f.cert_vegetarian != 'CONFIRMED_PRESENT'
+          AND f.cert_vegan != 'CONFIRMED_PRESENT'
+          AND lower(f.variant_key) NOT IN ('vegetables', 'vetgetables', 'vegetables_tofu', 'tofu_vegetables', 'vegetarian', 'vegan', 'tofu')
+          AND f.allergen_fish NOT IN ('CONFIRMED_PRESENT', 'LIKELY_PRESENT')
+          AND f.allergen_crustacea NOT IN ('CONFIRMED_PRESENT', 'LIKELY_PRESENT')
+        """
+    ).fetchall()
+    assert [tuple(r) for r in bad_non_veg] == []

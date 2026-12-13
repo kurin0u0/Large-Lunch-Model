@@ -15,6 +15,7 @@ from datetime import datetime
 from decimal import Decimal
 import json
 from pathlib import Path
+import os
 import random
 import sqlite3
 import sys
@@ -29,6 +30,56 @@ ENRICH_DIR = REPO_ROOT / "data" / "annotated" / "enrichment"
 GOLD_PATH = ENRICH_DIR / "gold_set_300.json"
 BLIND_PATH = ENRICH_DIR / "gold_sample_300_blind.json"
 EVAL_REPORT_PATH = ENRICH_DIR / "gold_eval_report.json"
+
+ALLOWED_BLIND_ROW_KEYS = frozenset(
+    {
+        "dish_id",
+        "variant_key",
+        "name_original",
+        "description",
+        "variant_label",
+        "annotator",
+        "annotated_at",
+        "guideline_version",
+        "blind",
+        "gold",
+    }
+)
+ALLOWED_GOLD_KEYS = frozenset({"proteins", "allergens_positive", "spice_level", "portion_class"})
+VALID_SPICE_LEVELS = frozenset({"NONE", "MILD", "MEDIUM", "HOT", "UNKNOWN"})
+VALID_PORTION_CLASSES = frozenset({"SINGLE", "SHARED_MULTI", "CATERING", "UNKNOWN"})
+PROTEIN_PRECISION_THRESHOLD = 0.95
+ALLERGEN_RECALL_THRESHOLD = 0.85
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
+    obj: dict[str, object] = {}
+    for k, v in pairs:
+        if k in obj:
+            raise ValueError(f"Duplicate JSON key detected: {k!r}")
+        obj[k] = v
+    return obj
+
+
+def _write_json_atomic(path: Path, payload: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp_path, path)
+
+
+def _current_mining_run_meta(conn: sqlite3.Connection) -> dict[str, str | None]:
+    has_table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='mining_run'"
+    ).fetchone()
+    if not has_table:
+        return {"mining_run_id": None, "rules_version": None}
+    row = conn.execute(
+        "SELECT mining_run_id, rules_version FROM mining_run ORDER BY created_at DESC LIMIT 1"
+    ).fetchone()
+    if not row:
+        return {"mining_run_id": None, "rules_version": None}
+    return {"mining_run_id": row["mining_run_id"], "rules_version": row["rules_version"]}
 
 
 def sample_stratified_300(conn: sqlite3.Connection, seed: int = 20261212) -> list[dict]:
@@ -86,6 +137,15 @@ def sample_stratified_300(conn: sqlite3.Connection, seed: int = 20261212) -> lis
 
 
 def _declares_blind_review(item: dict) -> bool:
+    if not isinstance(item, dict):
+        return False
+    # Strict schema allowlist: forbid ANY extra top-level keys (including nested prediction objects,
+    # mixed-case keys like Allergen_fish, or derived columns like has_offal/has_conflict/wilson_score).
+    if set(item.keys()) - ALLOWED_BLIND_ROW_KEYS:
+        return False
+    gt = item.get("gold")
+    if not isinstance(gt, dict) or set(gt.keys()) != ALLOWED_GOLD_KEYS:
+        return False
     if item.get("blind") is not True or any(
         not isinstance(item.get(key), str) or not item[key].strip()
         for key in ("annotator", "annotated_at", "guideline_version")
@@ -95,11 +155,37 @@ def _declares_blind_review(item: dict) -> bool:
         timestamp = datetime.fromisoformat(item["annotated_at"].replace("Z", "+00:00"))
     except ValueError:
         return False
-    return timestamp.tzinfo is not None and not any(
-        key.startswith(("protein_", "allergen_", "cert_", "pred_", "predicted_"))
-        or key in {"spice_level", "portion_class"}
-        for key in item
-    )
+    return timestamp.tzinfo is not None
+
+
+def _validate_row_and_gold(idx: int, item: object) -> tuple[str, str, dict]:
+    if not isinstance(item, dict):
+        raise ValueError(f"Row {idx}: expected JSON object")
+    dish_id = item.get("dish_id")
+    variant_key = item.get("variant_key")
+    if not isinstance(dish_id, str) or not dish_id.strip():
+        raise ValueError(f"Row {idx}: missing or invalid 'dish_id'")
+    if not isinstance(variant_key, str) or not variant_key.strip():
+        raise ValueError(f"Row {idx}: missing or invalid 'variant_key'")
+
+    gt = item.get("gold")
+    if not isinstance(gt, dict):
+        raise ValueError(f"Row {idx}: missing or incomplete gold annotation ('gold')")
+    for list_field, allowed in (("proteins", set(PROTEIN_KEYS)), ("allergens_positive", set(PEAL_ALLERGENS))):
+        vals = gt.get(list_field)
+        if not isinstance(vals, list):
+            raise ValueError(f"Row {idx}: missing or incomplete gold annotation ('gold.{list_field}')")
+        for elem in vals:
+            if not isinstance(elem, str) or elem not in allowed:
+                raise ValueError(f"Row {idx}: unrecognized gold label in 'gold.{list_field}'")
+
+    spice = gt.get("spice_level")
+    if not isinstance(spice, str) or spice not in VALID_SPICE_LEVELS:
+        raise ValueError(f"Row {idx}: missing or invalid gold annotation ('gold.spice_level')")
+    portion = gt.get("portion_class")
+    if not isinstance(portion, str) or portion not in VALID_PORTION_CLASSES:
+        raise ValueError(f"Row {idx}: missing or invalid gold annotation ('gold.portion_class')")
+    return (dish_id, variant_key, gt)
 
 
 def evaluate_gold_file(
@@ -112,19 +198,35 @@ def evaluate_gold_file(
 
     When `require_blind=True` (acceptance mode), rejects any sheet where any row has
     `blind != true`, missing/invalid audit metadata (`annotator`, `annotated_at`,
-    `guideline_version`), leaked model prediction columns, or unmatched variants.
+    `guideline_version`), unexpected top-level or nested keys (prediction leakage),
+    duplicate JSON keys, malformed gold labels, or unmatched variants.
     When `require_blind=False`, non-blind sheets are explicitly rejected for acceptance
     and downgraded to `SELF_CHECK_ONLY` (自检一致率) without Precision/Recall/F1.
     """
-    gold_items = json.loads(gold_path.read_text(encoding="utf-8"))
+    try:
+        gold_items = json.loads(
+            gold_path.read_text(encoding="utf-8"),
+            object_pairs_hook=_reject_duplicate_keys,
+        )
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid JSON in annotation file: {exc.msg}") from exc
     if not isinstance(gold_items, list) or not gold_items:
         raise ValueError("Expected a non-empty annotation list")
-    if len({(g["dish_id"], g["variant_key"]) for g in gold_items}) != len(gold_items):
-        raise ValueError("Duplicate annotated variants")
-    declared = sum(_declares_blind_review(g) for g in gold_items)
+
+    validated_rows: list[tuple[dict, str, str, dict]] = []
+    seen_keys: set[tuple[str, str]] = set()
+    for idx, g in enumerate(gold_items):
+        did, vkey, gt = _validate_row_and_gold(idx, g)
+        if (did, vkey) in seen_keys:
+            raise ValueError(f"Row {idx}: duplicate annotated variant")
+        seen_keys.add((did, vkey))
+        validated_rows.append((g, did, vkey, gt))
+
+    declared = sum(_declares_blind_review(g) for g, _, _, _ in validated_rows)
     facets = {}
     for r in conn.execute("SELECT * FROM dish_filter_facets"):
         facets[(r["dish_id"], r["variant_key"])] = dict(r)
+    run_meta = _current_mining_run_meta(conn)
 
     # Aggregate protein precision/recall (positive = PRESENT) and allergen positive precision/recall (positive = CONFIRMED_PRESENT | LIKELY_PRESENT)
     def calc_prf(tp: int, fp: int, fn: int) -> dict:
@@ -141,15 +243,8 @@ def evaluate_gold_file(
     portion_exact = 0
     tot_eval = 0
 
-    for g in gold_items:
-        gt = g.get("gold")
-        if not isinstance(gt, dict) or not all(
-            isinstance(gt.get(name), list) for name in ("proteins", "allergens_positive")
-        ) or not all(gt.get(name) for name in ("spice_level", "portion_class")):
-            raise ValueError("Missing or incomplete gold annotation")
-        if set(gt["proteins"]) - set(PROTEIN_KEYS) or set(gt["allergens_positive"]) - set(PEAL_ALLERGENS):
-            raise ValueError("Unrecognized gold label")
-        f = facets.get((g["dish_id"], g["variant_key"]))
+    for g, did, vkey, gt in validated_rows:
+        f = facets.get((did, vkey))
         if not f:
             continue
         tot_eval += 1
@@ -190,14 +285,16 @@ def evaluate_gold_file(
         "evaluated_items": tot_eval,
         "missing_variants": len(gold_items) - tot_eval,
         "blind_review_declarations": declared,
+        "mining_run_id": run_meta["mining_run_id"],
+        "rules_version": run_meta["rules_version"],
         "independence_verified": False,
         "spice_exact_agreement": round(spice_exact / tot_eval, 4) if tot_eval else None,
         "portion_exact_agreement": round(portion_exact / tot_eval, 4) if tot_eval else None,
     }
     if declared != len(gold_items) or tot_eval != len(gold_items):
         rejection_reason = (
-            f"Blind acceptance rejected: {declared}/{len(gold_items)} items declare valid blind=true "
-            f"review (annotator, timezone-aware annotated_at, guideline_version, zero prediction columns); "
+            f"Blind acceptance rejected: {declared}/{len(gold_items)} items pass strict blind=true "
+            f"schema (annotator, timezone-aware annotated_at, guideline_version, exact worksheet keys); "
             f"matched {tot_eval}/{len(gold_items)} variants. Non-blind files only provide 自检一致率."
         )
         if require_blind:
@@ -208,6 +305,7 @@ def evaluate_gold_file(
 
         return {
             **report,
+            "format_valid": False,
             "evaluation_mode": "SELF_CHECK_ONLY",
             "metric_label": "自检一致率",
             "acceptance_status": "REJECTED",
@@ -216,15 +314,30 @@ def evaluate_gold_file(
             "protein_label_agreement": agreement(p_fp + p_fn, len(PROTEIN_KEYS)),
             "allergen_label_agreement": agreement(a_fp + a_fn, len(PEAL_ALLERGENS)),
         }
+
+    protein_micro = calc_prf(p_tp, p_fp, p_fn)
+    allergen_micro = calc_prf(a_tp, a_fp, a_fn)
+    prot_ok = None if protein_micro["precision"] is None else protein_micro["precision"] >= PROTEIN_PRECISION_THRESHOLD
+    all_ok = None if allergen_micro["recall"] is None else allergen_micro["recall"] >= ALLERGEN_RECALL_THRESHOLD
+    thresholds_all_met = prot_ok is True and all_ok is True
+    status = "PENDING_INDEPENDENCE_AUDIT" if thresholds_all_met else "FAILED_THRESHOLDS"
+
     return {
         **report,
+        "format_valid": True,
         "evaluation_mode": "BLIND_REVIEW_DECLARED",
         "metric_label": "盲标评估（待独立性核查）",
-        "acceptance_status": "DECLARED_BLIND_PENDING_INDEPENDENCE_AUDIT",
-        "acceptance_passed": True,
-        "protein_micro": calc_prf(p_tp, p_fp, p_fn),
+        "thresholds_met": {
+            "protein_precision_ge_0_95": prot_ok,
+            "allergen_recall_ge_0_85": all_ok,
+            "all_met": thresholds_all_met,
+        },
+        "acceptance_status": status,
+        # Acceptance stays False until BOTH quantitative thresholds pass AND independent human audit is signed off.
+        "acceptance_passed": False,
+        "protein_micro": protein_micro,
         "protein_per_label": {pk: calc_prf(*v) for pk, v in prot_counts.items()},
-        "allergen_positive_micro": calc_prf(a_tp, a_fp, a_fn),
+        "allergen_positive_micro": allergen_micro,
         "allergen_per_label": {ak: calc_prf(*v) for ak, v in all_counts.items()},
     }
 
@@ -325,7 +438,7 @@ def verify_10_restaurants_budget(conn: sqlite3.Connection) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", nargs="?", choices=["sample", "evaluate"], default="evaluate")
+    parser.add_argument("command", nargs="?", choices=["sample", "evaluate", "price-audit"], default="evaluate")
     parser.add_argument("--gold", type=Path, help="Completed local annotation worksheet")
     parser.add_argument(
         "--allow-self-check",
@@ -350,22 +463,63 @@ def main(argv: list[str] | None = None) -> int:
             except FileExistsError:
                 parser.error(f"Move the existing worksheet first: {BLIND_PATH}")
             print(f"Sampled {len(items)} variants for blind review: {BLIND_PATH}")
-        elif gold_path.exists():
-            try:
-                ev = evaluate_gold_file(conn, gold_path, require_blind=not args.allow_self_check)
-            except ValueError as exc:
-                print(f"ERROR: {exc}", file=sys.stderr)
-                return 2
-            p10 = verify_10_restaurants_budget(conn)
-            out = {"gold_300_eval": ev, "ten_restaurant_price_audit": p10}
-            EVAL_REPORT_PATH.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
-            print(json.dumps(out, ensure_ascii=False, indent=2))
-        else:
+            return 0
+
+        if args.command == "price-audit":
             p10 = verify_10_restaurants_budget(conn)
             print(json.dumps(p10, ensure_ascii=False, indent=2))
+            return 0 if p10["all_10_match"] else 2
+
+        # evaluate command: missing gold file MUST NOT silently exit 0
+        if not gold_path.exists():
+            err_msg = f"Missing annotation worksheet: {gold_path}"
+            _write_json_atomic(
+                EVAL_REPORT_PATH,
+                {
+                    "gold_300_eval": {
+                        "evaluation_mode": "MISSING_GOLD_FILE",
+                        "acceptance_status": "REJECTED",
+                        "acceptance_passed": False,
+                        "rejection_reason": err_msg,
+                        **_current_mining_run_meta(conn),
+                    }
+                },
+            )
+            print(f"ERROR: {err_msg}", file=sys.stderr)
+            return 2
+
+        try:
+            ev = evaluate_gold_file(conn, gold_path, require_blind=not args.allow_self_check)
+        except ValueError as exc:
+            _write_json_atomic(
+                EVAL_REPORT_PATH,
+                {
+                    "gold_300_eval": {
+                        "evaluation_mode": "REJECTED",
+                        "acceptance_status": "REJECTED",
+                        "acceptance_passed": False,
+                        "rejection_reason": str(exc),
+                        **_current_mining_run_meta(conn),
+                    }
+                },
+            )
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
+
+        p10 = verify_10_restaurants_budget(conn)
+        out = {"gold_300_eval": ev, "ten_restaurant_price_audit": p10}
+        _write_json_atomic(EVAL_REPORT_PATH, out)
+        print(json.dumps(out, ensure_ascii=False, indent=2))
+
+        if not p10["all_10_match"]:
+            return 2
+        if not args.allow_self_check:
+            # Strict acceptance exits non-zero if thresholds failed or uncomputable.
+            if not (ev.get("thresholds_met") or {}).get("all_met"):
+                return 2
+        return 0
     finally:
         conn.close()
-    return 0
 
 
 if __name__ == "__main__":

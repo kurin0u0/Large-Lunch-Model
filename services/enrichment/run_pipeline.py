@@ -1,12 +1,12 @@
-"""End-to-end deterministic data mining & dietary/allergen enrichment runner (V4, Opus-revised design).
+"""End-to-end deterministic data mining & dietary/allergen enrichment runner (V5).
 
 Stages:
-  Phase 0 -> Checksummed V4 migration + P0-1..P0-6 foundation cleanup
+  Phase 0 -> Checksummed SQLite V4+V5 migration + P0-1..P0-6 foundation cleanup
   Tier 1  -> Deterministic parsers (hours, cuisines, Wilson score, MENU_LABEL, review decay)
   Tier 2  -> Variant-level rule engine (12 FSANZ PEAL allergens, 6 proteins, spice, portion, 8-trap masks)
   Tier 3  -> Compliance-gated LLM check (disabled when llm_processing_allowed != 'ALLOWED')
   Guard   -> Code-level hard safety invariants (0 unverified ABSENT/certs, 0 low-OCR labels, 0 PII)
-  Reduce  -> Deterministic evidence reduction -> SQLite + MySQL 8.4 .sql + CSVs + V1+V2+V3+V4 canonical DB
+  Reduce  -> Deterministic evidence reduction -> SQLite + standalone MySQL 8.4 .sql + CSVs + canonical SQLite
 """
 
 from __future__ import annotations
@@ -53,11 +53,18 @@ OUT_CSV_DIR = ANNOTATED_DIR / "csv"
 OUT_REPORT_JSON = ENRICH_DIR / "enrichment_run_report.json"
 
 
-def compute_input_snapshot_hash(conn: sqlite3.Connection) -> str:
+def compute_input_snapshot_hash(conn: sqlite3.Connection, rules_version: str = "") -> str:
+    """Deterministic content digest over ordered source rows (not just row counts) + rules_version."""
     h = hashlib.sha256()
-    for tbl in ("restaurants", "dishes", "prices"):
-        cnt = conn.execute(f'SELECT COUNT(*) FROM "{tbl}"').fetchone()[0]
-        h.update(f"{tbl}:{cnt};".encode("utf-8"))
+    h.update(f"rules:{rules_version};".encode("utf-8"))
+    for query in (
+        "SELECT restaurant_id, name_original, venue_type, opening_hours_json FROM restaurants ORDER BY restaurant_id",
+        "SELECT dish_id, restaurant_id, name_original, name_zh, name_en, dish_type, description, menu_label_raw_json FROM dishes ORDER BY dish_id",
+        "SELECT price_id, dish_id, variant_key, variant_label, base_price, price_status, price_condition, source_channel FROM prices ORDER BY price_id",
+    ):
+        for row in conn.execute(query):
+            h.update(json.dumps(list(row), ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+            h.update(b"\n")
     return h.hexdigest()
 
 
@@ -78,15 +85,15 @@ def main() -> int:
 
     # 1. Apply checksummed V4 + V5 SQLite migrations (P0-7 + P0-C/P0-D parity)
     mig_res = apply_sqlite_v5_migration(ann)
-    snapshot_hash = compute_input_snapshot_hash(ann)
 
     # 2. Run Phase 0 cleanup (P0-1..P0-6)
     p0_metrics = run_phase0(ann)
 
-    # 3. Load versioned rules
+    # 3. Load versioned rules & compute content-based snapshot hash
     cuisine_rules = load_cuisine_rules()
     engine = RuleEngine()
     rules_version = f"allergens:{engine.version}|cuisines:{cuisine_rules.get('version', '1.0.0')}"
+    snapshot_hash = compute_input_snapshot_hash(ann, rules_version=rules_version)
 
     # Map restaurant -> cuisine_group
     rest_cuisine_group: dict[str, str] = {}
@@ -222,8 +229,19 @@ def main() -> int:
     write_jsonl(ENRICH_DIR / "tier1_evidence.jsonl", tier1_evidence)
     write_jsonl(ENRICH_DIR / "tier2_evidence.jsonl", tier2_evidence)
 
-    # Guard: Enforce hard safety invariants before reduction
-    combined_raw = tier1_evidence + tier2_evidence + tier3_evidence
+    # Guard: Enforce hard safety invariants before reduction; preserve any existing HUMAN_VERIFIED evidence
+    existing_human = [
+        dict(r)
+        for r in ann.execute(
+            """
+            SELECT target_type, target_id, canonical_ref, attr_key, attr_value,
+                   evidence_type, evidence_ref, CAST(confidence AS REAL) AS confidence, review_state
+            FROM item_attribute_evidence
+            WHERE review_state = 'HUMAN_VERIFIED'
+            """
+        )
+    ]
+    combined_raw = existing_human + tier1_evidence + tier2_evidence + tier3_evidence
     guarded_evidence, guard_stats = enforce_evidence_guards(combined_raw)
     write_jsonl(ENRICH_DIR / "guarded_evidence.jsonl", guarded_evidence)
 

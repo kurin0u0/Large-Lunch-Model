@@ -210,8 +210,74 @@ MENU_LABEL_PATTERNS: list[tuple[str, str, str, str]] = [
     (r"(?:\(\s*nf\s*\)|\[\s*nf\s*\]|\bnut[- ]?free\b|\bpeanut[- ]?free\b)", "allergen_peanut", "CONFIRMED_ABSENT", "lbl_nf_peanut"),
     (r"\begg[- ]?free\b", "allergen_egg", "CONFIRMED_ABSENT", "lbl_egg_free"),
     (r"\bsoy[- ]?free\b", "allergen_soy", "CONFIRMED_ABSENT", "lbl_soy_free"),
-    (r"\bcontains\s+shellfish\b", "allergen_crustacea", "CONFIRMED_PRESENT", "lbl_contains_shellfish_crust"),
-    (r"\bcontains\s+shellfish\b", "allergen_mollusc", "LIKELY_PRESENT", "lbl_contains_shellfish_moll"),
+]
+
+# Explicit allergen declaration clauses such as "Contains: Shellfish", "Contains milk and shellfish",
+# "Contains fish sauce" (ignoring negated "does not contain ..." / "not contain ...").
+CONTAINS_CLAUSE_RE = re.compile(
+    r"(?<!\bnot\s)\bcontains\s*[:\-]?\s*([^.;\n()]{1,120})",
+    re.IGNORECASE,
+)
+
+CONTAINS_ITEM_MAP: list[tuple[re.Pattern, list[tuple[str, str, str]]]] = [
+    (
+        re.compile(r"\bshellfish\b", re.I),
+        [
+            ("allergen_crustacea", "CONFIRMED_PRESENT", "lbl_contains_shellfish_crust"),
+            ("allergen_mollusc", "LIKELY_PRESENT", "lbl_contains_shellfish_moll"),
+        ],
+    ),
+    (
+        re.compile(r"\b(?:crustacea(?:ns?)?|prawns?|shrimps?|crab|lobster)\b", re.I),
+        [("allergen_crustacea", "CONFIRMED_PRESENT", "lbl_contains_crustacea")],
+    ),
+    (
+        re.compile(r"\b(?:molluscs?|squid|octopus|oyster|scallop|mussel|clam)\b", re.I),
+        [("allergen_mollusc", "CONFIRMED_PRESENT", "lbl_contains_mollusc")],
+    ),
+    (
+        re.compile(r"\b(?:fish(?:\s+sauce)?|salmon|tuna|anchov(?:y|ies)|bonito|dashi)\b", re.I),
+        [("allergen_fish", "CONFIRMED_PRESENT", "lbl_contains_fish")],
+    ),
+    (
+        re.compile(r"\b(?:peanuts?)\b", re.I),
+        [("allergen_peanut", "CONFIRMED_PRESENT", "lbl_contains_peanut")],
+    ),
+    (
+        re.compile(r"\b(?:tree\s+nuts?|nuts?|almonds?|cashews?|walnuts?|hazelnuts?|pistachios?|macadamia|pecans?)\b", re.I),
+        [("allergen_tree_nut", "CONFIRMED_PRESENT", "lbl_contains_tree_nut")],
+    ),
+    (
+        re.compile(r"\b(?:milk|dairy|cheese|butter|cream)\b", re.I),
+        [("allergen_milk", "CONFIRMED_PRESENT", "lbl_contains_milk")],
+    ),
+    (
+        re.compile(r"\b(?:eggs?)\b", re.I),
+        [("allergen_egg", "CONFIRMED_PRESENT", "lbl_contains_egg")],
+    ),
+    (
+        re.compile(r"\b(?:soy|soya|soybeans?)\b", re.I),
+        [("allergen_soy", "CONFIRMED_PRESENT", "lbl_contains_soy")],
+    ),
+    (
+        re.compile(r"\b(?:sesame)\b", re.I),
+        [("allergen_sesame", "CONFIRMED_PRESENT", "lbl_contains_sesame")],
+    ),
+    (
+        re.compile(r"\b(?:wheat)\b", re.I),
+        [
+            ("allergen_wheat", "CONFIRMED_PRESENT", "lbl_contains_wheat"),
+            ("allergen_gluten", "CONFIRMED_PRESENT", "lbl_contains_wheat_gluten"),
+        ],
+    ),
+    (
+        re.compile(r"\b(?:gluten)\b", re.I),
+        [("allergen_gluten", "CONFIRMED_PRESENT", "lbl_contains_gluten")],
+    ),
+    (
+        re.compile(r"\b(?:lupin)\b", re.I),
+        [("allergen_lupin", "CONFIRMED_PRESENT", "lbl_contains_lupin")],
+    ),
 ]
 
 # Trailing compact menu legend codes like The Lounge UNSW ("... h gf v", "... h vgn gf", "... v h df")
@@ -257,11 +323,15 @@ def extract_menu_label_evidence(
             }
         )
 
-    # 1. From preserved Phase 0 menu_label_raw_json
+    # 1. From preserved Phase 0 menu_label_raw_json (normalize whitespace/hyphens -> underscores)
     raw_tags: list[str] = []
     if menu_label_raw_json:
         try:
-            raw_tags = [str(x).strip().lower() for x in json.loads(menu_label_raw_json)]
+            raw_tags = [
+                re.sub(r"[\s\-]+", "_", str(x).strip().lower()).strip("_")
+                for x in json.loads(menu_label_raw_json)
+                if str(x).strip()
+            ]
         except Exception:
             raw_tags = []
 
@@ -313,6 +383,25 @@ def extract_menu_label_evidence(
                 add("allergen_gluten", "CONFIRMED_ABSENT", f"{rid}_implies_gf", 0.95)
             if ak == "cert_vegan" and av == "CONFIRMED_PRESENT":
                 add("cert_vegetarian", "CONFIRMED_PRESENT", f"{rid}_implies_veg", 0.95)
+
+    # 2b. Explicit "Contains[: ] <allergen list>" declarations (never suppressed by VEGETABLE/TOFU variants)
+    for m_c in CONTAINS_CLAUSE_RE.finditer(combined):
+        # Guard against "does not contain" / "may not contain" / "doesn't contain"
+        prefix = combined[max(0, m_c.start() - 16) : m_c.start()].lower()
+        if re.search(r"\b(?:not|no|doesn't|does\s+not|cannot|never)\s*$", prefix):
+            continue
+        clause = m_c.group(1)
+        # Mask negated terms inside the clause (e.g. "contains soy, no shellfish")
+        clause_clean = re.sub(
+            r"\b(?:no|without|free\s+of)\s+[a-z\s]{1,20}",
+            " ",
+            clause,
+            flags=re.IGNORECASE,
+        )
+        for item_pat, outputs in CONTAINS_ITEM_MAP:
+            if item_pat.search(clause_clean):
+                for ak, av, rid in outputs:
+                    add(ak, av, rid, 0.95)
 
     # 3. Trailing compact legend cluster (e.g. "Banana bread ... h gf v")
     m = TRAILING_LEGEND_RE.search(name_original or "")

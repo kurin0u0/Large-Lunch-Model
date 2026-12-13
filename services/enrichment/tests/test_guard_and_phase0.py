@@ -162,10 +162,20 @@ def test_phase0_price_condition_and_cents() -> None:
     assert classify_price_condition("1_2_DOZEN_VISITOR", "1/2 Dozen (Visitor)", "Oysters", price_status="VALID", source_channel="GOOGLE_MAPS") == "GUEST"
     assert classify_price_condition("REGULAR", "Regular", "Lunch Combo - Before 4pm", price_status="VALID", source_channel="GOOGLE_MAPS") == "TIME_WINDOW"
     assert classify_price_condition("AFTER_4PM_下午四點之後", "After 4pm (下午四點之後)", "周媽拼盤飯", price_status="VALID", source_channel="GOOGLE_MAPS") == "TIME_WINDOW"
+    assert classify_price_condition("REGULAR", "Regular", "Steak", price_status="VALID", source_channel="GOOGLE_MAPS", price_raw_text="after 4:30 pm") == "TIME_WINDOW"
     assert classify_price_condition("REGULAR", "Regular", "Happy Hour Wings", price_status="VALID", source_channel="GOOGLE_MAPS") == "PROMO"
+    assert classify_price_condition("REGULAR", "Regular", "Members-only Noodles", price_status="VALID", source_channel="GOOGLE_MAPS") == "MEMBER_ONLY"
+    assert classify_price_condition("REGULAR", "Regular", "Noodles", price_status="VALID", source_channel="GOOGLE_MAPS", dish_description="Members only special") == "MEMBER_ONLY"
     assert classify_price_condition("LARGE", "Large", "Beef Noodles", price_status="VALID", source_channel="UBER_EATS") == "STANDARD"
-    # Never implicitly emit STANDARD when status != VALID or channel is missing/unknown or cues are ambiguous
+    # Never weaken upstream MEMBER_ONLY or PROMO into GUEST/TIME_WINDOW/STANDARD (Astra D1)
+    assert classify_price_condition("GUEST", "Guest", "Rump Steak", price_status="VALID", source_channel="GOOGLE_MAPS", existing_condition="MEMBER_ONLY") == "MEMBER_ONLY"
+    assert classify_price_condition("AFTER_4PM", "After 4pm", "Rump Steak", price_status="VALID", source_channel="GOOGLE_MAPS", existing_condition="MEMBER_ONLY") == "MEMBER_ONLY"
+    assert classify_price_condition("BEFORE_4PM", "Before 4pm", "Combo", price_status="VALID", source_channel="GOOGLE_MAPS", existing_condition="PROMO") == "PROMO"
+    # Sticky UNKNOWN: never silently promote explicit UNKNOWN to STANDARD (Astra D2)
+    assert classify_price_condition("LARGE", "Large", "Beef Noodles", price_status="VALID", source_channel="UBER_EATS", existing_condition="UNKNOWN") == "UNKNOWN"
+    # Never emit STANDARD when status != VALID or channel is missing/unknown or cues are ambiguous
     assert classify_price_condition("LARGE", "Large", "Beef Noodles") == "UNKNOWN"
+    assert classify_price_condition("MEMBER", "Member", "Rump Steak", price_status="UNPRICED", source_channel="GOOGLE_MAPS") == "UNKNOWN"
     assert classify_price_condition("LARGE", "Large", "Beef Noodles", price_status="UNPRICED", source_channel="GOOGLE_MAPS") == "UNKNOWN"
     assert classify_price_condition("LARGE", "Large", "Beef Noodles", price_status="VALID", source_channel="UNKNOWN_SRC") == "UNKNOWN"
     assert classify_price_condition("REGULAR", "Senior Concession", "Roast Lamb", price_status="VALID", source_channel="GOOGLE_MAPS") == "UNKNOWN"
