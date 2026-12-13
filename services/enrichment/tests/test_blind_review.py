@@ -5,7 +5,12 @@ import sqlite3
 
 import pytest
 
-from services.enrichment.eval_gold_set import evaluate_gold_file, sample_stratified_300
+from services.enrichment.eval_gold_set import (
+    evaluate_for_acceptance,
+    evaluate_gold_file,
+    main as eval_main,
+    sample_stratified_300,
+)
 from services.enrichment.tier2 import PEAL_ALLERGENS, PROTEIN_KEYS
 
 
@@ -61,3 +66,90 @@ def test_legacy_or_unblinded_samples_can_only_report_agreement(database, tmp_pat
     row["allergen_fish"] = "LIKELY_PRESENT"
     path.write_text(json.dumps([row]))
     assert evaluate_gold_file(database, path)["evaluation_mode"] == "SELF_CHECK_ONLY"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"blind": False},
+        {"blind": None},
+        {"blind": "true"},
+        {"annotator": ""},
+        {"annotated_at": "2026-12-12"},
+        {"guideline_version": None},
+        {"allergen_fish": "LIKELY_PRESENT"},
+        {"pred_allergen_fish": "LIKELY_PRESENT"},
+    ],
+)
+def test_acceptance_rejects_non_blind_or_leaked_gold_sets(database, tmp_path, overrides):
+    row = sample_stratified_300(database)[0]
+    row.update(
+        blind=True,
+        annotator="human-reviewer-1",
+        annotated_at="2026-12-13T10:00:00+11:00",
+        guideline_version="v5-blind-1.0",
+        gold={"proteins": [], "allergens_positive": ["allergen_fish"], "spice_level": "MILD", "portion_class": "SINGLE"},
+    )
+    row.update(overrides)
+    path = tmp_path / "non_blind.json"
+    path.write_text(json.dumps([row]), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Blind acceptance rejected"):
+        evaluate_for_acceptance(database, path)
+
+    self_check = evaluate_gold_file(database, path, require_blind=False)
+    assert self_check["evaluation_mode"] == "SELF_CHECK_ONLY"
+    assert self_check["metric_label"] == "自检一致率"
+    assert self_check["acceptance_status"] == "REJECTED"
+    assert self_check["acceptance_passed"] is False
+    assert "precision" not in json.dumps(self_check).lower()
+    assert "recall" not in json.dumps(self_check).lower()
+
+
+def test_cli_rejects_non_blind_gold_set_by_default(monkeypatch, tmp_path):
+    db_path = tmp_path / "mini.sqlite"
+    conn = sqlite3.connect(db_path)
+    columns = ", ".join(f"{key} TEXT DEFAULT 'UNKNOWN'" for key in (*PEAL_ALLERGENS, *PROTEIN_KEYS))
+    conn.executescript(f"""
+        CREATE TABLE dishes(dish_id, name_original, description, dish_type);
+        CREATE TABLE prices(dish_id, variant_key, variant_label);
+        CREATE TABLE restaurant_profile(restaurant_id, cuisine_group);
+        CREATE TABLE dish_filter_facets(dish_id, variant_key, restaurant_id, spice_level, portion_class, {columns});
+        INSERT INTO dishes VALUES ('d1', 'Sashimi Twelve', '12 pcs', 'SUSHI_SASHIMI');
+        INSERT INTO prices VALUES ('d1', 'REGULAR', 'Regular');
+        INSERT INTO restaurant_profile VALUES ('r1', 'JAPANESE');
+        INSERT INTO dish_filter_facets(dish_id, variant_key, restaurant_id, spice_level, portion_class, allergen_fish)
+            VALUES ('d1', 'REGULAR', 'r1', 'NONE', 'SINGLE', 'LIKELY_PRESENT');
+    """)
+    conn.commit()
+    conn.close()
+
+    gold_path = tmp_path / "unblind.json"
+    gold_path.write_text(
+        json.dumps([
+            {
+                "dish_id": "d1",
+                "variant_key": "REGULAR",
+                "name_original": "Sashimi Twelve",
+                "description": "12 pcs",
+                "variant_label": "Regular",
+                "annotator": "test",
+                "annotated_at": "2026-12-13T10:00:00Z",
+                "guideline_version": "v5",
+                "blind": False,
+                "gold": {
+                    "proteins": ["protein_seafood"],
+                    "allergens_positive": ["allergen_fish"],
+                    "spice_level": "NONE",
+                    "portion_class": "SINGLE",
+                },
+            }
+        ]),
+        encoding="utf-8",
+    )
+
+    import services.enrichment.eval_gold_set as eval_mod
+
+    monkeypatch.setattr(eval_mod, "ANN_SQLITE", db_path)
+    monkeypatch.setattr(eval_mod, "EVAL_REPORT_PATH", tmp_path / "report.json")
+    assert eval_main(["evaluate", "--gold", str(gold_path)]) == 2
