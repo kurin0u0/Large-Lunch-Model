@@ -1,0 +1,4 @@
+services/business-api/mvnw text eol=lf
+services/business-api/mvnw.cmd text eol=crlf
+*.sh text eol=lf
+*.java text eol=lf
