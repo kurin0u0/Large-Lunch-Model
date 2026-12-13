@@ -130,3 +130,89 @@ def test_review_features_internal_only_and_valid_dish_ownership(db: sqlite3.Conn
 def test_all_99_restaurants_have_profiles_and_review_feature_rows(db: sqlite3.Connection) -> None:
     assert db.execute("SELECT COUNT(*) FROM restaurant_profile").fetchone()[0] == 99
     assert db.execute("SELECT COUNT(*) FROM restaurant_review_features").fetchone()[0] == 99
+
+
+def test_p0_a_seafood_protein_always_implies_marine_allergen(db: sqlite3.Connection) -> None:
+    bad = db.execute(
+        """
+        SELECT COUNT(*) FROM dish_filter_facets
+        WHERE protein_seafood IN ('PRESENT', 'LIKELY_PRESENT')
+          AND allergen_fish NOT IN ('CONFIRMED_PRESENT', 'LIKELY_PRESENT')
+          AND allergen_crustacea NOT IN ('CONFIRMED_PRESENT', 'LIKELY_PRESENT')
+          AND allergen_mollusc NOT IN ('CONFIRMED_PRESENT', 'LIKELY_PRESENT')
+        """
+    ).fetchone()[0]
+    assert bad == 0
+
+
+def test_p0_a_all_sashimi_sushi_and_fish_variants_are_non_absent(db: sqlite3.Connection) -> None:
+    """All true sashimi/chirashi/nigiri/salmon/tuna/maguro/fishball/flatfish/crabstick variants
+    must have allergen_fish IN ('CONFIRMED_PRESENT', 'LIKELY_PRESENT') and never CONFIRMED_ABSENT.
+    """
+    rows = db.execute(
+        """
+        SELECT d.name_original, d.name_zh, d.description, f.variant_key, f.allergen_fish
+        FROM dish_filter_facets f
+        JOIN dishes d ON d.dish_id = f.dish_id
+        WHERE (
+            lower(d.name_original) LIKE '%sashimi%'
+            OR lower(d.name_original) LIKE '%chirashi%'
+            OR lower(d.name_original) LIKE '%nigiri%'
+            OR lower(d.name_original) LIKE '%salmon%'
+            OR lower(d.name_original) LIKE '%tuna%'
+            OR lower(d.name_original) LIKE '%maguro%'
+            OR lower(d.name_original) LIKE '%fishball%'
+            OR lower(d.name_original) LIKE '%flatfish%'
+            OR lower(d.name_original) LIKE '%crabstick%'
+            OR lower(d.name_original) LIKE '%flounder%'
+            OR d.name_original LIKE '%刺身%'
+            OR d.name_original LIKE '%三文鱼%'
+            OR d.name_original LIKE '%金枪鱼%'
+            OR d.name_original LIKE '%鳗鱼%'
+            OR d.name_original LIKE '%鲮鱼%'
+            OR d.name_original LIKE '%炸鱼仔%'
+        )
+        """
+    ).fetchall()
+    assert len(rows) >= 35
+    masked_phrases = ("avocado nigiri", "inari nigiri", "kappa nigiri", "cucumber nigiri", "vegan fish", "鱼香", "魚香")
+    bad = []
+    for r in rows:
+        title = (r["name_original"] or "").lower()
+        if any(m in title for m in masked_phrases):
+            continue
+        if r["allergen_fish"] not in ("CONFIRMED_PRESENT", "LIKELY_PRESENT"):
+            bad.append((r["name_original"], r["variant_key"], r["allergen_fish"]))
+    assert bad == []
+
+
+def test_p0_d_v5_price_conditions_and_budget_exclusion(db: sqlite3.Connection) -> None:
+    # V5 schema migration & facet_verification must be present
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert "facet_verification" in tables
+    v5_mig = db.execute(
+        "SELECT COUNT(*) FROM schema_migrations WHERE version = 'V5__catalog_releases_and_strict_verification'"
+    ).fetchone()[0]
+    assert v5_mig == 1
+
+    # Non-VALID price rows must NEVER be stamped STANDARD
+    bad_non_valid = db.execute(
+        "SELECT COUNT(*) FROM prices WHERE price_status != 'VALID' AND price_condition = 'STANDARD'"
+    ).fetchone()[0]
+    assert bad_non_valid == 0
+
+    # Time-window 4pm variants must NEVER be stamped STANDARD
+    bad_4pm = db.execute(
+        """
+        SELECT COUNT(*) FROM prices
+        WHERE (lower(variant_key) LIKE '%4pm%' OR lower(coalesce(variant_label, '')) LIKE '%4pm%')
+          AND price_condition = 'STANDARD'
+        """
+    ).fetchone()[0]
+    assert bad_4pm == 0
+
+    # MEMBER_ONLY and UNKNOWN must NEVER appear in budget candidates view
+    leaked = db.execute(
+        "SELECT COUNT(*) FROM v_strict_budget_candidates WHERE price_condition IN ('MEMBER_ONLY', 'UNKNOWN')"
+    ).fetchone()[0]
+    assert leaked == 0

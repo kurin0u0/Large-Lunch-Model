@@ -21,10 +21,23 @@ import uuid
 
 PHASE0_UUID_NS = uuid.UUID("c3178fa4-99b2-4e11-84c6-f5e2c912d0a1")
 
-MEMBER_RE = re.compile(r"\b(member|members|club member)\b", re.IGNORECASE)
-GUEST_RE = re.compile(r"\b(guest|guests|visitor|visitors|non[- ]?member)\b", re.IGNORECASE)
+ALLOWED_PRICE_CONDITIONS = frozenset({"UNKNOWN", "STANDARD", "GUEST", "TIME_WINDOW", "MEMBER_ONLY", "PROMO"})
+STANDARD_ELIGIBLE_CHANNELS = frozenset({"UBER_EATS", "GOOGLE_MAPS"})
+RESTRICTED_CONDITIONS = frozenset({"MEMBER_ONLY", "GUEST", "TIME_WINDOW", "PROMO"})
+
+MEMBER_RE = re.compile(r"\b(member|members|club\s+member|members?\s+only|vip)\b|会员|會員", re.IGNORECASE)
+MEMBER_DISH_RE = re.compile(r"\b(members?\s+only|member\s+price|club\s+member)\b|会员价|會員價", re.IGNORECASE)
+GUEST_RE = re.compile(r"\b(guest|guests|visitor|visitors|non[- ]?member)\b|非会员|非會員", re.IGNORECASE)
+TIME_WINDOW_RE = re.compile(
+    r"(?:\b(?:before|after)\s*\d{1,2}\s*(?:am|pm)\b|\b(?:lunch|dinner|breakfast)\s+only\b|下午四[点點]之?[前后後]|午市限定|晚市限定)",
+    re.IGNORECASE,
+)
 PROMO_RE = re.compile(
-    r"\b(wednesday night|tuesday special|happy hour|lunch special only|promo|student discount|before 4pm)\b",
+    r"\b(wednesday\s+night|tuesday\s+special|happy\s+hour|lunch\s+special\s+only|promo|promotion|student\s+discount)\b|特价|特價|优惠|優惠",
+    re.IGNORECASE,
+)
+AMBIGUOUS_CONDITION_RE = re.compile(
+    r"\b(senior|seniors|concession|staff\s+price|cardholder|club\s+price|with\s+purchase|min(?:imum)?\s+spend|t\s*&\s*c)\b|仅限|僅限",
     re.IGNORECASE,
 )
 
@@ -61,14 +74,47 @@ def to_cents(price_str: str | None) -> int | None:
     return int((d * 100).to_integral_value())
 
 
-def classify_price_condition(variant_key: str | None, variant_label: str | None, dish_name: str | None) -> str:
-    text = f"{variant_key or ''} {variant_label or ''}"
-    if MEMBER_RE.search(text):
+def classify_price_condition(
+    variant_key: str | None,
+    variant_label: str | None,
+    dish_name: str | None,
+    *,
+    price_status: str | None = None,
+    source_channel: str | None = None,
+    price_raw_text: str | None = None,
+    existing_condition: str | None = None,
+) -> str:
+    """Classify `price_condition` safely without implicitly falling back to `STANDARD` (P0-D).
+
+    `STANDARD` is ONLY emitted when:
+    1. No member/guest/time-window/promo/ambiguous cue matches,
+    2. No upstream restricted condition (`MEMBER_ONLY`/`GUEST`/`TIME_WINDOW`/`PROMO`) is already set,
+    3. `price_status == 'VALID'`, AND
+    4. `source_channel` is an explicitly verified standard menu channel (`UBER_EATS` / `GOOGLE_MAPS`).
+    Otherwise defaults conservatively to `'UNKNOWN'` (excluded from budget calculations).
+    """
+    vkey_spaced = (variant_key or "").replace("_", " ")
+    var_text = f"{vkey_spaced} {variant_label or ''}"
+    raw_text = price_raw_text or ""
+    dish_text = dish_name or ""
+    all_text = f"{var_text} {dish_text} {raw_text}"
+
+    if MEMBER_RE.search(var_text) or MEMBER_RE.search(raw_text) or MEMBER_DISH_RE.search(dish_text):
         return "MEMBER_ONLY"
-    if GUEST_RE.search(text):
+    if GUEST_RE.search(var_text) or GUEST_RE.search(raw_text):
         return "GUEST"
-    if PROMO_RE.search(text) or PROMO_RE.search(dish_name or ""):
+    if TIME_WINDOW_RE.search(all_text):
+        return "TIME_WINDOW"
+    if PROMO_RE.search(all_text):
         return "PROMO"
+    if AMBIGUOUS_CONDITION_RE.search(all_text):
+        return "UNKNOWN"
+    if existing_condition in RESTRICTED_CONDITIONS:
+        return existing_condition
+    if price_status != "VALID":
+        return "UNKNOWN"
+    if source_channel not in STANDARD_ELIGIBLE_CHANNELS:
+        return "UNKNOWN"
     return "STANDARD"
 
 
@@ -145,19 +191,35 @@ def run_phase0(conn: sqlite3.Connection) -> dict:
         price_rows = cur.execute(
             """
             SELECT p.price_id, p.dish_id, p.source_channel, p.variant_key, p.variant_label,
-                   p.base_price, p.price_status, p.extraction_method, d.name_original AS dish_name
+                   p.base_price, p.price_raw_text, p.price_status, p.price_condition,
+                   p.extraction_method, d.name_original AS dish_name
             FROM prices p
             JOIN dishes d ON d.dish_id = p.dish_id
             """
         ).fetchall()
 
-        cond_counts = {"STANDARD": 0, "MEMBER_ONLY": 0, "GUEST": 0, "PROMO": 0}
+        cond_counts = {
+            "STANDARD": 0,
+            "MEMBER_ONLY": 0,
+            "GUEST": 0,
+            "TIME_WINDOW": 0,
+            "PROMO": 0,
+            "UNKNOWN": 0,
+        }
         cents_set = 0
         photo_unknown_freshness = 0
 
         updates = []
         for pr in price_rows:
-            cond = classify_price_condition(pr["variant_key"], pr["variant_label"], pr["dish_name"])
+            cond = classify_price_condition(
+                pr["variant_key"],
+                pr["variant_label"],
+                pr["dish_name"],
+                price_status=pr["price_status"],
+                source_channel=pr["source_channel"],
+                price_raw_text=pr["price_raw_text"],
+                existing_condition=pr["price_condition"],
+            )
             cond_counts[cond] += 1
             cents = to_cents(pr["base_price"])
             if cents is not None:
@@ -205,7 +267,9 @@ def run_phase0(conn: sqlite3.Connection) -> dict:
 
         metrics["p0_3_member_only_prices"] = cond_counts["MEMBER_ONLY"]
         metrics["p0_3_guest_prices"] = cond_counts["GUEST"]
+        metrics["p0_3_time_window_prices"] = cond_counts["TIME_WINDOW"]
         metrics["p0_3_promo_prices"] = cond_counts["PROMO"]
+        metrics["p0_3_unknown_prices"] = cond_counts["UNKNOWN"]
         metrics["p0_3_standard_prices"] = cond_counts["STANDARD"]
         metrics["p0_3_placeholders_flagged"] = placeholders_flagged
         metrics["p0_4_prices_with_cents"] = cents_set

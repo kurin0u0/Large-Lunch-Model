@@ -10,9 +10,12 @@ import com.largelunch.IntegrationTest;
 import com.largelunch.app.catalog.CatalogService;
 import com.largelunch.common.error.BizException;
 import com.largelunch.domain.catalog.Candidate;
+import com.largelunch.domain.catalog.CatalogData.Offer;
+import java.time.Instant;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessException;
 import org.springframework.test.context.jdbc.Sql;
 
 @Sql("/catalog/demo.sql")
@@ -106,5 +109,122 @@ class CatalogSearchTest extends IntegrationTest {
         assertThat(catalog.items(Map.of("maxPrice", "20.00"), null).items()).isEmpty();
         assertThat(catalog.items(Map.of(), null).items()).hasSize(4);
         assertThat(catalog.candidates(Map.of("mode", "DELIVERY"), false)).isEmpty();
+    }
+
+    @Test
+    void v5PriceConditionDefaultsToUnknownAndExcludesMemberOrUnknownFromBudget() {
+        // 1. Verify Flyway V5 default 'UNKNOWN' and CHECK constraint on MySQL `prices` table.
+        jdbc.update(
+                "INSERT IGNORE INTO dish_type_taxonomy (dish_type, dish_type_zh, dish_type_en) VALUES ('CURRY', '咖喱', 'Curry')");
+        jdbc.update(
+                """
+                INSERT IGNORE INTO restaurants (restaurant_id, name_original, area_id, suburb, postcode)
+                VALUES ('v5-rest', 'V5 Test Bistro', 'sydney_kingsford', 'Kingsford', '2032')
+                """);
+        jdbc.update(
+                """
+                INSERT IGNORE INTO dishes (dish_id, restaurant_id, area_id, name_original, normalized_name_key, dish_type, dish_type_zh, source_channels, extraction_method)
+                VALUES ('v5-dish', 'v5-rest', 'sydney_kingsford', 'Steak', 'steak', 'CURRY', '咖喱', 'GOOGLE_MAPS', 'CV_VLM_OCR')
+                """);
+        jdbc.update("DELETE FROM prices WHERE price_id IN ('v5-default-price', 'v5-bad-price')");
+        jdbc.update(
+                """
+                INSERT INTO prices (price_id, restaurant_id, dish_id, source_channel, fulfillment_type, variant_key, base_price, price_status, extraction_method)
+                VALUES ('v5-default-price', 'v5-rest', 'v5-dish', 'GOOGLE_MAPS', 'DINE_IN', 'MEMBER', 9.00, 'VALID', 'CV_VLM_OCR')
+                """);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT price_condition FROM prices WHERE price_id = 'v5-default-price'",
+                                String.class))
+                .isEqualTo("UNKNOWN");
+        assertThatThrownBy(
+                        () ->
+                                jdbc.update(
+                                        """
+                                        INSERT INTO prices (price_id, restaurant_id, dish_id, source_channel, fulfillment_type, variant_key, base_price, price_status, price_condition, extraction_method)
+                                        VALUES ('v5-bad-price', 'v5-rest', 'v5-dish', 'GOOGLE_MAPS', 'DINE_IN', 'BAD', 9.00, 'VALID', 'INVALID_COND', 'CV_VLM_OCR')
+                                        """))
+                .isInstanceOf(DataAccessException.class)
+                .hasMessageContaining("chk_prices_condition");
+        jdbc.update("DELETE FROM prices WHERE price_id = 'v5-default-price'");
+
+        // 2. Verify domain eligibility windows return null for MEMBER_ONLY and UNKNOWN.
+        var memberOffer =
+                new Offer(
+                        "p-mem",
+                        "demo-cafe",
+                        "demo-curry",
+                        "Yellow Curry",
+                        null,
+                        null,
+                        null,
+                        "CURRY",
+                        "MEMBER",
+                        "Member",
+                        "GOOGLE_MAPS",
+                        500,
+                        "VALID",
+                        "MEMBER_ONLY",
+                        "OBSERVED",
+                        Instant.now(),
+                        Map.of(),
+                        "MILD",
+                        "SINGLE",
+                        false,
+                        null);
+        var unknownOffer =
+                new Offer(
+                        "p-unk",
+                        "demo-cafe",
+                        "demo-curry",
+                        "Yellow Curry",
+                        null,
+                        null,
+                        null,
+                        "CURRY",
+                        "REGULAR",
+                        "Regular",
+                        "UBER_EATS",
+                        500,
+                        "VALID",
+                        "UNKNOWN",
+                        "OBSERVED",
+                        Instant.now(),
+                        Map.of(),
+                        "MILD",
+                        "SINGLE",
+                        false,
+                        null);
+        assertThat(memberOffer.eligibleFrom()).isNull();
+        assertThat(memberOffer.eligibleUntil()).isNull();
+        assertThat(unknownOffer.eligibleFrom()).isNull();
+        assertThat(unknownOffer.eligibleUntil()).isNull();
+
+        // 3. Valid, fresh $5.00 offers marked MEMBER_ONLY or UNKNOWN must never enter budget
+        // queries.
+        jdbc.update(
+                """
+                UPDATE catalog_offer
+                SET price_cents = 500, eligible_from = NULL, eligible_until = NULL,
+                    payload = JSON_SET(payload, '$.priceCents', 500, '$.condition', 'MEMBER_ONLY')
+                WHERE release_id = 'demo' AND price_id = 'demo-dine'
+                """);
+        jdbc.update(
+                """
+                UPDATE catalog_offer
+                SET price_cents = 500, eligible_from = NULL, eligible_until = NULL,
+                    payload = JSON_SET(payload, '$.priceCents', 500, '$.condition', 'UNKNOWN')
+                WHERE release_id = 'demo' AND price_id = 'demo-delivery'
+                """);
+        assertThat(catalog.items(Map.of("maxPrice", "10.00"), null).items()).isEmpty();
+        assertThat(catalog.candidates(Map.of("mode", "DINE_IN", "maxPrice", "10.00"), false))
+                .isEmpty();
+        assertThat(catalog.candidates(Map.of("mode", "DELIVERY", "maxPrice", "10.00"), false))
+                .isEmpty();
+        // Without maxPrice, the 4 offers remain browsable, while only STANDARD offers ($15/$18)
+        // enter budget.
+        assertThat(catalog.items(Map.of("maxPrice", "20.00"), null).items())
+                .extracting("priceId")
+                .containsExactlyInAnyOrder("demo-pork", "demo-fish");
     }
 }

@@ -23,7 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT))
 
 from services.enrichment.guard import enforce_evidence_guards, validate_review_features_guard
-from services.enrichment.migrate import apply_sqlite_v4_migration
+from services.enrichment.migrate import apply_sqlite_v5_migration
 from services.enrichment.phase0 import run_phase0
 from services.enrichment.reduce import export_all_v4_artifacts, reduce_and_persist
 from services.enrichment.tier1 import (
@@ -42,7 +42,7 @@ from services.enrichment.tier2 import (
 )
 from services.enrichment.tier3_llm import run_tier3_if_allowed
 
-PIPELINE_VERSION = "v4.1.0-astra"
+PIPELINE_VERSION = "v5.0.0-neon"
 ANNOTATED_DIR = REPO_ROOT / "data" / "annotated"
 ENRICH_DIR = ANNOTATED_DIR / "enrichment"
 ANN_SQLITE = ANNOTATED_DIR / "large_lunch_annotated.sqlite"
@@ -76,8 +76,8 @@ def main() -> int:
     can = sqlite3.connect(CANONICAL_LOCAL_SQLITE)
     can.row_factory = sqlite3.Row
 
-    # 1. Apply checksummed V4 migration (P0-7)
-    mig_res = apply_sqlite_v4_migration(ann)
+    # 1. Apply checksummed V4 + V5 SQLite migrations (P0-7 + P0-C/P0-D parity)
+    mig_res = apply_sqlite_v5_migration(ann)
     snapshot_hash = compute_input_snapshot_hash(ann)
 
     # 2. Run Phase 0 cleanup (P0-1..P0-6)
@@ -231,7 +231,7 @@ def main() -> int:
     review_features = compute_restaurant_review_features(ann, can, half_life_months=18.0)
     review_guard = validate_review_features_guard(review_features, ann)
 
-    mining_run_id = f"run_v4_{datetime.now(timezone.utc).strftime('%Y%m%d')}_{snapshot_hash[:8]}"
+    mining_run_id = f"run_v5_{datetime.now(timezone.utc).strftime('%Y%m%d')}_{snapshot_hash[:8]}"
     run_stats = {
         "migration": mig_res,
         "phase0": p0_metrics,

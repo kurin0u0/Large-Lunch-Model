@@ -72,6 +72,55 @@ class CatalogReleaseTest extends IntegrationTest {
     }
 
     @Test
+    void strictAllergenModeRejectsAutoConfirmedAbsentWhenOnlyProteinIsVerified() {
+        // Simulate an AUTO MENU_LABEL allergen_peanut=CONFIRMED_ABSENT in offer payload while ONLY
+        // protein_chicken is human-verified in facet_verification.
+        jdbc.update(
+                """
+                UPDATE catalog_offer
+                SET payload = JSON_SET(payload, '$.facets.allergen_peanut', 'CONFIRMED_ABSENT')
+                WHERE release_id = 'demo' AND price_id = 'demo-dine'
+                """);
+        releases.verify(
+                "reviewer-1",
+                new Verification(
+                        "demo", "demo-curry", "CHICKEN", "protein_chicken", "PRESENT", "manual-p"));
+
+        var strictPeanut =
+                Map.of("mode", "DINE_IN", "allergens", "peanut", "allergenMode", "STRICT");
+        var blocked = catalog.items(strictPeanut, null);
+        assertThat(blocked.items()).isEmpty();
+        assertThat(blocked.emptyReason()).isEqualTo("STRICT_NO_VERIFIED_DATA");
+
+        // Verifying allergen_peanut with CONFIRMED_PRESENT must still block STRICT mode.
+        releases.verify(
+                "reviewer-1",
+                new Verification(
+                        "demo",
+                        "demo-curry",
+                        "CHICKEN",
+                        "allergen_peanut",
+                        "CONFIRMED_PRESENT",
+                        "manual-peanut-pos"));
+        assertThat(catalog.items(strictPeanut, null).items()).isEmpty();
+
+        // Only verifying allergen_peanut = CONFIRMED_ABSENT allows STRICT to pass.
+        releases.verify(
+                "reviewer-1",
+                new Verification(
+                        "demo",
+                        "demo-curry",
+                        "CHICKEN",
+                        "allergen_peanut",
+                        "CONFIRMED_ABSENT",
+                        "manual-peanut-ok"));
+        var allowed = catalog.items(strictPeanut, null);
+        assertThat(allowed.items()).hasSize(1);
+        assertThat(allowed.items().getFirst().dishId()).isEqualTo("demo-curry");
+        assertThat(allowed.items().getFirst().variantKey()).isEqualTo("CHICKEN");
+    }
+
+    @Test
     void stagedPublicationRevocationAndRollback() throws Exception {
         String id = "release-test";
         var metadata = new NewRelease(id, "a".repeat(64), "test", 1, 1);
