@@ -79,6 +79,12 @@ def test_legacy_or_unblinded_samples_can_only_report_agreement(database, tmp_pat
         {"guideline_version": None},
         {"allergen_fish": "LIKELY_PRESENT"},
         {"pred_allergen_fish": "LIKELY_PRESENT"},
+        {"Allergen_fish": "LIKELY_PRESENT"},
+        {"has_offal": "UNKNOWN"},
+        {"has_conflict": 0},
+        {"wilson_score": "0.85"},
+        {"predictions": {"allergen_fish": "LIKELY_PRESENT"}},
+        {"gold": {"proteins": [], "allergens_positive": ["allergen_fish"], "spice_level": "MILD", "portion_class": "SINGLE", "pred_allergen_fish": "LIKELY_PRESENT"}},
     ],
 )
 def test_acceptance_rejects_non_blind_or_leaked_gold_sets(database, tmp_path, overrides):
@@ -153,3 +159,43 @@ def test_cli_rejects_non_blind_gold_set_by_default(monkeypatch, tmp_path):
     monkeypatch.setattr(eval_mod, "ANN_SQLITE", db_path)
     monkeypatch.setattr(eval_mod, "EVAL_REPORT_PATH", tmp_path / "report.json")
     assert eval_main(["evaluate", "--gold", str(gold_path)]) == 2
+    # Failure writes a non-passing report rather than leaving a stale green report behind
+    written = json.loads((tmp_path / "report.json").read_text(encoding="utf-8"))
+    assert written["gold_300_eval"]["acceptance_passed"] is False
+
+    # Missing default gold file MUST exit 2 (never silently succeed)
+    monkeypatch.setattr(eval_mod, "GOLD_PATH", tmp_path / "missing_gold.json")
+    assert eval_main(["evaluate"]) == 2
+
+
+def test_blind_thresholds_and_malformed_rows_never_pass_acceptance(database, tmp_path):
+    # 1. Valid blind schema with 0.0 allergen recall must NOT set acceptance_passed=True
+    row = sample_stratified_300(database)[0]
+    row.update(
+        blind=True,
+        annotator="human-1",
+        annotated_at="2026-12-13T10:00:00Z",
+        guideline_version="v5",
+        gold={"proteins": [], "allergens_positive": ["allergen_lupin"], "spice_level": "MILD", "portion_class": "SINGLE"},
+    )
+    path = tmp_path / "zero_recall.json"
+    path.write_text(json.dumps([row]), encoding="utf-8")
+    rep = evaluate_for_acceptance(database, path)
+    assert rep["evaluation_mode"] == "BLIND_REVIEW_DECLARED"
+    assert rep["thresholds_met"]["allergen_recall_ge_0_85"] is False
+    assert rep["thresholds_met"]["all_met"] is False
+    assert rep["acceptance_status"] == "FAILED_THRESHOLDS"
+    assert rep["acceptance_passed"] is False
+
+    # 2. Malformed rows (missing dish_id, boolean spice_level, blank portion_class, duplicate JSON keys)
+    for bad_text in (
+        '[{"variant_key":"REGULAR","gold":{"proteins":[],"allergens_positive":[],"spice_level":"MILD","portion_class":"SINGLE"}}]',
+        '[{"dish_id":"d1","variant_key":"REGULAR","gold":{"proteins":[],"allergens_positive":[],"spice_level":true,"portion_class":"SINGLE"}}]',
+        '[{"dish_id":"d1","variant_key":"REGULAR","gold":{"proteins":[],"allergens_positive":[],"spice_level":"MILD","portion_class":"   "}}]',
+        '[{"dish_id":"d1","dish_id":"d1","variant_key":"REGULAR","gold":{"proteins":[],"allergens_positive":[],"spice_level":"MILD","portion_class":"SINGLE"}}]',
+        '[null]',
+    ):
+        bad_path = tmp_path / "bad.json"
+        bad_path.write_text(bad_text, encoding="utf-8")
+        with pytest.raises(ValueError):
+            evaluate_gold_file(database, bad_path)
