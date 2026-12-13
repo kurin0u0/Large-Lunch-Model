@@ -23,6 +23,7 @@ from services.enrichment.tier1 import parse_day_intervals  # noqa: E402
 DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 FISH = re.compile(r"sashimi|chirashi|nigiri|salmon|\btuna\b|\bfish\b|刺身|三文鱼|金枪鱼|鳗鱼", re.I)
 POSITIVE = {"CONFIRMED_PRESENT", "LIKELY_PRESENT"}
+DB_CONDITIONS = {"UNKNOWN", "STANDARD", "GUEST", "TIME_WINDOW", "MEMBER_ONLY", "PROMO"}
 
 
 def check(ok, message):
@@ -100,6 +101,25 @@ def guard(facets, name):
             facets[key] = "LIKELY_PRESENT"
 
 
+def normalize_condition(raw_condition, variant_key, price_status):
+    """Map DB price_condition to release offer condition without ever implicitly defaulting to STANDARD."""
+    if raw_condition is None or not str(raw_condition).strip():
+        return "UNKNOWN"
+    condition = str(raw_condition).strip().upper()
+    check(condition in DB_CONDITIONS, f"Unsupported price_condition: {raw_condition}")
+    if price_status != "VALID" and condition == "STANDARD":
+        return "UNKNOWN"
+    if condition in ("PROMO", "TIME_WINDOW"):
+        vkey = (variant_key or "").upper()
+        for label in ("BEFORE_4PM", "AFTER_4PM"):
+            if vkey.startswith(label):
+                return label
+        if condition == "TIME_WINDOW":
+            # Unwindowed time-restricted prices cannot enter budget safely until explicit bounds exist.
+            return "UNKNOWN"
+    return condition
+
+
 def offers(conn):
     for row in conn.execute("""
         SELECT p.price_id,p.restaurant_id,p.dish_id,p.source_channel,p.fulfillment_type,p.variant_key,p.variant_label,
@@ -120,11 +140,7 @@ def offers(conn):
             check(Decimal(money(row["base_price"])) * 100 == cents, "Price and cents mirror disagree")
         facets = {k: row[k] for k in row.keys() if k.startswith(("allergen_", "protein_", "cert_"))}
         guard(facets, row["name_original"] + " " + row["variant_key"])
-        condition = row["price_condition"]
-        if condition == "PROMO":
-            for label in ("BEFORE_4PM", "AFTER_4PM"):
-                if row["variant_key"].startswith(label):
-                    condition = label
+        condition = normalize_condition(row["price_condition"], row["variant_key"], row["price_status"])
         yield dict(
             priceId=row["price_id"], restaurantId=row["restaurant_id"], dishId=row["dish_id"],
             dishName=row["name_original"], nameZh=row["name_zh"], nameEn=row["name_en"],

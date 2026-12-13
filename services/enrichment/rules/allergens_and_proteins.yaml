@@ -5,7 +5,7 @@
 # Safety invariant: Rules NEVER emit allergen_* = CONFIRMED_ABSENT or cert_{halal,vegan,gluten_free} = CONFIRMED_PRESENT
 # unless explicitly backed by MENU_LABEL evidence (enforced in code by guard.py).
 
-version: "1.3.0"
+version: "1.4.0"
 
 # ==============================================================================
 # Anti-pattern masks applied BEFORE keyword matching per category (8 semantic traps)
@@ -36,7 +36,7 @@ masks:
     - '椰奶|椰浆|豆奶|豆浆|燕麦奶|杏仁奶|花生酱|纯?素芝士|纯素披萨|无乳|不含奶|年糕|萝卜糕|芋头糕'
   fish:
     - '\b(avocado|inari|kappa|cucumber)\s+nigiri\b'
-    - '鱼香'
+    - '鱼香|魚香'
     - '\byu\s*xiang\b'
     - '\bfish[- ]?flavour(?:ed)?\b'
     - '\bfish[- ]?flavor(?:ed)?\b'
@@ -131,9 +131,10 @@ proteins:
       - '\b(kebab|shawarma|hsp|halal\s+snack\s+pack|snack\s+pack)\b'
   protein_seafood:
     present:
-      - '\b(fish|silverfish|whitefish|catfish|swordfish|monkfish|flathead|salmon|salmone|tuna|barramundi|cod|snapper|whiting|basa|tilapia|mackerel|sardine|anchovy|anchovies|eel|unagi|kingfish|hiramasa|yellowtail|hamachi|trout|whitebait|ikan|teri|filet-o-fish|prawn|prawns|shrimp|king\s+prawn|lobster|crab|soft\s+shell\s+crab|mud\s+crab|crayfish|yabby|scampi|ebi|squid|calamari|calamary|octopus|takoyaki|cuttlefish|scallop|scallops|mussel|mussels|clam|clams|oyster|oysters|abalone|pipis?|seafood|sashimi|chirashi|pempek|otak|ikan\s+bilis|belacan|terasi|fish\s+ball|fish\s+cake|fish\s+tofu|lobster\s+ball|chikuwa|crab\s+stick|surimi|caviar|tobiko|masago|ikura|roe|jellyfish)\b'
-      - '海鲜|银鱼|白饭鱼|鱼片|鱼柳|烤鱼|水煮鱼|酸菜鱼|清蒸鱼|松鼠鱼|剁椒鱼头|鱼头|三文鱼|金枪鱼|鳗鱼|带鱼|黄花鱼|星斑|鳕鱼|鲈鱼|石斑|鱼蛋|鱼丸|鱼豆腐|鱼皮|鱼籽|虾|大虾|明虾|虾仁|虾饺|虾球|龙虾|澳龙|小龙虾|蟹|螃蟹|泥蟹|软壳蟹|蟹排|蟹柳|鱿鱼|鲜鱿|墨鱼|章鱼|八爪鱼|带子|扇贝|生蚝|牡蛎|蛤蜊|花甲|蛏子|青口|鲍鱼|海参|海蜇|田螺|螺蛳|刺身|寿司鱼|竹轮'
-    likely: []
+      - '\b(fish|silverfish|whitefish|catfish|swordfish|monkfish|flatfish|flounder|flathead|salmon|salmone|tuna|maguro|negitoro|otoro|chutoro|saba|kanpachi|anago|katsuo|barramundi|cod|snapper|whiting|basa|tilapia|mackerel|sardine|anchovy|anchovies|eel|unagi|kingfish|hiramasa|yellowtail|hamachi|trout|whitebait|ikan|teri|filet-o-fish|prawn|prawns|shrimp|king\s+prawn|lobster|crab|soft\s+shell\s+crab|mud\s+crab|crayfish|crawfish|yabby|scampi|ebi|squid|calamari|calamary|octopus|takoyaki|cuttlefish|scallop|scallops|mussel|mussels|clam|clams|oyster|oysters|abalone|pipis?|seafood|shellfish|sashimi|chirashi|ceviche|gyokai|pempek|siomay|batagor|otak|ikan\s+bilis|belacan|terasi|fish\s*balls?|fish\s*cakes?|fish\s+tofu|lobster\s+ball|chikuwa|crab\s*sticks?|surimi|caviar|tobiko|masago|ikura|roe|jellyfish)\b'
+      - '海鲜|海鮮|银鱼|銀魚|白饭鱼|白飯魚|鱼片|魚片|鱼柳|魚柳|烤鱼|烤魚|水煮鱼|水煮魚|酸菜鱼|酸菜魚|清蒸鱼|清蒸魚|松鼠鱼|剁椒鱼头|鱼头|魚頭|三文鱼|三文魚|金枪鱼|金槍魚|鳗鱼|鰻魚|带鱼|帶魚|黄花鱼|黃花魚|星斑|鳕鱼|鱈魚|鲈鱼|鱸魚|石斑|鲮鱼|鯪魚|鱼仔|魚仔|鱼蛋|魚蛋|鱼丸|魚丸|鱼豆腐|魚豆腐|鱼皮|魚皮|鱼籽|魚籽|虾|蝦|大虾|大蝦|明虾|虾仁|蝦仁|虾饺|蝦餃|虾球|龙虾|龍蝦|澳龙|小龙虾|小龍蝦|蟹|螃蟹|泥蟹|软壳蟹|軟殼蟹|蟹排|蟹柳|鱿鱼|魷魚|鲜鱿|鮮魷|墨鱼|墨魚|章鱼|章魚|八爪鱼|带子|帶子|扇贝|扇貝|生蚝|生蠔|牡蛎|牡蠣|蛤蜊|花甲|蛏子|蟶子|青口|鲍鱼|鮑魚|海参|海蜇|田螺|螺蛳|刺身|寿司鱼|竹轮'
+    likely:
+      - '\b(assorted\s+sushi|sushi\s+(?:platter|set|combo|box|assortment))\b'
   protein_other_poultry:
     present:
       - '\b(duck|roast\s+duck|peking\s+duck|bbq\s+duck|bebek|quail|turkey|goose|foie\s+gras|pigeon|squab|rabbit)\b'
@@ -180,26 +181,26 @@ allergens:
       - '麻辣烫|麻辣拌|麻辣香锅|口水鸡|拍黄瓜|凉皮|烤串|石锅拌饭|海草沙拉|冷面'
   allergen_fish:
     confirmed:
-      - '\b(fish|silverfish|whitefish|catfish|swordfish|monkfish|flathead|salmon|salmone|tuna|barramundi|cod|snapper|whiting|basa|tilapia|mackerel|sardine|anchovy|anchovies|eel|unagi|kingfish|hiramasa|yellowtail|hamachi|trout|whitebait|ikan|teri|filet-o-fish|fish\s+sauce|nuoc\s+mam|nam\s+pla|bonito|dashi|katsuobushi|worcestershire|caesar|pempek|fish\s+ball|fish\s+cake|fish\s+tofu|chikuwa|surimi|crab\s+stick|tobiko|masago|ikura|caviar|roe|ikan\s+bilis)\b'
-      - '银鱼|白饭鱼|鱼片|鱼柳|烤鱼|水煮鱼|酸菜鱼|清蒸鱼|松鼠鱼|剁椒鱼头|鱼头|三文鱼|金枪鱼|鳗鱼|带鱼|黄花鱼|星斑|鳕鱼|鲈鱼|石斑|鱼蛋|鱼丸|鱼豆腐|鱼皮|鱼籽|鱼露|柴鱼|木鱼花|竹轮|蟹柳|蟹排|鳗鱼饭'
+      - '\b(fish|silverfish|whitefish|catfish|swordfish|monkfish|flatfish|flounder|flathead|salmon|salmone|tuna|maguro|negitoro|otoro|chutoro|saba|kanpachi|anago|katsuo|barramundi|cod|snapper|whiting|basa|tilapia|mackerel|sardine|anchovy|anchovies|eel|unagi|kingfish|hiramasa|yellowtail|hamachi|trout|whitebait|ikan|teri|filet-o-fish|fish\s+sauce|nuoc\s+mam|nam\s+pla|bonito|dashi|katsuobushi|worcestershire|caesar|pempek|fish\s*balls?|fish\s*cakes?|fish\s+tofu|chikuwa|surimi|crab\s*sticks?|tobiko|masago|ikura|caviar|roe|ikan\s+bilis)\b'
+      - '银鱼|銀魚|白饭鱼|白飯魚|鱼片|魚片|鱼柳|魚柳|烤鱼|烤魚|水煮鱼|水煮魚|酸菜鱼|酸菜魚|清蒸鱼|清蒸魚|松鼠鱼|剁椒鱼头|鱼头|魚頭|三文鱼|三文魚|金枪鱼|金槍魚|鳗鱼|鰻魚|带鱼|帶魚|黄花鱼|黃花魚|星斑|鳕鱼|鱈魚|鲈鱼|鱸魚|石斑|鲮鱼|鯪魚|鱼仔|魚仔|鱼蛋|魚蛋|鱼丸|魚丸|鱼豆腐|魚豆腐|鱼皮|魚皮|鱼籽|魚籽|鱼露|魚露|柴鱼|木鱼花|竹轮|蟹柳|蟹排|鳗鱼饭|鰻魚飯'
     likely:
-      - '\b(sashimi|chirashi|nigiri|seafood)\b|刺身|海鲜'
+      - '\b(sashimi|chirashi|nigiri|ceviche|seafood|gyokai|siomay|batagor|assorted\s+sushi|sushi\s+(?:platter|set|combo|box|assortment))\b|刺身|海鲜|海鮮'
       - '\b(pad\s+thai|pad\s+see\s+ew|pad\s+kee\s+mao|green\s+curry|red\s+curry|panang|massaman|tom\s+yum|tom\s+kha|som\s+tum|larb|laab|pho|bun\s+bo|bun\s+cha|laksa|kimchi|miso\s+soup|takoyaki|okonomiyaki|oden|udon|ramen)\b'
       - '冬阴功|青木瓜|泰式|越南河粉|关东煮|味增汤|味噌汤|章鱼小丸子|泡菜|叻沙'
   allergen_crustacea:
     confirmed:
-      - '\b(prawn|prawns|shrimp|king\s+prawn|tiger\s+prawn|ebi|lobster|crab|soft\s+shell\s+crab|mud\s+crab|crayfish|yabby|scampi|shrimp\s+paste|belacan|belachan|terasi|krill|prawn\s+cracker|prawn\s+toast|har\s+gow|lobster\s+ball|tom\s+yum\s+kung)\b'
-      - '虾|大虾|明虾|虾仁|虾饺|虾球|虾片|虾酱|龙虾|澳龙|小龙虾|蟹|螃蟹|泥蟹|软壳蟹|虾滑|龙虾丸|鱼皮虾饺|咸鱼虾'
+      - '\b(prawn|prawns|shrimp|king\s+prawn|tiger\s+prawn|ebi|lobster|crab|soft\s+shell\s+crab|mud\s+crab|crayfish|crawfish|yabby|scampi|shrimp\s+paste|belacan|belachan|terasi|krill|prawn\s+cracker|prawn\s+toast|har\s+gow|lobster\s+ball|tom\s+yum\s+kung)\b'
+      - '虾|蝦|大虾|大蝦|明虾|虾仁|蝦仁|虾饺|蝦餃|虾球|虾片|虾酱|龙虾|龍蝦|澳龙|小龙虾|小龍蝦|蟹|螃蟹|泥蟹|软壳蟹|軟殼蟹|虾滑|龙虾丸|鱼皮虾饺|咸鱼虾'
     likely:
-      - '\b(seafood|laksa|char\s+kway\s+teow|sambal|nasi\s+goreng|mee\s+goreng|lontong\s+sayur|kangkung\s+belacan|pad\s+thai|siu\s+mai|shumai|wonton|tom\s+yum)\b'
-      - '海鲜|叻沙|马拉盏|炒粿条'
+      - '\b(seafood|shellfish|laksa|char\s+kway\s+teow|sambal|nasi\s+goreng|mee\s+goreng|lontong\s+sayur|kangkung\s+belacan|pad\s+thai|siu\s+mai|shumai|wonton|tom\s+yum)\b'
+      - '海鲜|海鮮|叻沙|马拉盏|炒粿条'
   allergen_mollusc:
     confirmed:
       - '\b(squid|calamari|calamary|octopus|takoyaki|cuttlefish|scallop|scallops|mussel|mussels|clam|clams|oyster|oysters|oyster\s+sauce|abalone|pipis?|snail|escargot|cockle|conch|whelk)\b'
-      - '鱿鱼|墨鱼|章鱼|八爪鱼|带子|扇贝|生蚝|牡蛎|蚝油|蛤蜊|花甲|蛏子|青口|鲍鱼|田螺|螺蛳|海螺|鲜鱿|章鱼小丸子'
+      - '鱿鱼|魷魚|墨鱼|墨魚|章鱼|章魚|八爪鱼|带子|帶子|扇贝|扇貝|生蚝|生蠔|牡蛎|牡蠣|蚝油|蠔油|蛤蜊|花甲|蛏子|蟶子|青口|鲍鱼|鮑魚|田螺|螺蛳|海螺|鲜鱿|鮮魷|章鱼小丸子'
     likely:
-      - '\b(seafood|stir[- ]?fry\s+vegetables?|chinese\s+broccoli|gai\s+lan|bok\s+choy|choy\s+sum|xo\s+sauce|marinara|frutti\s+di\s+mare)\b'
-      - '海鲜|XO酱|炒时蔬'
+      - '\b(seafood|shellfish|stir[- ]?fry\s+vegetables?|chinese\s+broccoli|gai\s+lan|bok\s+choy|choy\s+sum|xo\s+sauce|marinara|frutti\s+di\s+mare)\b'
+      - '海鲜|海鮮|XO酱|炒时蔬'
   allergen_soy:
     confirmed:
       - '\b(soy|soya|soybean|soy\s+sauce|shoyu|tamari|teriyaki|tofu|bean\s*curd|beancurd|tahu|tempe|tempeh|edamame|miso|natto|yuba|hoisin|black\s+bean|doubanjiang|fermented\s+bean|kecap\s+manis|soy\s+milk|soya\s+milk|agedashi|mapo\s+tofu|tau\s+pok)\b'

@@ -158,10 +158,18 @@ def test_wilson_lower_bound_downweights_small_samples() -> None:
 
 
 def test_phase0_price_condition_and_cents() -> None:
-    assert classify_price_condition("MEMBER", "Member", "Rump Steak") == "MEMBER_ONLY"
-    assert classify_price_condition("1_2_DOZEN_VISITOR", "1/2 Dozen (Visitor)", "Oysters") == "GUEST"
-    assert classify_price_condition("REGULAR", "Regular", "Lunch Combo - Before 4pm") == "PROMO"
-    assert classify_price_condition("LARGE", "Large", "Beef Noodles") == "STANDARD"
+    assert classify_price_condition("MEMBER", "Member", "Rump Steak", price_status="VALID", source_channel="GOOGLE_MAPS") == "MEMBER_ONLY"
+    assert classify_price_condition("1_2_DOZEN_VISITOR", "1/2 Dozen (Visitor)", "Oysters", price_status="VALID", source_channel="GOOGLE_MAPS") == "GUEST"
+    assert classify_price_condition("REGULAR", "Regular", "Lunch Combo - Before 4pm", price_status="VALID", source_channel="GOOGLE_MAPS") == "TIME_WINDOW"
+    assert classify_price_condition("AFTER_4PM_下午四點之後", "After 4pm (下午四點之後)", "周媽拼盤飯", price_status="VALID", source_channel="GOOGLE_MAPS") == "TIME_WINDOW"
+    assert classify_price_condition("REGULAR", "Regular", "Happy Hour Wings", price_status="VALID", source_channel="GOOGLE_MAPS") == "PROMO"
+    assert classify_price_condition("LARGE", "Large", "Beef Noodles", price_status="VALID", source_channel="UBER_EATS") == "STANDARD"
+    # Never implicitly emit STANDARD when status != VALID or channel is missing/unknown or cues are ambiguous
+    assert classify_price_condition("LARGE", "Large", "Beef Noodles") == "UNKNOWN"
+    assert classify_price_condition("LARGE", "Large", "Beef Noodles", price_status="UNPRICED", source_channel="GOOGLE_MAPS") == "UNKNOWN"
+    assert classify_price_condition("LARGE", "Large", "Beef Noodles", price_status="VALID", source_channel="UNKNOWN_SRC") == "UNKNOWN"
+    assert classify_price_condition("REGULAR", "Senior Concession", "Roast Lamb", price_status="VALID", source_channel="GOOGLE_MAPS") == "UNKNOWN"
+    assert classify_price_condition("REGULAR", "Regular", "Rump Steak", price_status="VALID", source_channel="GOOGLE_MAPS", existing_condition="MEMBER_ONLY") == "MEMBER_ONLY"
     assert to_cents("18.50") == 1850
     assert to_cents("0.00") == 0
     assert to_cents(None) is None

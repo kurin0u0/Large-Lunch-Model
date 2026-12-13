@@ -52,7 +52,7 @@ curl -fsS 'http://127.0.0.1:8080/api/v1/menu-items/search?mode=DINE_IN&maxPrice=
 
 - **跨 Agent 设计演进**：本轮挖掘**先由 Neon 提出初版设计草案**（[Neon 草案](docs/data-mining-enrichment-design-neon.md)，确立不对等安全原则、卫星表解耦、三层漏斗、`STRICT` / `EXCLUDE_PRESENT` 双轨过滤与 8 类语义陷阱防呆），**随后经 Opus 评审与补充修订**（[Opus 评审版](docs/data-mining-enrichment-design-opus.md)，补充 Phase 0 价格/配送费/新鲜度/占位行清洗、规格级 `(dish_id, variant_key)` 粒度、窄表证据 + 可重建宽表投影、澳洲 FSANZ PEAL 12 项过敏原拆分、美食广场归入 `venue_type`、仅中餐启用二级菜系、`CATERING` 团餐类、以及 `llm_processing_allowed` 合规门禁与 18 个月半衰期时间衰减内部评论特征）；**本轮实施全面采纳了 Opus 补充修订后的方案**，并已将两份设计分支完整合入 `main`。
 - **数据库 Schema（Flyway V4）**：在 `services/business-api/src/main/resources/db/migration/V4__add_enrichment_evidence_and_facets.sql` 新增 `channel_fee_observation`（订单级配送费迁出）、`mining_run`、`item_attribute_evidence`（43,962 条字段级证据）、`dish_filter_facets`（9,095 行规格级筛选投影，含 12 项 PEAL 过敏原、6 蛋白、4 认证、内脏/酒精、辣度、份量与 Wilson 热度分）、`restaurant_profile`（99 家门店 13 菜系/中餐 7 细分/餐段/分渠道单人主菜预算档）与 `restaurant_review_features`（99 家内部时间衰减口碑特征，零 PII）；同时为 `prices` 增补 `price_condition`、`evidence_age`、`freshness_state`、`is_placeholder`、`base_price_cents`，为 `dishes` 增补 `menu_label_raw_json`。
-- **纯本地合规挖掘管线与验收（`services/enrichment/`）**：严格遵守 `source.llm_processing_allowed = UNKNOWN` 门禁，**0 次外部 LLM 调用**即完成全量确定性 + 规则引擎挖掘与硬代码安全守卫（拦截 2 条 LOW OCR 标签、识别 50 条菜单/配料冲突、强制 5,278 条肉类排素与 1,087 条猪肉排清真）；**64 / 64 项 pytest 单元测试与全库不变量通过**（8 类语义陷阱实库 0 误判），300 菜历史样本的一致性自检值为 95.36% 和 96.92%（缺少独立盲标证据，不能作为 Precision / Recall 验收），**10 家门店中位价/预算档 10/10 一致**，`verify_db.py` **48 / 48 项全通过**。
+- **纯本地合规挖掘管线与验收（`services/enrichment/`）**：严格遵守 `source.llm_processing_allowed = UNKNOWN` 门禁，**0 次外部 LLM 调用**即完成全量确定性 + 规则引擎挖掘与硬代码安全守卫（拦截 2 条 LOW OCR 标签、识别 50 条菜单/配料冲突、强制 5,278 条肉类排素与 1,087 条猪肉排清真）；**64 / 64 项 pytest 单元测试与全库不变量通过**（8 类语义陷阱实库 0 误判），300 菜历史样本的**自检一致率**为 95.36% 和 96.92%（非独立盲标，不可称为 Precision / Recall，亦不可作验收依据），**10 家门店中位价/预算档 10/10 一致**，`verify_db.py` **48 / 48 项全通过**。
 
 ### 数据挖掘管线运行与验收（本地）
 
@@ -63,9 +63,9 @@ python3 services/enrichment/run_pipeline.py
 # 2. 运行语义陷阱、Guard 不变量与全库完整性单元测试
 PYTHONPATH=. pytest -v services/enrichment/tests/
 
-# 3. 运行 48 项 V1-V4 端到端数据与导出一致性校验，以及 300 菜历史样本自检与 10 店价格复核
+# 3. 运行 48 项 V1-V4 端到端数据与导出一致性校验，以及 10 店价格复核（历史非盲标样本须显式加 --allow-self-check 仅查看自检一致率）
 python3 services/annotation/verify_db.py
-python3 services/enrichment/eval_gold_set.py
+python3 services/enrichment/eval_gold_set.py --allow-self-check
 ```
 
 ## 2026-12-10

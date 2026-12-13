@@ -147,7 +147,7 @@ erDiagram
 
 ## 5. 历史批次自检与独立评估
 
-旧抽样文件含模型预测列，现有 300 规格标签缺少盲标和标注来源记录。旧报告中的 95.36% 和 96.92% 只能用于追溯当时的自检，不能证明蛋白 Precision 或过敏原 Recall 达标。独立人工评估仍待完成。
+旧抽样文件含模型预测列，现有 300 规格标签缺少盲标和标注来源记录。旧报告中的 95.36% 和 96.92% 仅为历史**自检一致率**，不可称为蛋白 Precision 或过敏原 Recall，亦不可作为验收依据。独立人工盲标评估仍待完成。
 
 | 验收项 | 方法 | 门槛 | 实测结果 | 状态 |
 | --- | --- | --- | --- | :---: |
@@ -164,7 +164,7 @@ erDiagram
 
 1. 在本地生成 `gold_sample_300_blind.json`。抽样按 `cuisine_group × dish_type` 分层，打乱顺序，只保留 ID、规格和原始菜名、描述。它不会展示预测列、预填人工结论或覆盖已有样本。
 2. 让未见预测结果的审核者在副本中逐条填写 `annotator`、带时区的 ISO 8601 `annotated_at`、`guideline_version` 和 `blind`。只有实际盲标时才填 `true`。在 `gold` 中记录 `proteins` 与 `allergens_positive` 两个完整字段名列表，以及 `spice_level` 和 `portion_class`。未知风险不可当作核实不含。
-3. 缺少元数据、带预测列或存在未匹配规格时，评估器只报告 `SELF_CHECK_ONLY`。蛋白和过敏原按所有匹配规格的全部对应字段计算二元一致率，含双方均未报阳性的字段。该值不能用于估算漏报风险。重复规格、空工作表和未填标签会报错。
+3. 缺少元数据、`blind != true`、带预测列或存在未匹配规格时，默认验收模式会直接**拒绝（非零退出码 / `ValueError`）**；仅在显式开启 `--allow-self-check` 时报告 `SELF_CHECK_ONLY`（`自检一致率`，且仍标记 `acceptance_status = REJECTED`）。蛋白和过敏原按所有匹配规格的全部对应字段计算二元一致率，含双方均未报阳性的字段，不能用于估算漏报风险。重复规格、空工作表和未填标签会报错。
 4. 所有条目均声明盲标且成功匹配时，报告为 `BLIND_REVIEW_DECLARED`，提供 Precision、Recall 和 F1，分母为零时输出 `null`。脚本无法验证审核者是否看过预测，故保留 `independence_verified=false`，独立性需另外审查。评估标签不会自动成为目录中的 `facet_verification`。
 
 ---
@@ -219,10 +219,10 @@ PYTHONPATH=. pytest -v services/enrichment/tests/
 # 3. 运行 48 项 V1-V4 端到端一致性校验
 python3 services/annotation/verify_db.py
 
-# 4. 评估已有样本与复核 10 店价格，报告覆盖本地 gold_eval_report.json
-python3 services/enrichment/eval_gold_set.py
+# 4. 仅查看历史非盲标样本的自检一致率与 10 店价格复核（默认模式会直接拒绝 blind != true 文件）
+python3 services/enrichment/eval_gold_set.py --allow-self-check
 
-# 5. 单独生成空白盲标表，完成审核后才对填写好的副本运行下一条命令
+# 5. 单独生成空白盲标表，完成审核后对填写好 blind=true 的副本运行验收评估
 python3 services/enrichment/eval_gold_set.py sample
 python3 services/enrichment/eval_gold_set.py --gold data/annotated/enrichment/reviewed.json
 ```

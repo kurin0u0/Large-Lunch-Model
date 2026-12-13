@@ -23,7 +23,7 @@ import sqlite3
 import uuid
 
 from services.annotation.schema import MYSQL_DDL as V3_MYSQL_DDL
-from .migrate import SQLITE_V4_TABLES_DDL, apply_sqlite_v4_migration, load_mysql_v4_ddl
+from .migrate import SQLITE_V4_TABLES_DDL, apply_sqlite_v4_migration, apply_sqlite_v5_migration, load_mysql_v4_ddl
 from .tier1 import compute_restaurant_price_profiles, parse_opening_hours_profile, resolve_restaurant_cuisine
 from .tier2 import CERT_KEYS, PEAL_ALLERGENS, PROTEIN_KEYS
 
@@ -132,6 +132,9 @@ def reduce_and_persist(
         is_adj = int(_resolve_attr("is_spice_adjustable", ev_by_variant_attr.get((tid, "is_spice_adjustable"), [])) == "1")
         portion_class = _resolve_attr("portion_class", ev_by_variant_attr.get((tid, "portion_class"), []))
         has_conflict = int(_resolve_attr("has_conflict", ev_by_variant_attr.get((tid, "has_conflict"), [])) == "1")
+        # Display-only summary flag ("at least one attribute on this variant was human-verified").
+        # STRICT allergy/diet filtering MUST NEVER rely on `has_human_verified`; it must query
+        # `facet_verification(release_id, dish_id, variant_key, attr_key)` for the exact attribute.
         has_human = int(
             any(
                 r.get("review_state") == "HUMAN_VERIFIED"
@@ -147,6 +150,18 @@ def reduce_and_persist(
             allergens[gluten_idx] = "CONFIRMED_PRESENT"
         elif allergens[wheat_idx] == "LIKELY_PRESENT" and allergens[gluten_idx] == "UNKNOWN":
             allergens[gluten_idx] = "LIKELY_PRESENT"
+
+        # Defense-in-depth marine allergen invariant (P0-A):
+        # `protein_seafood IN ('PRESENT', 'LIKELY_PRESENT')` must never leave all 3 marine allergens UNKNOWN.
+        seafood_idx = PROTEIN_KEYS.index("protein_seafood")
+        fish_idx = PEAL_ALLERGENS.index("allergen_fish")
+        crust_idx = PEAL_ALLERGENS.index("allergen_crustacea")
+        moll_idx = PEAL_ALLERGENS.index("allergen_mollusc")
+        if proteins[seafood_idx] in ("PRESENT", "LIKELY_PRESENT") and all(
+            allergens[idx] == "UNKNOWN" for idx in (fish_idx, crust_idx, moll_idx)
+        ):
+            for idx in (fish_idx, crust_idx, moll_idx):
+                allergens[idx] = "LIKELY_PRESENT"
 
         portion_by_variant[(did, vkey)] = portion_class
 
@@ -483,12 +498,18 @@ def export_all_v4_artifacts(
         shutil.copy2(canonical_base_sqlite, canonical_out_sqlite)
         can = sqlite3.connect(canonical_out_sqlite)
         can.executescript(V3_SQLITE_DDL)
-        apply_sqlite_v4_migration(can)
+        apply_sqlite_v5_migration(can)
         ann_path = ann_conn.execute("PRAGMA database_list").fetchone()[2]
         can.execute("ATTACH DATABASE ? AS ann", (ann_path,))
         for tbl in all_tables:
             can.execute(f'DELETE FROM "{tbl}"')
             can.execute(f'INSERT INTO "{tbl}" SELECT * FROM ann."{tbl}"')
+        ann_has_fv = ann_conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='facet_verification'"
+        ).fetchone()
+        if ann_has_fv:
+            can.execute('DELETE FROM "facet_verification"')
+            can.execute('INSERT INTO "facet_verification" SELECT * FROM ann."facet_verification"')
         # Keep V1/V2 branch cuisine & menu_image category enrichments synced
         can.execute(
             """

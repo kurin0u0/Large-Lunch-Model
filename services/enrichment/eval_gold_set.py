@@ -96,13 +96,26 @@ def _declares_blind_review(item: dict) -> bool:
     except ValueError:
         return False
     return timestamp.tzinfo is not None and not any(
-        key.startswith(("protein_", "allergen_", "cert_")) or key in {"spice_level", "portion_class"}
+        key.startswith(("protein_", "allergen_", "cert_", "pred_", "predicted_"))
+        or key in {"spice_level", "portion_class"}
         for key in item
     )
 
 
-def evaluate_gold_file(conn: sqlite3.Connection, gold_path: Path) -> dict:
-    """Report self-check agreement unless all rows declare a completed blind review."""
+def evaluate_gold_file(
+    conn: sqlite3.Connection,
+    gold_path: Path,
+    *,
+    require_blind: bool = False,
+) -> dict:
+    """Evaluate a gold annotation worksheet.
+
+    When `require_blind=True` (acceptance mode), rejects any sheet where any row has
+    `blind != true`, missing/invalid audit metadata (`annotator`, `annotated_at`,
+    `guideline_version`), leaked model prediction columns, or unmatched variants.
+    When `require_blind=False`, non-blind sheets are explicitly rejected for acceptance
+    and downgraded to `SELF_CHECK_ONLY` (自检一致率) without Precision/Recall/F1.
+    """
     gold_items = json.loads(gold_path.read_text(encoding="utf-8"))
     if not isinstance(gold_items, list) or not gold_items:
         raise ValueError("Expected a non-empty annotation list")
@@ -182,23 +195,43 @@ def evaluate_gold_file(conn: sqlite3.Connection, gold_path: Path) -> dict:
         "portion_exact_agreement": round(portion_exact / tot_eval, 4) if tot_eval else None,
     }
     if declared != len(gold_items) or tot_eval != len(gold_items):
+        rejection_reason = (
+            f"Blind acceptance rejected: {declared}/{len(gold_items)} items declare valid blind=true "
+            f"review (annotator, timezone-aware annotated_at, guideline_version, zero prediction columns); "
+            f"matched {tot_eval}/{len(gold_items)} variants. Non-blind files only provide 自检一致率."
+        )
+        if require_blind:
+            raise ValueError(rejection_reason)
+
         def agreement(disagreements: int, labels: int) -> float | None:
             return round(1 - disagreements / (labels * tot_eval), 4) if tot_eval else None
 
         return {
             **report,
             "evaluation_mode": "SELF_CHECK_ONLY",
+            "metric_label": "自检一致率",
+            "acceptance_status": "REJECTED",
+            "acceptance_passed": False,
+            "rejection_reason": rejection_reason,
             "protein_label_agreement": agreement(p_fp + p_fn, len(PROTEIN_KEYS)),
             "allergen_label_agreement": agreement(a_fp + a_fn, len(PEAL_ALLERGENS)),
         }
     return {
         **report,
         "evaluation_mode": "BLIND_REVIEW_DECLARED",
+        "metric_label": "盲标评估（待独立性核查）",
+        "acceptance_status": "DECLARED_BLIND_PENDING_INDEPENDENCE_AUDIT",
+        "acceptance_passed": True,
         "protein_micro": calc_prf(p_tp, p_fp, p_fn),
         "protein_per_label": {pk: calc_prf(*v) for pk, v in prot_counts.items()},
         "allergen_positive_micro": calc_prf(a_tp, a_fp, a_fn),
         "allergen_per_label": {ak: calc_prf(*v) for ak, v in all_counts.items()},
     }
+
+
+def evaluate_for_acceptance(conn: sqlite3.Connection, gold_path: Path) -> dict:
+    """Strict acceptance entrypoint: rejects any gold set where blind != true or metadata is invalid."""
+    return evaluate_gold_file(conn, gold_path, require_blind=True)
 
 
 def verify_10_restaurants_budget(conn: sqlite3.Connection) -> dict:
@@ -290,11 +323,16 @@ def verify_10_restaurants_budget(conn: sqlite3.Connection) -> dict:
     return {"all_10_match": all_match, "checks": checks}
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", nargs="?", choices=["sample", "evaluate"], default="evaluate")
     parser.add_argument("--gold", type=Path, help="Completed local annotation worksheet")
-    args = parser.parse_args()
+    parser.add_argument(
+        "--allow-self-check",
+        action="store_true",
+        help="Allow non-blind legacy worksheets to report 自检一致率 (still marked acceptance_status=REJECTED)",
+    )
+    args = parser.parse_args(argv)
     if args.gold is not None and not args.gold.is_file():
         parser.error("Annotation file does not exist")
     gold_path = args.gold or GOLD_PATH
@@ -302,25 +340,31 @@ def main() -> int:
         parser.error("The worksheet and report must be different files")
     conn = sqlite3.connect(ANN_SQLITE.as_uri() + "?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
-    if args.command == "sample":
-        items = sample_stratified_300(conn)
-        ENRICH_DIR.mkdir(parents=True, exist_ok=True)
-        try:
-            with BLIND_PATH.open("x", encoding="utf-8") as out:
-                json.dump(items, out, ensure_ascii=False, indent=2)
-        except FileExistsError:
-            parser.error(f"Move the existing worksheet first: {BLIND_PATH}")
-        print(f"Sampled {len(items)} variants for blind review: {BLIND_PATH}")
-    elif gold_path.exists():
-        ev = evaluate_gold_file(conn, gold_path)
-        p10 = verify_10_restaurants_budget(conn)
-        out = {"gold_300_eval": ev, "ten_restaurant_price_audit": p10}
-        EVAL_REPORT_PATH.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(json.dumps(out, ensure_ascii=False, indent=2))
-    else:
-        p10 = verify_10_restaurants_budget(conn)
-        print(json.dumps(p10, ensure_ascii=False, indent=2))
-    conn.close()
+    try:
+        if args.command == "sample":
+            items = sample_stratified_300(conn)
+            ENRICH_DIR.mkdir(parents=True, exist_ok=True)
+            try:
+                with BLIND_PATH.open("x", encoding="utf-8") as out:
+                    json.dump(items, out, ensure_ascii=False, indent=2)
+            except FileExistsError:
+                parser.error(f"Move the existing worksheet first: {BLIND_PATH}")
+            print(f"Sampled {len(items)} variants for blind review: {BLIND_PATH}")
+        elif gold_path.exists():
+            try:
+                ev = evaluate_gold_file(conn, gold_path, require_blind=not args.allow_self_check)
+            except ValueError as exc:
+                print(f"ERROR: {exc}", file=sys.stderr)
+                return 2
+            p10 = verify_10_restaurants_budget(conn)
+            out = {"gold_300_eval": ev, "ten_restaurant_price_audit": p10}
+            EVAL_REPORT_PATH.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
+            print(json.dumps(out, ensure_ascii=False, indent=2))
+        else:
+            p10 = verify_10_restaurants_budget(conn)
+            print(json.dumps(p10, ensure_ascii=False, indent=2))
+    finally:
+        conn.close()
     return 0
 
 
