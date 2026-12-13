@@ -17,3 +17,4 @@ springdoc:
   api-docs.enabled: true
   swagger-ui.enabled: true
 logging.structured.format.console: ""
+springdoc.paths-to-match: /api/v1/**
