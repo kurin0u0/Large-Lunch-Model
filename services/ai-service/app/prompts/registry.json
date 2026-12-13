@@ -1,0 +1,9 @@
+{
+  "persona": "lunch-guide-v1",
+  "skill": "budget-lunch-v1",
+  "capabilities": ["recommendation", "overview", "structured-output", "streaming"],
+  "prompts": {"recommendation": "budget-lunch-v1", "overview": "venue-overview-v1"},
+  "allowedTools": [],
+  "inputSchema": "Turn",
+  "outputSchema": "Choice"
+}
