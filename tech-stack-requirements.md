@@ -1,5 +1,7 @@
 # Large-Lunch-Model：技术栈与架构要求
 
+> 2026-12-13 更新。本文件是产品与技术目标。当前后端采用 [Astra 最终方案](docs/backend-final-astra.md)，公开接口以 [OpenAPI 契约](contracts/openapi/business-api.json) 和 [推荐协议](docs/recommendation-api.md) 为准。
+
 - 文档版本：v0.6；更新日期：2026-12-12（Australia/Sydney）。
 - 范围：悉尼 CBD 及周边的门店、菜品目录与有来源的个性化推荐，逐步扩展多 AI Persona。
 - 实现状态：仓库内已完成 Flyway `V1–V4` 数据库迁移脚本、采集引擎（`services/ingestion/`）、CV 菜品标注/建库管线（`services/annotation/`）与基于 Opus 评审修订的纯本地 V4 忌口/过敏原数据挖掘管线（`services/enrichment/`），本机已完成 Kingsford & Kensington 99 家门店的 `DRAFT` 采集、标注与增强（gitignored）；Next.js 前端、Spring Boot 业务服务、FastAPI AI 服务、Docker Compose 与 VPS / Cloudflare 线上资源仍待实现。

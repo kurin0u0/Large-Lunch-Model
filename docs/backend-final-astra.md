@@ -36,3 +36,11 @@ Controller 不访问 Mapper。单表操作使用 MyBatis-Plus 或参数化 SQL�
 ## 交付与验收
 
 本地 Compose 提供 MySQL、Redis、Mailpit。测试覆盖合成目录、邮箱验证、权限隔离、幂等、并发及 SSE。CI 保留 Python enrichment 与迁移检查，增加 Java、AI 和契约校验。CD 使用经测试的 commit 构建镜像，发布到 VPS 需要单独配置受保护环境、备份、迁移和 smoke check。没有真实环境证据时不能宣称线上已部署。
+
+## 实现记录 · 2026-12-13
+
+- 每个 module 内按业务域分包。MyBatis-Plus 承接单表核账写入，MyBatis XML 组织规格级复合条件，JdbcClient / JdbcTemplate 负责显式行锁、CAS 和批量写入。Java record 负责 DTO 映射，ArchUnit 验证层间边界。
+- V5 至 V8 分别负责目录发布、身份、推荐账本和人工核账。目录使用单 schema 版本化投影。当前导入单位为整批 release，来源 policy 按 GOOGLE_MAPS 和 UBER_EATS 两个渠道管理。单独管理 V1 的品牌、门店与每条 OfferVersion 仍是后续演进方向。
+- 采用 MySQL 固定截止时间与唯一 claim。过期检查使用条件更新，重复扫描不重复扣款。未知用量由可信回执或有证据的管理员核账释放。未启用外部消息队列。
+- 当前选餐单位为一份已知价格的具体规格。多件组合及可选加料尚未建模。存在未知必选项的报价不得进入预算或推荐。overview 是按用户请求生成的私有结果，匿名门店详情不会自动触发模型。
+- 本地运行与交付以 [README](../README.md)、[CI/CD 手册](backend-delivery.md)、[认证](auth-api.md)、[目录](catalog-api.md)、[推荐](recommendation-api.md) 和 [HTTP 契约](../contracts/openapi/business-api.json) 为准。

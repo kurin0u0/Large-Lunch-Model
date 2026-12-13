@@ -1,5 +1,7 @@
 # Large-Lunch-Model：VPS 与 Cloudflare 部署要求
 
+> 2026-12-13 更新。后端已经提供手动 staging pipeline。部署步骤和现有边界见 [CI/CD 手册](backend-delivery.md)。下文保留完整上线要求，真实 VPS 与 Cloudflare 验收独立进行。
+
 - 版本：v0.4；更新日期：2026-11-26（Australia/Sydney）。
 - 状态：待实现的部署要求与默认方案（取代早期 v0.2 的 AWS ECS Fargate 方案）；尚未开通 VPS、配置 Cloudflare Tunnel / R2、验证发信域名或测得运行费用。
 - 上位基线：[技术栈与架构要求](../tech-stack-requirements.md)。

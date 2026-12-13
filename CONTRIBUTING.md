@@ -107,7 +107,7 @@ flowchart LR
      - **Restrict deletions**（禁止删除 `main`）
      - **Block force pushes**（禁止强推 `main`）
      - **Require a pull request before merging**（要求通过 PR 合并，单人开发时无需勾选强制他人审批）
-     - **Require status checks to pass**：勾选 CI 的三个检查项 `repo-hygiene`、`enrichment-unit-tests`、`mysql-migrations`（在首个 PR 跑通 CI 后即可在列表里搜到）
+     - **Require status checks to pass**：勾选 CI 的五个检查项 `repo-hygiene`、`enrichment-unit-tests`、`mysql-migrations`、`ai-service`、`business-api-verify`（在首个 PR 跑通 CI 后即可在列表里搜到）
 
 ---
 
@@ -119,10 +119,11 @@ flowchart LR
 | --- | --- | --- |
 | `repo-hygiene` | GitHub Actions（云端） | 拦截误追踪的本地数据库/敏感文件、校验 Flyway `V<n>__*.sql` 命名与版本号唯一性、检查全仓库 Python 语法 |
 | `enrichment-unit-tests` | GitHub Actions（云端） | 校验 `services/enrichment/rules/*.yaml` 合法性与正则编译；运行 `pytest` 单元与 8 类语义陷阱测试（`test_live_db_invariants.py` 在无本地库时自动跳过） |
-| `mysql-migrations` | GitHub Actions（云端 MySQL 8.4） | 在真实 `mysql:8.4` 容器中按版本顺序执行 `V1`–`V4` 迁移脚本，校验表结构、外键、`utf8mb4` 与 V4 新增列 |
+| `mysql-migrations` | GitHub Actions（云端 MySQL 8.4） | 在真实 `mysql:8.4` 容器中按版本顺序执行 `V1`–`V8` 迁移脚本，校验表结构、外键、`utf8mb4` 与 V4 新增列 |
+| `ai-service` | Python 3.12 + uv | 锁定依赖，执行 Ruff、mypy、pytest |
+| `business-api-verify` | Java 21 + Docker | Maven verify、Spotless、ArchUnit、OpenAPI、Testcontainers 与 Compose 双实例并发验收 |
 | 本地实库完整性验收 | 本地机器 | `PYTHONPATH=. pytest -v services/enrichment/tests/`（全量含 `test_live_db_invariants.py`）、`python3 services/annotation/verify_db.py`、`python3 services/enrichment/eval_gold_set.py` |
 
-### 后续演进（随模块落地逐步追加到 CI/CD）
-- **Spring Boot 后端落地后**：在 `ci.yml` 增加 `./mvnw verify`（含 Testcontainers MySQL 8.4 + Redis 7、ArchUnit 架构约束、OpenAPI 快照防漂移）。
-- **Next.js 前端落地后**：在 `ci.yml` 增加 `lint`、`typecheck`、`build` 与 OpenAPI 类型同步校验。
-- **VPS 上线前**：新增 `deploy.yml`，按 [docs/deployment-requirements.md](docs/deployment-requirements.md) 第 6.2 节接入 `GHCR` 不可变镜像构建、发布前 MySQL 备份、一次性 Flyway 迁移容器、Compose 滚动更新与 Smoke Check。
+### 发布
+
+[部署 workflow](.github/workflows/deploy.yml) 只接受在 main 上的手动触发，要求对应 SHA 的 push CI 成功。发布前阅读 [CI/CD 手册](docs/backend-delivery.md)。普通 push 不会触发收费模型或更新 VPS。Agent 分支及每条提交请遵守[后缀规则](docs/agent-workflow.md)。
