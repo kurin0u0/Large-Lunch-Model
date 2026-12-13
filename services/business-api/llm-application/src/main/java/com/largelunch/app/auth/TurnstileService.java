@@ -7,7 +7,9 @@ import org.springframework.stereotype.Service;
 public class TurnstileService {
     private final ChallengeClient client;
 
-    public TurnstileService(ChallengeClient client) { this.client = client; }
+    public TurnstileService(ChallengeClient client) {
+        this.client = client;
+    }
 
     public void verify(String token, String action) {
         client.verify(token, action);

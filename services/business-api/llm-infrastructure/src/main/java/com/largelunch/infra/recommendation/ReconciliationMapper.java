@@ -9,6 +9,10 @@ import org.apache.ibatis.annotations.Mapper;
 @Mapper
 public interface ReconciliationMapper extends BaseMapper<ReconciliationMapper.ReceiptDO> {
     @TableName("ai_reconciliation")
-    record ReceiptDO(@TableId(type = IdType.INPUT) String requestId, long actorId,
-                     String evidenceRef, int inputTokens, int outputTokens) {}
+    record ReceiptDO(
+            @TableId(type = IdType.INPUT) String requestId,
+            long actorId,
+            String evidenceRef,
+            int inputTokens,
+            int outputTokens) {}
 }

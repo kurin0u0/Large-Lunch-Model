@@ -33,12 +33,20 @@ public final class AuthSettings {
         local = profiles.size() == 1 && Set.of("local", "ci").contains(profiles.getFirst());
         prefix = "llm:" + (profiles.isEmpty() ? "prod" : profiles.getFirst()) + ":auth:";
         secure = env.getProperty("AUTH_COOKIE_SECURE", Boolean.class, !local);
-        origins = csv(env.getProperty("AUTH_ALLOWED_ORIGINS", local
-            ? "http://localhost:3000,http://127.0.0.1:3000,http://localhost:8080,http://127.0.0.1:8080" : ""));
+        origins =
+                csv(
+                        env.getProperty(
+                                "AUTH_ALLOWED_ORIGINS",
+                                local
+                                        ? "http://localhost:3000,http://127.0.0.1:3000,http://localhost:8080,http://127.0.0.1:8080"
+                                        : ""));
         for (String origin : origins) {
             var uri = URI.create(origin);
-            if (uri.getHost() == null || !(uri.getScheme() + "://" + uri.getRawAuthority()).equals(origin)
-                    || uri.getUserInfo() != null || !("https".equals(uri.getScheme()) || (local && "http".equals(uri.getScheme())))) {
+            if (uri.getHost() == null
+                    || !(uri.getScheme() + "://" + uri.getRawAuthority()).equals(origin)
+                    || uri.getUserInfo() != null
+                    || !("https".equals(uri.getScheme())
+                            || (local && "http".equals(uri.getScheme())))) {
                 throw new IllegalStateException("Invalid AUTH_ALLOWED_ORIGINS");
             }
         }
@@ -51,33 +59,57 @@ public final class AuthSettings {
         previousKid = env.getProperty("JWT_PREVIOUS_KEY_ID", "");
         accessSeconds = env.getProperty("JWT_ACCESS_TTL_SECONDS", Integer.class, 900);
         refreshDays = env.getProperty("REFRESH_TOKEN_TTL_DAYS", Integer.class, 7);
-        if (kid.isBlank() || !safe(signingSecret) || !safe(aiToken) || aiToken.equals(signingSecret)
-                || !safe(javaToken) || javaToken.equals(aiToken) || javaToken.equals(signingSecret)
-                || (!previousSecret.isEmpty() && (previousKid.isBlank() || previousKid.equals(kid)
-                    || !safe(previousSecret) || previousSecret.equals(aiToken) || previousSecret.equals(javaToken)
-                    || previousSecret.equals(signingSecret)))
-                || accessSeconds < 60 || accessSeconds > 1800 || refreshDays < 1 || refreshDays > 14) {
+        if (kid.isBlank()
+                || !safe(signingSecret)
+                || !safe(aiToken)
+                || aiToken.equals(signingSecret)
+                || !safe(javaToken)
+                || javaToken.equals(aiToken)
+                || javaToken.equals(signingSecret)
+                || (!previousSecret.isEmpty()
+                        && (previousKid.isBlank()
+                                || previousKid.equals(kid)
+                                || !safe(previousSecret)
+                                || previousSecret.equals(aiToken)
+                                || previousSecret.equals(javaToken)
+                                || previousSecret.equals(signingSecret)))
+                || accessSeconds < 60
+                || accessSeconds > 1800
+                || refreshDays < 1
+                || refreshDays > 14) {
             throw new IllegalStateException("Invalid JWT or service credentials / lifetime");
         }
-        mailFrom = env.getProperty("MAIL_FROM_ADDRESS", local ? "no-reply@local.large-lunch.test" : "");
+        mailFrom =
+                env.getProperty(
+                        "MAIL_FROM_ADDRESS", local ? "no-reply@local.large-lunch.test" : "");
         String smtp = env.getProperty("spring.mail.host", "");
         turnstileMode = env.getProperty("TURNSTILE_MODE", local ? "mock" : "live");
         turnstileSecret = env.getProperty("TURNSTILE_SECRET_KEY", "");
         hostnames = csv(env.getProperty("TURNSTILE_ALLOWED_HOSTNAMES", ""));
         boolean dummy = turnstileSecret.matches("[123]x0+AA");
-        if (origins.isEmpty() || !Set.of("mock", "test", "live").contains(turnstileMode)
-                || ("live".equals(turnstileMode) && (turnstileSecret.isBlank() || dummy || hostnames.isEmpty()))
+        if (origins.isEmpty()
+                || !Set.of("mock", "test", "live").contains(turnstileMode)
+                || ("live".equals(turnstileMode)
+                        && (turnstileSecret.isBlank() || dummy || hostnames.isEmpty()))
                 || ("test".equals(turnstileMode) && !dummy)
-                || (!local && (!secure || !turnstileMode.equals("live") || mailFrom.isBlank()
-                    || mailFrom.endsWith(".test") || smtp.isBlank() || Set.of("localhost","mailpit","127.0.0.1").contains(smtp)
-                    || hostnames.contains("localhost") || hostnames.contains("127.0.0.1")))) {
-            throw new IllegalStateException("Unsafe or missing auth, SMTP or Turnstile configuration");
+                || (!local
+                        && (!secure
+                                || !turnstileMode.equals("live")
+                                || mailFrom.isBlank()
+                                || mailFrom.endsWith(".test")
+                                || smtp.isBlank()
+                                || Set.of("localhost", "mailpit", "127.0.0.1").contains(smtp)
+                                || hostnames.contains("localhost")
+                                || hostnames.contains("127.0.0.1")))) {
+            throw new IllegalStateException(
+                    "Unsafe or missing auth, SMTP or Turnstile configuration");
         }
     }
 
     private boolean safe(String secret) {
-        return secret.getBytes(StandardCharsets.UTF_8).length >= 32 && !secret.isBlank()
-            && (local || (!secret.startsWith("local-") && !secret.startsWith("CHANGE_ME")));
+        return secret.getBytes(StandardCharsets.UTF_8).length >= 32
+                && !secret.isBlank()
+                && (local || (!secret.startsWith("local-") && !secret.startsWith("CHANGE_ME")));
     }
 
     static String randomToken() {
@@ -90,10 +122,21 @@ public final class AuthSettings {
         return Arrays.stream(value.split(",")).map(String::trim).filter(s -> !s.isEmpty()).toList();
     }
 
-    public boolean local() { return local; }
-    public boolean secure() { return secure; }
-    public List<String> origins() { return origins; }
+    public boolean local() {
+        return local;
+    }
+
+    public boolean secure() {
+        return secure;
+    }
+
+    public List<String> origins() {
+        return origins;
+    }
+
     public boolean internal(String token) {
-        return token != null && java.security.MessageDigest.isEqual(internalToken, token.getBytes(StandardCharsets.UTF_8));
+        return token != null
+                && java.security.MessageDigest.isEqual(
+                        internalToken, token.getBytes(StandardCharsets.UTF_8));
     }
 }

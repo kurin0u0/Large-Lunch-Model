@@ -10,7 +10,10 @@ import org.springframework.web.bind.annotation.*;
 @RequestMapping("/internal/v1/ai-requests")
 public class CallbackController {
     private final RecommendationService service;
-    public CallbackController(RecommendationService service) { this.service = service; }
+
+    public CallbackController(RecommendationService service) {
+        this.service = service;
+    }
 
     public record Usage(@NotNull Integer inputTokens, @NotNull Integer outputTokens) {}
 
@@ -21,8 +24,8 @@ public class CallbackController {
     }
 
     @PostMapping("/{id}/usage")
-    public ApiResult<Void> usage(@PathVariable String id,@Valid @RequestBody Usage body) {
-        service.settle(id,body.inputTokens(),body.outputTokens());
+    public ApiResult<Void> usage(@PathVariable String id, @Valid @RequestBody Usage body) {
+        service.settle(id, body.inputTokens(), body.outputTokens());
         return ApiResult.ok(null);
     }
 }

@@ -15,17 +15,30 @@ import org.springframework.web.bind.annotation.*;
 @PreAuthorize("hasRole('ADMIN')")
 public class ReconciliationController {
     private final ReconciliationService service;
-    public ReconciliationController(ReconciliationService service) { this.service = service; }
 
-    public record Receipt(@NotNull @Pattern(regexp="[A-Za-z0-9._:-]{1,128}") String evidenceRef,
-                          @NotNull Integer inputTokens,@NotNull Integer outputTokens) {}
+    public ReconciliationController(ReconciliationService service) {
+        this.service = service;
+    }
+
+    public record Receipt(
+            @NotNull @Pattern(regexp = "[A-Za-z0-9._:-]{1,128}") String evidenceRef,
+            @NotNull Integer inputTokens,
+            @NotNull Integer outputTokens) {}
 
     @GetMapping("/unsettled")
-    public ApiResult<List<String>> pending() { return ApiResult.ok(service.pending()); }
+    public ApiResult<List<String>> pending() {
+        return ApiResult.ok(service.pending());
+    }
 
     @PostMapping("/{id}/reconcile")
-    public ApiResult<Void> settle(Authentication actor, @PathVariable String id, @Valid @RequestBody Receipt receipt) {
-        service.resolve(Long.parseLong(actor.getName()),id,receipt.evidenceRef(),receipt.inputTokens(),receipt.outputTokens());
+    public ApiResult<Void> settle(
+            Authentication actor, @PathVariable String id, @Valid @RequestBody Receipt receipt) {
+        service.resolve(
+                Long.parseLong(actor.getName()),
+                id,
+                receipt.evidenceRef(),
+                receipt.inputTokens(),
+                receipt.outputTokens());
         return ApiResult.ok(null);
     }
 }

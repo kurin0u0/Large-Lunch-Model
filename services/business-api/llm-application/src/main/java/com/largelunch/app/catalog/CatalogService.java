@@ -35,7 +35,8 @@ public class CatalogService {
     private final ObjectMapper json;
     private final Clock clock;
 
-    public CatalogService(CatalogMapper mapper, VenueCacheManager cache, ObjectMapper json, Clock clock) {
+    public CatalogService(
+            CatalogMapper mapper, VenueCacheManager cache, ObjectMapper json, Clock clock) {
         this.mapper = mapper;
         this.cache = cache;
         this.json = json;
@@ -43,35 +44,84 @@ public class CatalogService {
     }
 
     public record Money(String amount, String currency) {}
+
     public record Fee(String type, Money amount, Instant observedAt) {}
-    public record RestaurantVO(Venue profile, Integer distanceMeters, String openingStatus, List<Fee> excludedFees,
-            String overviewStatus, long catalogRevision) {}
-    public record ItemVO(String priceId, String dishId, String dishName, String nameZh, String nameEn,
-            String dishType, String description, String restaurantId, String restaurantName, String variantKey,
-            String variantLabel, String channel, String mode, Money price, String priceStatus, String priceCondition,
-            String budgetScope, String freshness, Instant observedAt, String evidence, List<Fee> excludedFees,
-            Map<String,String> facets, Set<String> verifiedAttributes, String spiceLevel, String portion,
-            List<String> warnings, long catalogRevision) {}
+
+    public record RestaurantVO(
+            Venue profile,
+            Integer distanceMeters,
+            String openingStatus,
+            List<Fee> excludedFees,
+            String overviewStatus,
+            long catalogRevision) {}
+
+    public record ItemVO(
+            String priceId,
+            String dishId,
+            String dishName,
+            String nameZh,
+            String nameEn,
+            String dishType,
+            String description,
+            String restaurantId,
+            String restaurantName,
+            String variantKey,
+            String variantLabel,
+            String channel,
+            String mode,
+            Money price,
+            String priceStatus,
+            String priceCondition,
+            String budgetScope,
+            String freshness,
+            Instant observedAt,
+            String evidence,
+            List<Fee> excludedFees,
+            Map<String, String> facets,
+            Set<String> verifiedAttributes,
+            String spiceLevel,
+            String portion,
+            List<String> warnings,
+            long catalogRevision) {}
+
     public record Page<T>(List<T> items, String cursor, String emptyReason) {}
-    private record View(long revision, Map<String,RestaurantVO> restaurants, Selection selection) {
-        boolean empty() { return restaurants.isEmpty(); }
+
+    private record View(long revision, Map<String, RestaurantVO> restaurants, Selection selection) {
+        boolean empty() {
+            return restaurants.isEmpty();
+        }
     }
 
-    public List<Candidate> candidates(Map<String,String> filters, boolean external) {
+    public List<Candidate> candidates(Map<String, String> filters, boolean external) {
         View view = view(filters, true, false, null, external);
         if (view.empty()) return List.of();
-        return mapper.offers(view.selection()).stream().limit(30)
+        return mapper.offers(view.selection()).stream()
+                .limit(30)
                 .map(row -> read(row.document(), Offer.class))
-                .map(offer -> new Candidate(view.revision(), offer.priceId(), offer.dishId(), offer.variantKey(),
-                        offer.restaurantId(), offer.dishName(), view.restaurants().get(offer.restaurantId()).profile().name(),
-                        offer.channel(), offer.mode(), offer.priceCents())).toList();
+                .map(
+                        offer ->
+                                new Candidate(
+                                        view.revision(),
+                                        offer.priceId(),
+                                        offer.dishId(),
+                                        offer.variantKey(),
+                                        offer.restaurantId(),
+                                        offer.dishName(),
+                                        view.restaurants()
+                                                .get(offer.restaurantId())
+                                                .profile()
+                                                .name(),
+                                        offer.channel(),
+                                        offer.mode(),
+                                        offer.priceCents()))
+                .toList();
     }
 
-    public boolean revalidate(Candidate candidate, Map<String,String> filters, boolean external) {
+    public boolean revalidate(Candidate candidate, Map<String, String> filters, boolean external) {
         return candidates(filters, external).contains(candidate);
     }
 
-    public Page<RestaurantVO> restaurants(Map<String,String> filters) {
+    public Page<RestaurantVO> restaurants(Map<String, String> filters) {
         View view = view(filters, false, true, null, false);
         CatalogQuery f = view.selection().filter();
         List<RestaurantVO> venues = new ArrayList<>(view.restaurants().values());
@@ -79,33 +129,60 @@ public class CatalogService {
             Set<String> matching = Set.copyOf(mapper.matchingVenues(view.selection()));
             venues.removeIf(t -> !matching.contains(t.profile().restaurantId()));
         }
-        Comparator<RestaurantVO> sort = switch (f.sort()) {
-            case "price" -> Comparator.comparing(r -> median(r.profile(), f.mode()), Comparator.nullsLast(Comparator.naturalOrder()));
-            case "rating" -> Comparator.comparing(r -> r.profile().rating(), Comparator.nullsLast(Comparator.reverseOrder()));
-            case "distance" -> Comparator.comparing(RestaurantVO::distanceMeters, Comparator.nullsLast(Comparator.naturalOrder()));
-            default -> Comparator.comparing(r -> filters.containsKey("openAt") ? rank(r.openingStatus()) : 0);
-        };
+        Comparator<RestaurantVO> sort =
+                switch (f.sort()) {
+                    case "price" ->
+                            Comparator.comparing(
+                                    r -> median(r.profile(), f.mode()),
+                                    Comparator.nullsLast(Comparator.naturalOrder()));
+                    case "rating" ->
+                            Comparator.comparing(
+                                    r -> r.profile().rating(),
+                                    Comparator.nullsLast(Comparator.reverseOrder()));
+                    case "distance" ->
+                            Comparator.comparing(
+                                    RestaurantVO::distanceMeters,
+                                    Comparator.nullsLast(Comparator.naturalOrder()));
+                    default ->
+                            Comparator.comparing(
+                                    r ->
+                                            filters.containsKey("openAt")
+                                                    ? rank(r.openingStatus())
+                                                    : 0);
+                };
         venues.sort(sort.thenComparing(r -> r.profile().restaurantId()));
         if (f.cursor() != null) {
             RestaurantVO last = view.restaurants().get(f.cursor().lastId());
             if (last == null || !venues.contains(last)) throw invalid();
-            venues.removeIf(row -> sort.thenComparing(r -> r.profile().restaurantId()).compare(row, last) <= 0);
+            venues.removeIf(
+                    row ->
+                            sort.thenComparing(r -> r.profile().restaurantId()).compare(row, last)
+                                    <= 0);
         }
-        String cursor = venues.size() > f.limit()
-                ? new Cursor(view.revision(), venues.get(f.limit()-1).profile().restaurantId(), 0).encode() : null;
-        return new Page<>(venues.stream().limit(f.limit()).toList(), cursor, venues.isEmpty() ? emptyReason(f) : null);
+        String cursor =
+                venues.size() > f.limit()
+                        ? new Cursor(
+                                        view.revision(),
+                                        venues.get(f.limit() - 1).profile().restaurantId(),
+                                        0)
+                                .encode()
+                        : null;
+        return new Page<>(
+                venues.stream().limit(f.limit()).toList(),
+                cursor,
+                venues.isEmpty() ? emptyReason(f) : null);
     }
 
-    public RestaurantVO restaurant(String id, Map<String,String> filters) {
+    public RestaurantVO restaurant(String id, Map<String, String> filters) {
         var scoped = new HashMap<>(filters);
-        scoped.put("restaurantId",id);
+        scoped.put("restaurantId", id);
         View view = view(scoped, false, true, null, false);
         RestaurantVO row = view.restaurants().get(id);
         if (row == null) throw notFound();
         return row;
     }
 
-    public Page<ItemVO> items(Map<String,String> filters, String dishId) {
+    public Page<ItemVO> items(Map<String, String> filters, String dishId) {
         View view = view(filters, false, false, dishId, false);
         CatalogQuery f = view.selection().filter();
         List<CatalogMapper.Row> rows = view.empty() ? List.of() : mapper.offers(view.selection());
@@ -113,11 +190,21 @@ public class CatalogService {
         if (result.isEmpty() && dishId != null) throw notFound();
         String cursor = null;
         if (rows.size() > f.limit()) {
-            Offer last = read(rows.get(f.limit()-1).document(), Offer.class);
-            cursor = new Cursor(view.revision(), last.priceId(), last.priceCents() == null ? Integer.MAX_VALUE : last.priceCents()).encode();
+            Offer last = read(rows.get(f.limit() - 1).document(), Offer.class);
+            cursor =
+                    new Cursor(
+                                    view.revision(),
+                                    last.priceId(),
+                                    last.priceCents() == null
+                                            ? Integer.MAX_VALUE
+                                            : last.priceCents())
+                            .encode();
         }
         String reason = result.isEmpty() ? emptyReason(f) : null;
-        if (result.isEmpty() && !view.empty() && f.maxCents()!=null && mapper.needsOptions(view.selection())) {
+        if (result.isEmpty()
+                && !view.empty()
+                && f.maxCents() != null
+                && mapper.needsOptions(view.selection())) {
             reason = "REQUIRED_OPTIONS_UNKNOWN";
         }
         return new Page<>(result, cursor, reason);
@@ -127,102 +214,193 @@ public class CatalogService {
         Offer offer = read(row.document(), Offer.class);
         CatalogQuery f = view.selection().filter();
         RestaurantVO restaurant = view.restaurants().get(offer.restaurantId());
-        Map<String,String> verified = Map.of();
+        Map<String, String> verified = Map.of();
         try {
-            if (row.verified()!=null) verified = json.readValue(row.verified(), new TypeReference<>() {});
+            if (row.verified() != null)
+                verified = json.readValue(row.verified(), new TypeReference<>() {});
         } catch (JsonProcessingException e) {
-            throw new IllegalStateException("Invalid verification",e);
+            throw new IllegalStateException("Invalid verification", e);
         }
-        Map<String,String> facets = new HashMap<>(offer.facets());
+        Map<String, String> facets = new HashMap<>(offer.facets());
         facets.putAll(verified);
         List<String> warnings = new ArrayList<>();
         if (offer.conflict()) warnings.add("FACET_CONFLICT");
         if ("GUEST".equals(offer.condition())) warnings.add("GUEST_ENTRY_CONDITIONS");
-        if ("ZERO_REQUIRES_OPTIONS".equals(offer.priceStatus())) warnings.add("REQUIRED_OPTIONS_UNKNOWN");
-        if (!f.spices().isEmpty() && "UNKNOWN".equals(offer.spiceLevel())) warnings.add("SPICE_UNKNOWN");
+        if ("ZERO_REQUIRES_OPTIONS".equals(offer.priceStatus()))
+            warnings.add("REQUIRED_OPTIONS_UNKNOWN");
+        if (!f.spices().isEmpty() && "UNKNOWN".equals(offer.spiceLevel()))
+            warnings.add("SPICE_UNKNOWN");
         for (String allergen : f.allergens()) {
-            if ("UNKNOWN".equals(facets.getOrDefault("allergen_" + allergen,"UNKNOWN"))) warnings.add("ALLERGEN_UNKNOWN:" + allergen);
+            if ("UNKNOWN".equals(facets.getOrDefault("allergen_" + allergen, "UNKNOWN")))
+                warnings.add("ALLERGEN_UNKNOWN:" + allergen);
         }
         for (String protein : f.proteins()) {
-            if ("UNKNOWN".equals(facets.getOrDefault("protein_" + protein,"UNKNOWN"))) warnings.add("PROTEIN_UNKNOWN:" + protein);
+            if ("UNKNOWN".equals(facets.getOrDefault("protein_" + protein, "UNKNOWN")))
+                warnings.add("PROTEIN_UNKNOWN:" + protein);
         }
-        return new ItemVO(offer.priceId(),offer.dishId(),offer.dishName(),offer.nameZh(),offer.nameEn(),offer.dishType(),
-                offer.description(),offer.restaurantId(),restaurant.profile().name(),offer.variantKey(),offer.variantLabel(),
-                offer.channel(),offer.mode(),offer.priceCents()==null ? null :
-                        new Money(BigDecimal.valueOf(offer.priceCents(),2).toPlainString(),"AUD"),
-                offer.priceStatus(),offer.condition(),"MENU_SUBTOTAL",offer.freshness(view.selection().now()),
-                offer.observedAt(),offer.evidence(),"DELIVERY".equals(offer.mode()) ? fees(restaurant.profile()) : List.of(),
-                facets,verified.keySet(),offer.spiceLevel(),offer.portion(),warnings,view.revision());
+        return new ItemVO(
+                offer.priceId(),
+                offer.dishId(),
+                offer.dishName(),
+                offer.nameZh(),
+                offer.nameEn(),
+                offer.dishType(),
+                offer.description(),
+                offer.restaurantId(),
+                restaurant.profile().name(),
+                offer.variantKey(),
+                offer.variantLabel(),
+                offer.channel(),
+                offer.mode(),
+                offer.priceCents() == null
+                        ? null
+                        : new Money(
+                                BigDecimal.valueOf(offer.priceCents(), 2).toPlainString(), "AUD"),
+                offer.priceStatus(),
+                offer.condition(),
+                "MENU_SUBTOTAL",
+                offer.freshness(view.selection().now()),
+                offer.observedAt(),
+                offer.evidence(),
+                "DELIVERY".equals(offer.mode()) ? fees(restaurant.profile()) : List.of(),
+                facets,
+                verified.keySet(),
+                offer.spiceLevel(),
+                offer.portion(),
+                warnings,
+                view.revision());
     }
 
-    private View view(Map<String,String> filters, boolean recommendation, boolean restaurantList, String dishId, boolean external) {
+    private View view(
+            Map<String, String> filters,
+            boolean recommendation,
+            boolean restaurantList,
+            String dishId,
+            boolean external) {
         Instant now = clock.instant();
-        CatalogQuery f = CatalogQuery.parse(filters,recommendation,restaurantList,now);
+        CatalogQuery f = CatalogQuery.parse(filters, recommendation, restaurantList, now);
         CatalogMapper.State active = mapper.active(external);
-        Map<String,RestaurantVO> venues = new LinkedHashMap<>();
-        if (f.cursor()!=null && (active==null || f.cursor().revision()!=active.revision())) {
-            throw new BizException(409,"DATA_CHANGED","Catalog changed. Restart pagination.");
+        Map<String, RestaurantVO> venues = new LinkedHashMap<>();
+        if (f.cursor() != null && (active == null || f.cursor().revision() != active.revision())) {
+            throw new BizException(409, "DATA_CHANGED", "Catalog changed. Restart pagination.");
         }
         if (active != null) {
             for (Venue v : cache.venues(active)) {
-                if (!matches(v,f,restaurantList)) continue;
-                Integer distance = distance(v,f,now);
-                if (f.radiusMeters()!=null && (distance==null || distance>f.radiusMeters())) continue;
-                String status = status(v,f);
+                if (!matches(v, f, restaurantList)) continue;
+                Integer distance = distance(v, f, now);
+                if (f.radiusMeters() != null && (distance == null || distance > f.radiusMeters()))
+                    continue;
+                String status = status(v, f);
                 if (f.openOnly() && !"OPEN".equals(status)) continue;
-                venues.put(v.restaurantId(), new RestaurantVO(v,distance,status,
-                        "DINE_IN".equals(f.mode()) || !v.delivery() ? List.of() : fees(v), "NOT_READY", active.revision()));
+                venues.put(
+                        v.restaurantId(),
+                        new RestaurantVO(
+                                v,
+                                distance,
+                                status,
+                                "DINE_IN".equals(f.mode()) || !v.delivery() ? List.of() : fees(v),
+                                "NOT_READY",
+                                active.revision()));
             }
         }
-        return new View(active==null ? 0 : active.revision(), venues, new Selection(active==null ? null : active.releaseId(),
-                List.copyOf(venues.keySet()), f, dishId, now));
+        return new View(
+                active == null ? 0 : active.revision(),
+                venues,
+                new Selection(
+                        active == null ? null : active.releaseId(),
+                        List.copyOf(venues.keySet()),
+                        f,
+                        dishId,
+                        now));
     }
 
     private boolean matches(Venue v, CatalogQuery f, boolean restaurants) {
-        if (!v.supports(f.mode()) || f.excludeRestaurants().contains(v.restaurantId())) return false;
-        if (f.restaurantId()!=null && !v.restaurantId().equals(f.restaurantId())) return false;
+        if (!v.supports(f.mode()) || f.excludeRestaurants().contains(v.restaurantId()))
+            return false;
+        if (f.restaurantId() != null && !v.restaurantId().equals(f.restaurantId())) return false;
         if (!f.area().isEmpty() && !f.area().contains(v.area())) return false;
         if (!f.cuisine().isEmpty() && !f.cuisine().contains(v.cuisine())) return false;
-        if (!f.subCuisine().isEmpty() && (v.subCuisine()==null || !f.subCuisine().contains(v.subCuisine()))) return false;
+        if (!f.subCuisine().isEmpty()
+                && (v.subCuisine() == null || !f.subCuisine().contains(v.subCuisine())))
+            return false;
         if (!f.venueType().isEmpty() && !f.venueType().contains(v.venueType())) return false;
         if (!f.budgetTier().isEmpty() && !f.budgetTier().contains(v.budgetTier())) return false;
-        if (f.servesLunch()!=null && !f.servesLunch().equals(v.servesLunch())) return false;
-        return !restaurants || f.q().isEmpty() || String.join(" ",v.name(),orEmpty(v.nameEn()),orEmpty(v.nameZh()))
-                .toLowerCase(Locale.ROOT).contains(f.q().toLowerCase(Locale.ROOT));
+        if (f.servesLunch() != null && !f.servesLunch().equals(v.servesLunch())) return false;
+        return !restaurants
+                || f.q().isEmpty()
+                || String.join(" ", v.name(), orEmpty(v.nameEn()), orEmpty(v.nameZh()))
+                        .toLowerCase(Locale.ROOT)
+                        .contains(f.q().toLowerCase(Locale.ROOT));
     }
 
-    private static String orEmpty(String text) { return text == null ? "" : text; }
-    private static int rank(String state) { return "OPEN".equals(state) ? 0 : "CLOSED".equals(state) ? 2 : 1; }
+    private static String orEmpty(String text) {
+        return text == null ? "" : text;
+    }
+
+    private static int rank(String state) {
+        return "OPEN".equals(state) ? 0 : "CLOSED".equals(state) ? 2 : 1;
+    }
+
     private static BigDecimal median(Venue v, String mode) {
         String price = "DELIVERY".equals(mode) ? v.deliveryMedian() : v.dineInMedian();
         return price == null ? null : new BigDecimal(price);
     }
+
     private static String status(Venue v, CatalogQuery f) {
         Instant at = f.openAt().toInstant();
-        if (v.windows()==null || at.isBefore(v.observedAt()) || !at.isBefore(v.observedAt().plusSeconds(7*86400))) return "HOURS_UNKNOWN";
-        boolean open = v.windows().stream().anyMatch(w -> f.openAt().getDayOfWeek().getValue()==w.day()
-                && f.minute()>=w.start() && f.minute()<w.end());
+        if (v.windows() == null
+                || at.isBefore(v.observedAt())
+                || !at.isBefore(v.observedAt().plusSeconds(7 * 86400))) return "HOURS_UNKNOWN";
+        boolean open =
+                v.windows().stream()
+                        .anyMatch(
+                                w ->
+                                        f.openAt().getDayOfWeek().getValue() == w.day()
+                                                && f.minute() >= w.start()
+                                                && f.minute() < w.end());
         return open ? "OPEN" : "CLOSED";
     }
+
     private static Integer distance(Venue v, CatalogQuery f, Instant now) {
-        if (f.lat()==null || v.latitude()==null || v.longitude()==null || now.isAfter(v.observedAt().plusSeconds(90*86400))) return null;
-        double dLat = Math.toRadians(v.latitude()-f.lat()), dLon = Math.toRadians(v.longitude()-f.lng());
-        double a = Math.pow(Math.sin(dLat/2),2)+Math.cos(Math.toRadians(f.lat()))*Math.cos(Math.toRadians(v.latitude()))*Math.pow(Math.sin(dLon/2),2);
-        return (int)Math.round(12742000 * Math.asin(Math.min(1,Math.sqrt(a))));
+        if (f.lat() == null
+                || v.latitude() == null
+                || v.longitude() == null
+                || now.isAfter(v.observedAt().plusSeconds(90 * 86400))) return null;
+        double dLat = Math.toRadians(v.latitude() - f.lat()),
+                dLon = Math.toRadians(v.longitude() - f.lng());
+        double a =
+                Math.pow(Math.sin(dLat / 2), 2)
+                        + Math.cos(Math.toRadians(f.lat()))
+                                * Math.cos(Math.toRadians(v.latitude()))
+                                * Math.pow(Math.sin(dLon / 2), 2);
+        return (int) Math.round(12742000 * Math.asin(Math.min(1, Math.sqrt(a))));
     }
+
     private static List<Fee> fees(Venue v) {
-        return List.of(new Fee("DELIVERY_FEE",v.deliveryFee()==null ? null : new Money(v.deliveryFee(),"AUD"),v.feeObservedAt()),
-                new Fee("SERVICE_FEE",null,null),new Fee("SMALL_ORDER_FEE",null,null));
+        return List.of(
+                new Fee(
+                        "DELIVERY_FEE",
+                        v.deliveryFee() == null ? null : new Money(v.deliveryFee(), "AUD"),
+                        v.feeObservedAt()),
+                new Fee("SERVICE_FEE", null, null),
+                new Fee("SMALL_ORDER_FEE", null, null));
     }
+
     private static String emptyReason(CatalogQuery f) {
-        return f.strict() && (!f.allergens().isEmpty() || !f.diet().isEmpty()) ? "STRICT_NO_VERIFIED_DATA" : "NO_MATCH";
+        return f.strict() && (!f.allergens().isEmpty() || !f.diet().isEmpty())
+                ? "STRICT_NO_VERIFIED_DATA"
+                : "NO_MATCH";
     }
-    private static BizException notFound() { return new BizException(404,"NOT_FOUND","Catalog entry unavailable"); }
+
+    private static BizException notFound() {
+        return new BizException(404, "NOT_FOUND", "Catalog entry unavailable");
+    }
+
     private <T> T read(String document, Class<T> type) {
         try {
-            return json.readValue(document,type);
+            return json.readValue(document, type);
         } catch (JsonProcessingException e) {
-            throw new IllegalStateException("Invalid catalog offer",e);
+            throw new IllegalStateException("Invalid catalog offer", e);
         }
     }
 }

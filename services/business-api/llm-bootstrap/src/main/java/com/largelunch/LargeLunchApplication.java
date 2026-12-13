@@ -6,7 +6,10 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.scheduling.annotation.EnableScheduling;
 
-@SpringBootApplication(exclude = org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration.class)
+@SpringBootApplication(
+        exclude =
+                org.springframework.boot.autoconfigure.security.servlet
+                        .UserDetailsServiceAutoConfiguration.class)
 @EnableScheduling
 public class LargeLunchApplication {
     public static void main(String[] args) {
@@ -18,5 +21,7 @@ public class LargeLunchApplication {
     }
 
     @Bean
-    Clock clock() { return Clock.systemUTC(); }
+    Clock clock() {
+        return Clock.systemUTC();
+    }
 }

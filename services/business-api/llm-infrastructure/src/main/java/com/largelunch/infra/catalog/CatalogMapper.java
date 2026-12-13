@@ -10,15 +10,25 @@ import org.apache.ibatis.annotations.Select;
 @Mapper
 public interface CatalogMapper {
     record State(long revision, String releaseId) {}
+
     record Row(String document, String verified) {}
-    record Selection(String releaseId, List<String> venues, CatalogQuery filter, String dishId, Instant now) {}
+
+    record Selection(
+            String releaseId,
+            List<String> venues,
+            CatalogQuery filter,
+            String dishId,
+            Instant now) {}
 
     State active(@Param("external") boolean external);
 
-    @Select("SELECT profile FROM catalog_venue WHERE release_id=#{releaseId} ORDER BY restaurant_id")
+    @Select(
+            "SELECT profile FROM catalog_venue WHERE release_id=#{releaseId} ORDER BY restaurant_id")
     List<String> profiles(String releaseId);
 
     List<Row> offers(Selection selection);
+
     List<String> matchingVenues(Selection selection);
+
     boolean needsOptions(Selection selection);
 }

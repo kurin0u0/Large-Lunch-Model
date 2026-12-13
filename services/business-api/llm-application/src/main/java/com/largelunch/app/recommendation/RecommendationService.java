@@ -23,8 +23,12 @@ public class RecommendationService {
     private final TurnstileService challenges;
     private final CatalogService catalog;
 
-    public RecommendationService(ConversationRepository conversations, AdmissionLedger ledger,
-            AiGateway gateway, TurnstileService challenges, CatalogService catalog) {
+    public RecommendationService(
+            ConversationRepository conversations,
+            AdmissionLedger ledger,
+            AiGateway gateway,
+            TurnstileService challenges,
+            CatalogService catalog) {
         this.conversations = conversations;
         this.ledger = ledger;
         this.gateway = gateway;
@@ -32,18 +36,20 @@ public class RecommendationService {
         this.catalog = catalog;
     }
 
-    public record Dispatch(Actor actor, String id, Turn turn, List<Candidate> candidates, boolean replay) {}
+    public record Dispatch(
+            Actor actor, String id, Turn turn, List<Candidate> candidates, boolean replay) {}
 
     public Dispatch prepare(Actor actor, String key, Turn turn, String challenge) {
-        var ticket = ledger.begin(actor,key,turn,gateway.provider());
-        if (ticket.replay()) return new Dispatch(actor,ticket.id(),turn,List.of(),true);
+        var ticket = ledger.begin(actor, key, turn, gateway.provider());
+        if (ticket.replay()) return new Dispatch(actor, ticket.id(), turn, List.of(), true);
         try {
-            challenges.verify(challenge, "overview".equals(turn.task()) ? "ai_overview" : "ai_chat");
-            var candidates = catalog.candidates(turn.filters(),gateway.external());
-            ledger.admit(actor,ticket.id(),turn,gateway.provider(),candidates);
-            return new Dispatch(actor,ticket.id(),turn,candidates,false);
+            challenges.verify(
+                    challenge, "overview".equals(turn.task()) ? "ai_overview" : "ai_chat");
+            var candidates = catalog.candidates(turn.filters(), gateway.external());
+            ledger.admit(actor, ticket.id(), turn, gateway.provider(), candidates);
+            return new Dispatch(actor, ticket.id(), turn, candidates, false);
         } catch (RuntimeException failure) {
-            ledger.close(actor.userId(),ticket.id(),errorCode(failure));
+            ledger.close(actor.userId(), ticket.id(), errorCode(failure));
             throw failure;
         }
     }
@@ -53,31 +59,47 @@ public class RecommendationService {
         if (!job.replay() && !job.candidates().isEmpty()) {
             try {
                 var turn = job.turn();
-                var choice = gateway.call(job.id(),turn,job.candidates(),conversations.context(user,turn.conversationId()),progress);
-                ledger.settle(job.id(),choice.input(),choice.output());
-                var c = turn.select(job.candidates(),choice.id(),choice.quantity());
-                Map<String,Object> result = new LinkedHashMap<>();
-                result.put("priceId",c.priceId());
-                result.put("dishId",c.dishId());
-                result.put("variantKey",c.variantKey());
-                result.put("restaurantId",c.restaurantId());
-                result.put("restaurantName",c.restaurantName());
-                result.put("dishName",c.dishName());
-                result.put("mode",c.mode());
-                result.put("channel",c.channel());
-                result.put("catalogRevision",c.catalogRevision());
-                result.put("quantity",1);
-                result.put("subtotal",new Turn.Budget(BigDecimal.valueOf(c.priceCents(),2).toPlainString(),"AUD","MENU_SUBTOTAL"));
-                result.put("notice","菜品小计，配送费与平台费用另计。过敏原信息请向门店核实。");
-                result.put("reason",choice.reason());
-                result.put("model",choice.model());
-                result.put("truncated",choice.truncated());
-                ledger.complete(job.actor(),job.id(),c,() -> catalog.revalidate(c,turn.filters(),gateway.external()),result);
+                var choice =
+                        gateway.call(
+                                job.id(),
+                                turn,
+                                job.candidates(),
+                                conversations.context(user, turn.conversationId()),
+                                progress);
+                ledger.settle(job.id(), choice.input(), choice.output());
+                var c = turn.select(job.candidates(), choice.id(), choice.quantity());
+                Map<String, Object> result = new LinkedHashMap<>();
+                result.put("priceId", c.priceId());
+                result.put("dishId", c.dishId());
+                result.put("variantKey", c.variantKey());
+                result.put("restaurantId", c.restaurantId());
+                result.put("restaurantName", c.restaurantName());
+                result.put("dishName", c.dishName());
+                result.put("mode", c.mode());
+                result.put("channel", c.channel());
+                result.put("catalogRevision", c.catalogRevision());
+                result.put("quantity", 1);
+                result.put(
+                        "subtotal",
+                        new Turn.Budget(
+                                BigDecimal.valueOf(c.priceCents(), 2).toPlainString(),
+                                "AUD",
+                                "MENU_SUBTOTAL"));
+                result.put("notice", "菜品小计，配送费与平台费用另计。过敏原信息请向门店核实。");
+                result.put("reason", choice.reason());
+                result.put("model", choice.model());
+                result.put("truncated", choice.truncated());
+                ledger.complete(
+                        job.actor(),
+                        job.id(),
+                        c,
+                        () -> catalog.revalidate(c, turn.filters(), gateway.external()),
+                        result);
             } catch (RuntimeException failure) {
-                ledger.close(user,job.id(),errorCode(failure));
+                ledger.close(user, job.id(), errorCode(failure));
             }
         }
-        return status(user,job.id());
+        return status(user, job.id());
     }
 
     private String errorCode(RuntimeException failure) {
@@ -85,32 +107,60 @@ public class RecommendationService {
     }
 
     public RequestStatus cancel(long user, String id) {
-        var current = status(user,id);
-        if (ledger.close(user,id,"CANCELLED")) {
+        var current = status(user, id);
+        if (ledger.close(user, id, "CANCELLED")) {
             gateway.cancel(id);
-            return status(user,id);
+            return status(user, id);
         }
         return current;
     }
 
     @EventListener
     public void revoked(AccountRevoked event) {
-        for (String id : ledger.outstanding(event.userId(),Objects.toString(event.sessionId(),""))) {
-            if (ledger.close(event.userId(),id,"CANCELLED")) gateway.cancel(id);
+        for (String id :
+                ledger.outstanding(event.userId(), Objects.toString(event.sessionId(), ""))) {
+            if (ledger.close(event.userId(), id, "CANCELLED")) gateway.cancel(id);
         }
     }
 
     @Scheduled(fixedDelay = 30000, initialDelay = 30000)
-    public void clean() { ledger.expire(); }
+    public void clean() {
+        ledger.expire();
+    }
 
-    public RequestStatus status(long user, String id) { return conversations.status(user,id); }
-    public JsonNode agents() { return gateway.agents(); }
-    public Map<String,Object> usage(long user) { return ledger.usage(user); }
-    public void claim(String id) { ledger.claim(id); }
-    public void settle(String id,int input,int output) { ledger.settle(id,input,output); }
-    public Conversation create(long user,String title) { return conversations.create(user,title); }
-    public List<Conversation> list(long user,String cursor,int limit) { return conversations.list(user,cursor,limit); }
-    public Map<String,Object> detail(long user,String id,long before) {
-        return Map.of("conversation",conversations.find(user,id),"turns",conversations.history(user,id,before));
+    public RequestStatus status(long user, String id) {
+        return conversations.status(user, id);
+    }
+
+    public JsonNode agents() {
+        return gateway.agents();
+    }
+
+    public Map<String, Object> usage(long user) {
+        return ledger.usage(user);
+    }
+
+    public void claim(String id) {
+        ledger.claim(id);
+    }
+
+    public void settle(String id, int input, int output) {
+        ledger.settle(id, input, output);
+    }
+
+    public Conversation create(long user, String title) {
+        return conversations.create(user, title);
+    }
+
+    public List<Conversation> list(long user, String cursor, int limit) {
+        return conversations.list(user, cursor, limit);
+    }
+
+    public Map<String, Object> detail(long user, String id, long before) {
+        return Map.of(
+                "conversation",
+                conversations.find(user, id),
+                "turns",
+                conversations.history(user, id, before));
     }
 }

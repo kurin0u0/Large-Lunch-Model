@@ -16,14 +16,17 @@ import org.springframework.stereotype.Component;
 
 @Component
 public class VenueCacheManager {
-    private final Cache<String, List<Venue>> local = Caffeine.newBuilder()
-            .expireAfterWrite(Duration.ofSeconds(20)).maximumSize(4).build();
+    private final Cache<String, List<Venue>> local =
+            Caffeine.newBuilder().expireAfterWrite(Duration.ofSeconds(20)).maximumSize(4).build();
     private final StringRedisTemplate redis;
     private final ObjectMapper json;
     private final CatalogMapper mapper;
     private final String prefix;
 
-    public VenueCacheManager(StringRedisTemplate redis, ObjectMapper json, CatalogMapper mapper,
+    public VenueCacheManager(
+            StringRedisTemplate redis,
+            ObjectMapper json,
+            CatalogMapper mapper,
             @Value("${spring.profiles.active:default}") String env) {
         this.redis = redis;
         this.json = json;
@@ -31,7 +34,8 @@ public class VenueCacheManager {
         this.prefix = "llm:" + env + ":catalog:v";
     }
 
-    // The caller checks the live MySQL policy and pointer even on L1 hits. No private data is cached.
+    // The caller checks the live MySQL policy and pointer even on L1 hits. No private data is
+    // cached.
     public List<Venue> venues(CatalogMapper.State state) {
         String key = prefix + state.revision() + ":venues:" + state.releaseId();
         return local.get(key, ignored -> load(key, state.releaseId()));
@@ -44,16 +48,24 @@ public class VenueCacheManager {
         } catch (DataAccessException | JsonProcessingException ignored) {
             // A failed cache or incompatible cache document falls through to the database.
         }
-        List<Venue> values = mapper.profiles(releaseId).stream().map(raw -> {
-            try {
-                return json.readValue(raw, Venue.class);
-            } catch (JsonProcessingException e) {
-                throw new IllegalStateException("Invalid catalog profile", e);
-            }
-        }).toList();
+        List<Venue> values =
+                mapper.profiles(releaseId).stream()
+                        .map(
+                                raw -> {
+                                    try {
+                                        return json.readValue(raw, Venue.class);
+                                    } catch (JsonProcessingException e) {
+                                        throw new IllegalStateException(
+                                                "Invalid catalog profile", e);
+                                    }
+                                })
+                        .toList();
         try {
-            redis.opsForValue().set(key, json.writeValueAsString(values),
-                    Duration.ofSeconds(ThreadLocalRandom.current().nextLong(90, 121)));
+            redis.opsForValue()
+                    .set(
+                            key,
+                            json.writeValueAsString(values),
+                            Duration.ofSeconds(ThreadLocalRandom.current().nextLong(90, 121)));
         } catch (DataAccessException | JsonProcessingException ignored) {
             // The read model is reconstructible.
         }

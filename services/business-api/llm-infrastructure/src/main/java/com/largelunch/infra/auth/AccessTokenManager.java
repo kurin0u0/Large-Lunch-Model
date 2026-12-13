@@ -33,10 +33,24 @@ public final class AccessTokenManager {
 
     public String issue(long userId, String sessionId, List<String> roles, Instant deadline) {
         Instant now = clock.instant();
-        var claims = new JWTClaimsSet.Builder().issuer(ISSUER).subject(Long.toString(userId))
-            .claim("sid", sessionId).claim("token_use", "access").claim("roles", roles)
-            .jwtID(UUID.randomUUID().toString()).issueTime(Date.from(now)).expirationTime(Date.from(deadline)).build();
-        var jwt = new SignedJWT(new JWSHeader.Builder(JWSAlgorithm.HS256).keyID(settings.kid).type(JOSEObjectType.JWT).build(), claims);
+        var claims =
+                new JWTClaimsSet.Builder()
+                        .issuer(ISSUER)
+                        .subject(Long.toString(userId))
+                        .claim("sid", sessionId)
+                        .claim("token_use", "access")
+                        .claim("roles", roles)
+                        .jwtID(UUID.randomUUID().toString())
+                        .issueTime(Date.from(now))
+                        .expirationTime(Date.from(deadline))
+                        .build();
+        var jwt =
+                new SignedJWT(
+                        new JWSHeader.Builder(JWSAlgorithm.HS256)
+                                .keyID(settings.kid)
+                                .type(JOSEObjectType.JWT)
+                                .build(),
+                        claims);
         try {
             jwt.sign(new MACSigner(settings.signingSecret.getBytes(StandardCharsets.UTF_8)));
             return jwt.serialize();
@@ -51,31 +65,47 @@ public final class AccessTokenManager {
             String kid = token.getHeader().getKeyID();
             String secret;
             if (settings.kid.equals(kid)) secret = settings.signingSecret;
-            else if (!settings.previousSecret.isEmpty() && settings.previousKid.equals(kid)) secret = settings.previousSecret;
+            else if (!settings.previousSecret.isEmpty() && settings.previousKid.equals(kid))
+                secret = settings.previousSecret;
             else throw invalid();
-            if (!JWSAlgorithm.HS256.equals(token.getHeader().getAlgorithm()) ||
-                    !token.verify(new MACVerifier(secret.getBytes(StandardCharsets.UTF_8)))) throw invalid();
+            if (!JWSAlgorithm.HS256.equals(token.getHeader().getAlgorithm())
+                    || !token.verify(new MACVerifier(secret.getBytes(StandardCharsets.UTF_8))))
+                throw invalid();
             var claims = token.getJWTClaimsSet();
             Instant now = clock.instant();
-            if (!ISSUER.equals(claims.getIssuer()) || !"access".equals(claims.getStringClaim("token_use"))
-                    || claims.getExpirationTime() == null || !claims.getExpirationTime().toInstant().isAfter(now)
-                    || claims.getIssueTime() == null || claims.getIssueTime().toInstant().isAfter(now.plusSeconds(5))
-                    || claims.getStringClaim("sid") == null || claims.getJWTID() == null) throw invalid();
-            return new Identity(Long.parseLong(claims.getSubject()), claims.getStringClaim("sid"), claims.getIssueTime().toInstant());
+            if (!ISSUER.equals(claims.getIssuer())
+                    || !"access".equals(claims.getStringClaim("token_use"))
+                    || claims.getExpirationTime() == null
+                    || !claims.getExpirationTime().toInstant().isAfter(now)
+                    || claims.getIssueTime() == null
+                    || claims.getIssueTime().toInstant().isAfter(now.plusSeconds(5))
+                    || claims.getStringClaim("sid") == null
+                    || claims.getJWTID() == null) throw invalid();
+            return new Identity(
+                    Long.parseLong(claims.getSubject()),
+                    claims.getStringClaim("sid"),
+                    claims.getIssueTime().toInstant());
         } catch (JOSEException | ParseException | IllegalArgumentException e) {
             throw invalid();
         }
     }
 
-    public static String opaque() { return AuthSettings.randomToken(); }
+    public static String opaque() {
+        return AuthSettings.randomToken();
+    }
 
     public static String digest(String value) {
         try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));
+            return HexFormat.of()
+                    .formatHex(
+                            MessageDigest.getInstance("SHA-256")
+                                    .digest(value.getBytes(StandardCharsets.UTF_8)));
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);
         }
     }
 
-    static BizException invalid() { return new BizException(401, "AUTH_REQUIRED", "A valid access token is required"); }
+    static BizException invalid() {
+        return new BizException(401, "AUTH_REQUIRED", "A valid access token is required");
+    }
 }

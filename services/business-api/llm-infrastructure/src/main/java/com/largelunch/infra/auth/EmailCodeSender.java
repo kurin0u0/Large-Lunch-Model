@@ -22,11 +22,15 @@ public final class EmailCodeSender {
         message.setFrom(settings.mailFrom);
         message.setTo(email);
         message.setSubject("Large Lunch Model | " + purpose.name());
-        message.setText("Your verification code is " + code + ". It expires in 10 minutes. Do not share it.");
+        message.setText(
+                "Your verification code is "
+                        + code
+                        + ". It expires in 10 minutes. Do not share it.");
         try {
             sender.send(message);
         } catch (MailException e) {
-            throw new BizException(503, "EMAIL_DELIVERY_UNAVAILABLE", "Unable to send verification code");
+            throw new BizException(
+                    503, "EMAIL_DELIVERY_UNAVAILABLE", "Unable to send verification code");
         }
     }
 }

@@ -29,56 +29,112 @@ class CatalogReleaseTest extends IntegrationTest {
     @Autowired ReleaseService releases;
 
     @Test
-    @WithMockUser(roles="OPERATOR")
+    @WithMockUser(roles = "OPERATOR")
     void operatorCannotPublish() throws Exception {
-        mvc.perform(post("/api/v1/admin/catalog-releases/demo/publish")).andExpect(status().isForbidden());
+        mvc.perform(post("/api/v1/admin/catalog-releases/demo/publish"))
+                .andExpect(status().isForbidden());
     }
 
     @Test
     void attributeVerificationIsScopedToReleaseAndVariant() {
-        var filters=Map.of("mode","DINE_IN","allergens","peanut","allergenMode","STRICT");
-        assertThat(catalog.items(filters,null).items()).isEmpty();
-        releases.verify("123",new Verification("demo","demo-curry","CHICKEN","cert_vegetarian","CONFIRMED_ABSENT","manual-1"));
-        assertThat(catalog.items(filters,null).items()).isEmpty();
-        releases.verify("123",new Verification("demo","demo-curry","CHICKEN","allergen_peanut","CONFIRMED_ABSENT","manual-2"));
-        var result=catalog.items(filters,null);
+        var filters = Map.of("mode", "DINE_IN", "allergens", "peanut", "allergenMode", "STRICT");
+        assertThat(catalog.items(filters, null).items()).isEmpty();
+        releases.verify(
+                "123",
+                new Verification(
+                        "demo",
+                        "demo-curry",
+                        "CHICKEN",
+                        "cert_vegetarian",
+                        "CONFIRMED_ABSENT",
+                        "manual-1"));
+        assertThat(catalog.items(filters, null).items()).isEmpty();
+        releases.verify(
+                "123",
+                new Verification(
+                        "demo",
+                        "demo-curry",
+                        "CHICKEN",
+                        "allergen_peanut",
+                        "CONFIRMED_ABSENT",
+                        "manual-2"));
+        var result = catalog.items(filters, null);
         assertThat(result.items()).hasSize(1);
         assertThat(result.items().getFirst().variantKey()).isEqualTo("CHICKEN");
-        assertThat(result.items().getFirst().facets()).containsEntry("allergen_peanut","CONFIRMED_ABSENT");
-        assertThat(catalog.items(Map.of("allergens","peanut,egg","allergenMode","STRICT"),null).items()).isEmpty();
+        assertThat(result.items().getFirst().facets())
+                .containsEntry("allergen_peanut", "CONFIRMED_ABSENT");
+        assertThat(
+                        catalog.items(
+                                        Map.of("allergens", "peanut,egg", "allergenMode", "STRICT"),
+                                        null)
+                                .items())
+                .isEmpty();
     }
 
     @Test
     void stagedPublicationRevocationAndRollback() throws Exception {
-        String id="release-test";
-        var metadata=new NewRelease(id,"a".repeat(64),"test",1,1);
-        assertThatThrownBy(() -> releases.create("operator",metadata)).isInstanceOf(BizException.class);
-        Policy allowed=new Policy(1,"ALLOWED","ALLOWED","UNKNOWN",Instant.now().plusSeconds(300),"permission-1");
-        releases.updatePolicy("operator","GOOGLE_MAPS",allowed);
-        releases.updatePolicy("operator","UBER_EATS",allowed);
-        releases.create("operator",metadata);
-        var venue=json.readValue(jdbc.queryForObject("SELECT profile FROM catalog_venue WHERE release_id='demo'",String.class),Venue.class);
-        var offer=json.readValue(jdbc.queryForObject("SELECT payload FROM catalog_offer WHERE release_id='demo' AND price_id='demo-dine'",String.class),Offer.class);
-        var bytes=json.writeValueAsBytes(new Chunk(0,List.of(venue),List.of(offer)));
-        String hash=releases.append(id,bytes);
-        assertThat(releases.append(id,bytes)).isEqualTo(hash);
-        assertThatThrownBy(() -> releases.complete("operator",id,new Check("a".repeat(64)))).isInstanceOf(BizException.class);
-        String manifest=HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(hash.getBytes(StandardCharsets.US_ASCII)));
-        releases.complete("operator",id,new Check(manifest));
-        assertThatThrownBy(() -> releases.activate("publisher",id,false)).isInstanceOf(BizException.class);
-        assertThat(catalog.items(Map.of(),null).items()).hasSize(4);
-        releases.review("reviewer",id,new Review(manifest,true,"synthetic"));
-        releases.activate("publisher",id,false);
-        releases.activate("publisher",id,false);
-        assertThat(catalog.items(Map.of(),null).items()).hasSize(1);
-        assertThat(catalog.candidates(Map.of("mode","DINE_IN"),false)).hasSize(1);
-        assertThat(catalog.candidates(Map.of("mode","DINE_IN"),true)).isEmpty();
-        releases.updatePolicy("operator","GOOGLE_MAPS",new Policy(2,"ALLOWED","DENIED","DENIED",
-                Instant.now().plusSeconds(300),"permission-ended"));
-        assertThat(catalog.items(Map.of(),null).items()).isEmpty();
-        releases.activate("publisher","demo",true);
-        assertThat(catalog.items(Map.of(),null).items()).hasSize(4);
-        releases.withdraw("publisher",id);
-        assertThatThrownBy(() -> releases.activate("publisher",id,true)).isInstanceOf(BizException.class);
+        String id = "release-test";
+        var metadata = new NewRelease(id, "a".repeat(64), "test", 1, 1);
+        assertThatThrownBy(() -> releases.create("operator", metadata))
+                .isInstanceOf(BizException.class);
+        Policy allowed =
+                new Policy(
+                        1,
+                        "ALLOWED",
+                        "ALLOWED",
+                        "UNKNOWN",
+                        Instant.now().plusSeconds(300),
+                        "permission-1");
+        releases.updatePolicy("operator", "GOOGLE_MAPS", allowed);
+        releases.updatePolicy("operator", "UBER_EATS", allowed);
+        releases.create("operator", metadata);
+        var venue =
+                json.readValue(
+                        jdbc.queryForObject(
+                                "SELECT profile FROM catalog_venue WHERE release_id='demo'",
+                                String.class),
+                        Venue.class);
+        var offer =
+                json.readValue(
+                        jdbc.queryForObject(
+                                "SELECT payload FROM catalog_offer WHERE release_id='demo' AND price_id='demo-dine'",
+                                String.class),
+                        Offer.class);
+        var bytes = json.writeValueAsBytes(new Chunk(0, List.of(venue), List.of(offer)));
+        String hash = releases.append(id, bytes);
+        assertThat(releases.append(id, bytes)).isEqualTo(hash);
+        assertThatThrownBy(() -> releases.complete("operator", id, new Check("a".repeat(64))))
+                .isInstanceOf(BizException.class);
+        String manifest =
+                HexFormat.of()
+                        .formatHex(
+                                MessageDigest.getInstance("SHA-256")
+                                        .digest(hash.getBytes(StandardCharsets.US_ASCII)));
+        releases.complete("operator", id, new Check(manifest));
+        assertThatThrownBy(() -> releases.activate("publisher", id, false))
+                .isInstanceOf(BizException.class);
+        assertThat(catalog.items(Map.of(), null).items()).hasSize(4);
+        releases.review("reviewer", id, new Review(manifest, true, "synthetic"));
+        releases.activate("publisher", id, false);
+        releases.activate("publisher", id, false);
+        assertThat(catalog.items(Map.of(), null).items()).hasSize(1);
+        assertThat(catalog.candidates(Map.of("mode", "DINE_IN"), false)).hasSize(1);
+        assertThat(catalog.candidates(Map.of("mode", "DINE_IN"), true)).isEmpty();
+        releases.updatePolicy(
+                "operator",
+                "GOOGLE_MAPS",
+                new Policy(
+                        2,
+                        "ALLOWED",
+                        "DENIED",
+                        "DENIED",
+                        Instant.now().plusSeconds(300),
+                        "permission-ended"));
+        assertThat(catalog.items(Map.of(), null).items()).isEmpty();
+        releases.activate("publisher", "demo", true);
+        assertThat(catalog.items(Map.of(), null).items()).hasSize(4);
+        releases.withdraw("publisher", id);
+        assertThatThrownBy(() -> releases.activate("publisher", id, true))
+                .isInstanceOf(BizException.class);
     }
 }

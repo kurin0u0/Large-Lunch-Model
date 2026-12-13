@@ -26,48 +26,73 @@ public final class ChallengeClient {
         var factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(Duration.ofSeconds(2));
         factory.setReadTimeout(Duration.ofSeconds(3));
-        this.siteverify = RestClient.builder().requestFactory(factory)
-            .baseUrl("https://challenges.cloudflare.com/turnstile/v0/siteverify").build();
+        this.siteverify =
+                RestClient.builder()
+                        .requestFactory(factory)
+                        .baseUrl("https://challenges.cloudflare.com/turnstile/v0/siteverify")
+                        .build();
     }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    record Verification(boolean success, String hostname, String action, @JsonProperty("error-codes") List<String> errors) {}
+    record Verification(
+            boolean success,
+            String hostname,
+            String action,
+            @JsonProperty("error-codes") List<String> errors) {}
 
     public void verify(String token, String action) {
         if (token == null || token.isBlank() || token.length() > 2048) throw denied();
         try {
             if ("mock".equals(settings.turnstileMode)) {
                 if (token.equals("mock:timeout")) throw unavailable();
-                if (!token.startsWith("mock:" + action + ":") || !token.matches("mock:[a-z_]+:[A-Za-z0-9_-]{8,100}")) {
+                if (!token.startsWith("mock:" + action + ":")
+                        || !token.matches("mock:[a-z_]+:[A-Za-z0-9_-]{8,100}")) {
                     throw denied();
                 }
             } else {
-                var body = Map.of("secret", settings.turnstileSecret, "response", token,
-                    "idempotency_key", UUID.randomUUID().toString());
-                Verification result = siteverify.post().body(body).retrieve().body(Verification.class);
-                if (result == null || (result.errors() != null && result.errors().contains("internal-error"))) throw unavailable();
+                var body =
+                        Map.of(
+                                "secret",
+                                settings.turnstileSecret,
+                                "response",
+                                token,
+                                "idempotency_key",
+                                UUID.randomUUID().toString());
+                Verification result =
+                        siteverify.post().body(body).retrieve().body(Verification.class);
+                if (result == null
+                        || (result.errors() != null && result.errors().contains("internal-error")))
+                    throw unavailable();
                 if (!result.success()) throw denied();
                 if ("test".equals(settings.turnstileMode)) {
-                    // Cloudflare's dummy response has no action. Never apply this branch to live traffic.
-                    if (!"example.com".equals(result.hostname()) || result.action() != null) throw denied();
+                    // Cloudflare's dummy response has no action. Never apply this branch to live
+                    // traffic.
+                    if (!"example.com".equals(result.hostname()) || result.action() != null)
+                        throw denied();
                     return;
                 }
-                if (!action.equals(result.action()) || result.hostname() == null || !settings.hostnames.contains(result.hostname())) {
+                if (!action.equals(result.action())
+                        || result.hostname() == null
+                        || !settings.hostnames.contains(result.hostname())) {
                     throw denied();
                 }
             }
             String key = settings.prefix + "challenge:" + AccessTokenManager.digest(token);
-            if (!Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(key, "1", Duration.ofMinutes(5)))) throw denied();
+            if (!Boolean.TRUE.equals(
+                    redis.opsForValue().setIfAbsent(key, "1", Duration.ofMinutes(5))))
+                throw denied();
         } catch (RestClientException | DataAccessException e) {
             throw unavailable();
         }
     }
 
     private BizException denied() {
-        return new BizException(403, "BOT_VERIFICATION_FAILED", "Complete a new verification challenge");
+        return new BizException(
+                403, "BOT_VERIFICATION_FAILED", "Complete a new verification challenge");
     }
 
     private BizException unavailable() {
-        return new BizException(503, "BOT_VERIFICATION_UNAVAILABLE", "Verification service unavailable");
+        return new BizException(
+                503, "BOT_VERIFICATION_UNAVAILABLE", "Verification service unavailable");
     }
 }

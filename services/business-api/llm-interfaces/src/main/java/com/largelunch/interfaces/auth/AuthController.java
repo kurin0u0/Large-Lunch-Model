@@ -29,18 +29,34 @@ public class AuthController {
         this.sessions = sessions;
     }
 
-    public record EmailCodeCmd(@NotBlank @Email @Size(max = 254) String email, @NotNull Purpose purpose,
+    public record EmailCodeCmd(
+            @NotBlank @Email @Size(max = 254) String email,
+            @NotNull Purpose purpose,
             String turnstileToken) {
-        public EmailCodeCmd { email = Credentials.normalize(email); }
+        public EmailCodeCmd {
+            email = Credentials.normalize(email);
+        }
     }
-    public record PasswordCmd(@NotBlank @Email @Size(max = 254) String email, @NotNull @Size(max = 72) String password,
-            @NotNull @Pattern(regexp = "[0-9]{6}") String code, String turnstileToken) {
-        public PasswordCmd { email = Credentials.normalize(email); }
-    }
-    public record LoginCmd(@NotBlank @Email @Size(max = 254) String email, @NotNull @Size(max = 72) String password,
+
+    public record PasswordCmd(
+            @NotBlank @Email @Size(max = 254) String email,
+            @NotNull @Size(max = 72) String password,
+            @NotNull @Pattern(regexp = "[0-9]{6}") String code,
             String turnstileToken) {
-        public LoginCmd { email = Credentials.normalize(email); }
+        public PasswordCmd {
+            email = Credentials.normalize(email);
+        }
     }
+
+    public record LoginCmd(
+            @NotBlank @Email @Size(max = 254) String email,
+            @NotNull @Size(max = 72) String password,
+            String turnstileToken) {
+        public LoginCmd {
+            email = Credentials.normalize(email);
+        }
+    }
+
     public record VerifyCmd(@NotNull @Pattern(regexp = "[0-9]{6}") String code) {}
 
     @PostMapping("/auth/email-codes")
@@ -50,13 +66,22 @@ public class AuthController {
     }
 
     @PostMapping("/auth/register")
-    public ApiResult<TokenVO> register(@Valid @RequestBody PasswordCmd cmd, HttpServletResponse response) {
-        return issue(auth.register(cmd.email(), cmd.password(), cmd.code(), cmd.turnstileToken()), response);
+    public ApiResult<TokenVO> register(
+            @Valid @RequestBody PasswordCmd cmd, HttpServletResponse response) {
+        return issue(
+                auth.register(cmd.email(), cmd.password(), cmd.code(), cmd.turnstileToken()),
+                response);
     }
 
     @PostMapping("/auth/login")
-    public ApiResult<TokenVO> login(@Valid @RequestBody LoginCmd cmd, HttpServletRequest request, HttpServletResponse response) {
-        return issue(auth.login(cmd.email(), cmd.password(), cmd.turnstileToken(), request.getRemoteAddr()), response);
+    public ApiResult<TokenVO> login(
+            @Valid @RequestBody LoginCmd cmd,
+            HttpServletRequest request,
+            HttpServletResponse response) {
+        return issue(
+                auth.login(
+                        cmd.email(), cmd.password(), cmd.turnstileToken(), request.getRemoteAddr()),
+                response);
     }
 
     @PostMapping("/auth/password/reset")
@@ -66,18 +91,23 @@ public class AuthController {
     }
 
     @PostMapping("/auth/email/verify")
-    public ApiResult<Void> verify(@Valid @RequestBody VerifyCmd cmd, @RequestAttribute ProfileVO currentUser) {
+    public ApiResult<Void> verify(
+            @Valid @RequestBody VerifyCmd cmd, @RequestAttribute ProfileVO currentUser) {
         auth.verify(currentUser, cmd.code());
         return ApiResult.ok(null);
     }
 
     @PostMapping("/auth/refresh")
-    public ApiResult<TokenVO> refresh(@CookieValue(name = COOKIE, required = false) String cookie, HttpServletResponse response) {
+    public ApiResult<TokenVO> refresh(
+            @CookieValue(name = COOKIE, required = false) String cookie,
+            HttpServletResponse response) {
         return issue(sessions.refresh(cookie), response);
     }
 
     @PostMapping("/auth/logout")
-    public ApiResult<Void> logout(@CookieValue(name = COOKIE, required = false) String cookie, HttpServletResponse response) {
+    public ApiResult<Void> logout(
+            @CookieValue(name = COOKIE, required = false) String cookie,
+            HttpServletResponse response) {
         sessions.logout(cookie);
         setCookie(response, "", 0);
         return ApiResult.ok(null);
@@ -101,8 +131,15 @@ public class AuthController {
     }
 
     private void setCookie(HttpServletResponse response, String value, long maxAge) {
-        response.addHeader(HttpHeaders.SET_COOKIE, ResponseCookie.from(COOKIE, value)
-            .httpOnly(true).secure(sessions.secureCookie()).sameSite("Lax").path("/api/v1/auth").maxAge(maxAge)
-            .build().toString());
+        response.addHeader(
+                HttpHeaders.SET_COOKIE,
+                ResponseCookie.from(COOKIE, value)
+                        .httpOnly(true)
+                        .secure(sessions.secureCookie())
+                        .sameSite("Lax")
+                        .path("/api/v1/auth")
+                        .maxAge(maxAge)
+                        .build()
+                        .toString());
     }
 }

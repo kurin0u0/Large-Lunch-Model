@@ -27,75 +27,88 @@ public class ReleaseController {
     private static final String PUBLISH = "hasAnyRole('ADMIN','PUBLISHER')";
     private final ReleaseService service;
 
-    public ReleaseController(ReleaseService service) { this.service=service; }
+    public ReleaseController(ReleaseService service) {
+        this.service = service;
+    }
 
     @GetMapping("/source-policies/{channel}")
-    public ApiResult<Map<String,Object>> policy(@PathVariable String channel) {
+    public ApiResult<Map<String, Object>> policy(@PathVariable String channel) {
         return ApiResult.ok(service.policyFor(channel));
     }
 
-    @PatchMapping({"/source-policies/{channel}","/sources/{channel}"})
+    @PatchMapping({"/source-policies/{channel}", "/sources/{channel}"})
     @PreAuthorize(IMPORT)
-    public ApiResult<Map<String,Object>> update(@PathVariable String channel,@RequestBody Policy patch,Principal user) {
-        return ApiResult.ok(service.updatePolicy(user.getName(),channel,patch));
+    public ApiResult<Map<String, Object>> update(
+            @PathVariable String channel, @RequestBody Policy patch, Principal user) {
+        return ApiResult.ok(service.updatePolicy(user.getName(), channel, patch));
     }
 
     @GetMapping("/catalog-releases")
-    public ApiResult<List<Release>> list() { return ApiResult.ok(service.list()); }
+    public ApiResult<List<Release>> list() {
+        return ApiResult.ok(service.list());
+    }
 
-    @GetMapping({"/catalog-releases/{id}","/ingestion/batches/{id}"})
-    public ApiResult<Release> find(@PathVariable String id) { return ApiResult.ok(service.release(id)); }
+    @GetMapping({"/catalog-releases/{id}", "/ingestion/batches/{id}"})
+    public ApiResult<Release> find(@PathVariable String id) {
+        return ApiResult.ok(service.release(id));
+    }
 
     @PostMapping("/ingestion/batches")
     @PreAuthorize(IMPORT)
-    public ApiResult<Release> create(@RequestBody NewRelease metadata,Principal user) {
-        return ApiResult.ok(service.create(user.getName(),metadata));
+    public ApiResult<Release> create(@RequestBody NewRelease metadata, Principal user) {
+        return ApiResult.ok(service.create(user.getName(), metadata));
     }
 
-    @PostMapping(value="/ingestion/batches/{id}/records",consumes="application/json")
+    @PostMapping(value = "/ingestion/batches/{id}/records", consumes = "application/json")
     @PreAuthorize(IMPORT)
-    public ApiResult<String> upload(@PathVariable String id,HttpServletRequest request) throws IOException {
-        return ApiResult.ok(service.append(id,request.getInputStream().readNBytes(512*1024+1)));
+    public ApiResult<String> upload(@PathVariable String id, HttpServletRequest request)
+            throws IOException {
+        return ApiResult.ok(
+                service.append(id, request.getInputStream().readNBytes(512 * 1024 + 1)));
     }
 
     @PostMapping("/ingestion/batches/{id}/complete")
     @PreAuthorize(IMPORT)
-    public ApiResult<Release> complete(@PathVariable String id,@RequestBody Check command,Principal user) {
-        return ApiResult.ok(service.complete(user.getName(),id,command));
+    public ApiResult<Release> complete(
+            @PathVariable String id, @RequestBody Check command, Principal user) {
+        return ApiResult.ok(service.complete(user.getName(), id, command));
     }
 
-    @PostMapping({"/catalog-releases/{id}/review","/ingestion/batches/{id}/review"})
+    @PostMapping({"/catalog-releases/{id}/review", "/ingestion/batches/{id}/review"})
     @PreAuthorize(REVIEW)
-    public ApiResult<Release> review(@PathVariable String id,@RequestBody Review command,Principal user) {
-        return ApiResult.ok(service.review(user.getName(),id,command));
+    public ApiResult<Release> review(
+            @PathVariable String id, @RequestBody Review command, Principal user) {
+        return ApiResult.ok(service.review(user.getName(), id, command));
     }
 
-    @PostMapping({"/catalog-releases/{id}/publish","/ingestion/batches/{id}/publish"})
+    @PostMapping({"/catalog-releases/{id}/publish", "/ingestion/batches/{id}/publish"})
     @PreAuthorize(PUBLISH)
-    public ApiResult<Release> publish(@PathVariable String id,Principal user) {
-        return ApiResult.ok(service.activate(user.getName(),id,false));
+    public ApiResult<Release> publish(@PathVariable String id, Principal user) {
+        return ApiResult.ok(service.activate(user.getName(), id, false));
     }
 
     @PostMapping("/catalog-releases/{id}/rollback")
     @PreAuthorize(PUBLISH)
-    public ApiResult<Release> rollback(@PathVariable String id,Principal user) {
-        return ApiResult.ok(service.activate(user.getName(),id,true));
+    public ApiResult<Release> rollback(@PathVariable String id, Principal user) {
+        return ApiResult.ok(service.activate(user.getName(), id, true));
     }
 
-    @PostMapping({"/catalog-releases/{id}/withdraw","/menu-snapshots/{id}/withdraw"})
+    @PostMapping({"/catalog-releases/{id}/withdraw", "/menu-snapshots/{id}/withdraw"})
     @PreAuthorize(PUBLISH)
-    public ApiResult<Release> withdraw(@PathVariable String id,Principal user) {
-        return ApiResult.ok(service.withdraw(user.getName(),id));
+    public ApiResult<Release> withdraw(@PathVariable String id, Principal user) {
+        return ApiResult.ok(service.withdraw(user.getName(), id));
     }
 
     @GetMapping("/facet-review-queue")
     @PreAuthorize(REVIEW)
-    public ApiResult<List<Map<String,Object>>> queue() { return ApiResult.ok(service.queue()); }
+    public ApiResult<List<Map<String, Object>>> queue() {
+        return ApiResult.ok(service.queue());
+    }
 
     @PostMapping("/facet-verifications")
     @PreAuthorize(REVIEW)
-    public ApiResult<Boolean> verify(@RequestBody Verification verification,Principal user) {
-        service.verify(user.getName(),verification);
+    public ApiResult<Boolean> verify(@RequestBody Verification verification, Principal user) {
+        service.verify(user.getName(), verification);
         return ApiResult.ok(true);
     }
 }

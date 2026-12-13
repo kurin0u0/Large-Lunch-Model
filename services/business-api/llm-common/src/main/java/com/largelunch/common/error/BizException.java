@@ -10,6 +10,11 @@ public class BizException extends RuntimeException {
         this.code = code;
     }
 
-    public int status() { return status; }
-    public String code() { return code; }
+    public int status() {
+        return status;
+    }
+
+    public String code() {
+        return code;
+    }
 }
