@@ -1,10 +1,10 @@
 # Large-Lunch-Model：数据挖掘与忌口过敏原增强规范（V4）
 
-- **文档版本**：v1.1
+- **文档版本**：v1.2（V4 历史归档；最新 V5 规范请见 [数据挖掘 V5 规范（Neon）](data-mining-v5-spec-neon.md)）
 - **更新日期**：2026-12-13
 - **设计演进路径**：本规范先由 Neon 产出初版方案（[Neon 草案](data-mining-enrichment-design-neon.md)），随后经 Opus 评审与修订补充（[Opus 评审版](data-mining-enrichment-design-opus.md)），最终**全面采纳 Opus 修订方案**并落地为 Flyway `V4` Schema、Phase 0 地基清洗、纯本地确定性/规则挖掘管线（Tier 1 + Tier 2 + Hard Guard + Reducer）及自动化测试与 300 规格历史自检。
 - **历史统计对应批次**：`run_v4_20261212_e46694cb`（`pipeline_version = v4.0.0-opus`，`rules_version = allergens:1.2.0|cuisines:1.0.0`，**0 次外部 LLM 调用**，严格遵守 `source.llm_processing_allowed = UNKNOWN` 合规门禁）
-- **当前代码**使用 `v4.1.0-astra` 和 `allergens:1.3.0`。新规则对 sashimi、chirashi、nigiri、刺身和混合海鲜增加风险提示。海鲜蛋白为阳性且三个相关过敏原全部未知时，Guard 以 `guard_unspecified_seafood` 记录三条 `LIKELY_PRESENT` 证据。明确的植物肉和植物芝士修饰只屏蔽对应词组，仍保留独立配料风险。下列历史分布未按新代码重算。
+- **当前最新代码（V5）**：已升级至 `v5.0.0-neon` 与 `allergens:1.4.0`，并补齐 SQLite V5 迁移（`facet_verification` + `prices.price_condition DEFAULT 'UNKNOWN'` + `CHECK`）、盲标默认拒收门禁与双端（Python + Java/MySQL 8.4）回归测试；完整 V5 变更、实库分布与跨团队契约见 [数据挖掘 V5 规范](data-mining-v5-spec-neon.md)。下列第 2–4 节保留 V4 历史实测分布以便对照追溯。
 - **目标读者**：数据审核与运营团队、后端工程师（Java / Spring Boot / MyBatis）、前端工程师（Next.js / TypeScript）、算法与 AI 工程师（Python / FastAPI）、运维与 DBA 工程师
 - **上位与同级规范**：[数据要求](data-requirements.md)、[Sprint 1 MVP 与 User Stories](sprint-1-mvp-and-user-stories.md)、[已采集数据格式规范](collected-data-spec.md)、[已标注数据与 CV 识别规范](annotated-data-spec.md)、[技术栈与架构要求](../tech-stack-requirements.md)
 
