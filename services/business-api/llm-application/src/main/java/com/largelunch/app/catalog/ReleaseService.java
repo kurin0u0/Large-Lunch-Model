@@ -1,0 +1,146 @@
+package com.largelunch.app.catalog;
+
+import static com.largelunch.domain.catalog.CatalogValidation.*;
+import static com.largelunch.domain.catalog.ReleaseData.*;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.largelunch.common.error.BizException;
+import com.largelunch.infra.catalog.ReleaseRepository;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Clock;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+@Transactional
+public class ReleaseService {
+    private final ReleaseRepository repo;
+    private final ObjectMapper json;
+    private final Clock clock;
+    public ReleaseService(ReleaseRepository repo,ObjectMapper json,Clock clock) {
+        this.repo=repo;
+        this.json=json;
+        this.clock=clock;
+    }
+    public List<Release> list() { return repo.releases(); }
+    public Release release(String id) { return repo.release(id,false); }
+    public Map<String,Object> policyFor(String channel) { return repo.policy(channel); }
+
+    public Map<String,Object> updatePolicy(String actor,String channel,Policy p) {
+        try {
+            policy(p,clock.instant());
+        } catch (NullPointerException e) { throw invalid(); }
+        repo.lockPointer();
+        if (!repo.update(channel,p)) throw conflict();
+        repo.bumpRevision();
+        repo.audit(actor,"SOURCE_POLICY",channel,p.storageAllowed()+"/"+p.displayAllowed()+"/"+p.llmProcessingAllowed()+" "+p.evidenceRef());
+        return policyFor(channel);
+    }
+
+    public Release create(String actor,NewRelease metadata) {
+        check(metadata!=null && id(metadata.releaseId()) && !"demo".equalsIgnoreCase(metadata.releaseId())
+                && hash(metadata.snapshotHash()) && text(metadata.rulesVersion(),100)
+                && metadata.expectedRestaurants()>0 && metadata.expectedRestaurants()<=1000
+                && metadata.expectedOffers()>0 && metadata.expectedOffers()<=100000);
+        allowed(false);
+        repo.create(metadata);
+        Release row=repo.release(metadata.releaseId(),true);
+        if (!metadata.equals(row.source())) throw conflict();
+        repo.audit(actor,"CREATE",metadata.releaseId(),metadata.snapshotHash());
+        return row;
+    }
+
+    public String append(String id,byte[] payload) {
+        if (payload.length>512*1024) throw new BizException(413,"REQUEST_TOO_LARGE","Catalog chunk exceeds 512 KiB");
+        Chunk chunk;
+        try {
+            chunk=json.readValue(payload,Chunk.class);
+            check(chunk!=null && chunk.index()>=0 && chunk.index()<5000 && chunk.restaurants()!=null && chunk.offers()!=null);
+            int count=chunk.restaurants().size()+chunk.offers().size();
+            check(count>=1 && count<=100);
+            chunk.restaurants().forEach(v -> venue(v,clock.instant()));
+            chunk.offers().forEach(o -> offer(o,clock.instant()));
+        } catch (IOException | NullPointerException e) { throw invalid(); }
+        allowed(false);
+        Release release=repo.release(id,true);
+        String hash=sha(payload);
+        List<String> existing=repo.chunkHashes(id);
+        if (chunk.index()<existing.size() && existing.get(chunk.index()).equals(hash)) return hash;
+        if (!"DRAFT".equals(release.status()) || chunk.index()!=existing.size()) throw conflict();
+        try {
+            repo.store(id,chunk,hash);
+        } catch (DataIntegrityViolationException e) { throw invalid(); }
+        return hash;
+    }
+
+    public Release complete(String actor,String id,Check command) {
+        check(command!=null && hash(command.manifestHash()));
+        allowed(false);
+        Release row=repo.release(id,true);
+        if (command.manifestHash().equals(row.manifestHash())) return row;
+        if (!"DRAFT".equals(row.status()) || !repo.complete(row.source())) throw conflict();
+        String hash=sha(String.join("",repo.chunkHashes(id)).getBytes(StandardCharsets.US_ASCII));
+        if (!hash.equals(command.manifestHash())) throw conflict();
+        repo.state(id,"VALIDATED",hash);
+        repo.audit(actor,"VALIDATED",id,hash);
+        return release(id);
+    }
+    public Release review(String actor,String id,Review command) {
+        check(command!=null && hash(command.manifestHash()) && text(command.note(),240));
+        Release row=repo.release(id,true);
+        if (!"VALIDATED".equals(row.status()) || !command.manifestHash().equals(row.manifestHash())) throw conflict();
+        String status=command.approved() ? "REVIEWED" : "REJECTED";
+        repo.state(id,status,row.manifestHash());
+        repo.audit(actor,status,id,row.manifestHash()+" "+command.note());
+        return release(id);
+    }
+    public Release activate(String actor,String id,boolean rollback) {
+        String previous=repo.lockPointer();
+        Release row=repo.release(id,true);
+        if (Objects.equals(previous,id)) return row;
+        if (!(rollback ? "ARCHIVED" : "REVIEWED").equals(row.status())) throw conflict();
+        if (!row.synthetic()) allowed(true);
+        if (previous!=null) repo.state(previous,"ARCHIVED",repo.release(previous,true).manifestHash());
+        repo.state(id,"PUBLISHED",row.manifestHash());
+        repo.switchPointer(id);
+        repo.audit(actor,rollback ? "ROLLBACK" : "PUBLISH",id,row.manifestHash());
+        return release(id);
+    }
+    public Release withdraw(String actor,String id) {
+        String active=repo.lockPointer();
+        Release row=repo.release(id,true);
+        if ("WITHDRAWN".equals(row.status())) return row;
+        if (!id.equals(active) && !"ARCHIVED".equals(row.status())) throw conflict();
+        repo.state(id,"WITHDRAWN",row.manifestHash());
+        if (id.equals(active)) repo.switchPointer(null);
+        repo.audit(actor,"WITHDRAW",id,row.manifestHash());
+        return release(id);
+    }
+    public List<Map<String,Object>> queue() { return repo.reviewQueue(repo.lockPointer()); }
+    public void verify(String actor,Verification v) {
+        check(v!=null && id(v.releaseId()) && id(v.dishId()) && text(v.variantKey(),128) && text(v.evidenceRef(),256));
+        facet(v.attrKey(),v.verifiedValue(),true);
+        if (!v.releaseId().equals(repo.lockPointer())) throw conflict();
+        repo.verify(actor,v);
+        repo.bumpRevision();
+        repo.audit(actor,"VERIFY",v.releaseId(),v.dishId()+"/"+v.variantKey()+"/"+v.attrKey()+"/"+v.verifiedValue()+" "+v.evidenceRef());
+    }
+    private void allowed(boolean display) {
+        if (!repo.permitted(display)) throw new BizException(403,"SOURCE_NOT_PERMITTED","Both data sources require valid permission");
+    }
+    private static BizException invalid() { return new BizException(400,"VALIDATION_ERROR","Invalid catalog payload"); }
+    private static BizException conflict() { return new BizException(409,"VERSION_CONFLICT","Inconsistent release, revision or payload"); }
+    private static String sha(byte[] value) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value));
+        } catch (NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+    }
+}

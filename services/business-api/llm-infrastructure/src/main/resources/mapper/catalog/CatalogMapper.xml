@@ -1,0 +1,127 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.largelunch.infra.catalog.CatalogMapper">
+  <select id="active" resultType="com.largelunch.infra.catalog.CatalogMapper$State">
+    SELECT s.catalog_revision AS revision, r.release_id AS releaseId
+    FROM catalog_state s JOIN catalog_release r ON r.release_id = s.active_release_id
+    WHERE s.state_id=1 AND r.status='PUBLISHED'
+      AND (r.is_synthetic=1 OR
+        (SELECT COUNT(*) FROM source_policy WHERE channel IN ('GOOGLE_MAPS','UBER_EATS')
+          AND storage_allowed='ALLOWED' AND display_allowed='ALLOWED'
+          <if test="external">AND llm_processing_allowed='ALLOWED'</if>
+          AND expires_at &gt; UTC_TIMESTAMP(6))=2)
+  </select>
+
+  <!-- A review belongs to one attribute, variant and specific immutable release. -->
+  <sql id="verifiedValue">
+    (SELECT v.verified_value FROM facet_verification v
+     WHERE v.release_id=o.release_id AND v.dish_id=o.dish_id AND v.variant_key=o.variant_key
+       AND v.attr_key=CONCAT('${prefix}',#{key}))
+  </sql>
+  <sql id="facet">
+    COALESCE(<include refid="verifiedValue"/>,
+      JSON_UNQUOTE(JSON_EXTRACT(o.payload, CONCAT('$.facets.${prefix}',#{key}))), 'UNKNOWN')
+  </sql>
+  <sql id="match">
+    FROM catalog_offer o
+    WHERE o.release_id=#{releaseId} AND o.restaurant_id IN
+    <foreach collection="venues" item="id" open="(" close=")" separator=",">#{id}</foreach>
+    <if test="dishId != null">AND o.dish_id=#{dishId}</if>
+    <choose>
+      <when test="filter.mode == 'DELIVERY'">AND o.channel='UBER_EATS'</when>
+      <when test="filter.mode == 'DINE_IN'">AND o.channel='GOOGLE_MAPS'</when>
+      <otherwise>
+        AND EXISTS(SELECT 1 FROM catalog_venue venue WHERE venue.release_id=o.release_id
+          AND venue.restaurant_id=o.restaurant_id AND (
+            (o.channel='UBER_EATS' AND venue.profile-&gt;'$.delivery'=TRUE)
+            OR (o.channel='GOOGLE_MAPS' AND venue.profile-&gt;'$.dineIn'=TRUE)))
+      </otherwise>
+    </choose>
+    <if test="!filter.dishType.isEmpty()">AND o.dish_type IN
+      <foreach collection="filter.dishType" item="kind" open="(" close=")" separator=",">#{kind}</foreach>
+    </if>
+    <if test="!filter.portion.isEmpty()">
+      <choose>
+        <when test="filter.portion == 'SINGLE'">AND o.payload-&gt;&gt;'$.portion' IN ('SINGLE','UNKNOWN')</when>
+        <otherwise>AND o.payload-&gt;&gt;'$.portion' = #{filter.portion}</otherwise>
+      </choose>
+    </if>
+    <if test="!filter.spices.isEmpty()">
+      AND o.payload-&gt;&gt;'$.spiceLevel' IN
+      (<foreach collection="filter.spices" item="spice" separator=",">#{spice}</foreach>
+      <if test="!filter.recommendation">,'UNKNOWN'</if>)
+    </if>
+    <foreach collection="filter.allergens" item="key">
+      <choose>
+        <when test="filter.strict or filter.recommendation">
+          AND <include refid="verifiedValue"><property name="prefix" value="allergen_"/></include> = 'CONFIRMED_ABSENT'
+        </when>
+        <otherwise>
+          AND <include refid="facet"><property name="prefix" value="allergen_"/></include> NOT IN ('CONFIRMED_PRESENT','LIKELY_PRESENT')
+        </otherwise>
+      </choose>
+    </foreach>
+    <foreach collection="filter.proteins" item="key">
+      AND <include refid="facet"><property name="prefix" value="protein_"/></include>
+      <choose>
+        <when test="filter.recommendation">= 'CONFIRMED_ABSENT'</when>
+        <otherwise>NOT IN ('PRESENT','LIKELY_PRESENT')</otherwise>
+      </choose>
+    </foreach>
+    <foreach collection="filter.diet" item="key">
+      AND <choose>
+        <when test="filter.strict"><include refid="verifiedValue"><property name="prefix" value="cert_"/></include></when>
+        <otherwise><include refid="facet"><property name="prefix" value="cert_"/></include></otherwise>
+      </choose> = 'CONFIRMED_PRESENT'
+    </foreach>
+  </sql>
+  <sql id="price">
+    <if test="filter.maxCents != null or filter.recommendation">
+      AND o.price_status='VALID' AND o.price_cents &gt; 0
+      AND o.observed_at &lt;= #{now} AND o.fresh_until &gt; #{now}
+      AND o.observed_at &lt;= #{filter.requestedTime} AND o.fresh_until &gt; #{filter.requestedTime}
+      AND o.eligible_from &lt;= #{filter.minute} AND o.eligible_until &gt; #{filter.minute}
+      <if test="filter.maxCents != null">AND o.price_cents &lt;= #{filter.maxCents}</if>
+    </if>
+  </sql>
+  <sql id="keyword">
+    <if test="!filter.q.isEmpty()">
+      AND LOCATE(LOWER(#{filter.q}), LOWER(CONCAT_WS(' ', o.payload-&gt;&gt;'$.dishName',
+        o.payload-&gt;&gt;'$.nameZh',o.payload-&gt;&gt;'$.nameEn',o.payload-&gt;&gt;'$.variantLabel'))) &gt; 0
+    </if>
+  </sql>
+  <select id="matchingVenues" resultType="string">
+    SELECT DISTINCT o.restaurant_id <include refid="match"/> <include refid="price"/>
+  </select>
+  <select id="needsOptions" resultType="boolean">
+    SELECT EXISTS(SELECT 1 <include refid="match"/> <include refid="keyword"/>
+        AND o.price_status='ZERO_REQUIRES_OPTIONS')
+  </select>
+  <select id="offers" resultType="com.largelunch.infra.catalog.CatalogMapper$Row">
+    SELECT o.payload AS document, (SELECT JSON_OBJECTAGG(attr_key,verified_value) FROM facet_verification v
+      WHERE v.release_id=o.release_id AND v.dish_id=o.dish_id AND v.variant_key=o.variant_key) AS verified
+    <include refid="match"/> <include refid="price"/> <include refid="keyword"/>
+    <if test="filter.cursor != null">
+      <choose>
+        <when test="filter.sort == 'price'">
+          AND (IF(o.price_status='VALID',o.price_cents,2147483647), o.price_id) &gt; (#{filter.cursor.price},#{filter.cursor.lastId})
+        </when>
+        <otherwise>AND o.price_id &gt; #{filter.cursor.lastId}</otherwise>
+      </choose>
+    </if>
+    <if test="filter.recommendation">
+      AND o.payload-&gt;'$.conflict' = FALSE
+      AND o.dish_type NOT IN ('ADDON_SIDE','BEVERAGE','DESSERT')
+    </if>
+    ORDER BY
+      <choose>
+        <when test="filter.recommendation">
+          COALESCE(CAST(o.payload-&gt;&gt;'$.wilsonScore' AS DECIMAL(5,4)),0) DESC, o.price_cents,
+        </when>
+        <when test="filter.sort == 'price'">IF(o.price_status='VALID',o.price_cents,2147483647),</when>
+      </choose>
+      o.price_id
+    <bind name="rowLimit" value="filter.limit + 1"/>
+    LIMIT #{rowLimit}
+  </select>
+</mapper>
