@@ -37,4 +37,4 @@
 
 重复键或超长数组返回 400。目标规格不存在返回 404。版本不符返回 409。上述情况均无部分成功。
 
-完整协议见 [认证](../auth-api.md)、[目录](../catalog-api.md)、[推荐与 SSE](../recommendation-api.md) 和 [AI 内部接口](../../services/ai-service/README.md)。
+完整协议见 [认证](../03-specs/api/auth-api.md)、[目录](../03-specs/api/catalog-api.md)、[推荐与 SSE](../03-specs/api/recommendation-api.md) 和 [AI 内部接口](../../services/ai-service/README.md)。

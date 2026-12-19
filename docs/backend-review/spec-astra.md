@@ -1,6 +1,6 @@
 # 后端双评审修复规格
 
-本节点基于 `main@4fb68f0`，包含已发布的 V10 继承逻辑，整合 [Opus 评审](../backend-code-review-opus.md)、[Gemini Neon 评审](../backend-code-review-neon.md) 与 [Agent 交付规则](../agent-workflow.md)。评审针对不同基线，[AC](ac-astra.md) 记录逐项复核和处理决定。
+本节点基于 `main@4fb68f0`，包含已发布的 V10 继承逻辑，整合 [Opus 评审](../04-reviews/backend-code-review-opus.md)、[Gemini Neon 评审](../04-reviews/backend-code-review-neon.md) 与 [Agent 交付规则](../00-workflow/agent-workflow.md)。评审针对不同基线，[AC](ac-astra.md) 记录逐项复核和处理决定。
 
 ## 目标与范围
 

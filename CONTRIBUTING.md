@@ -23,7 +23,7 @@ flowchart LR
 
 ### 阶段 1：方案草案（每个 Agent 独立分支）
 - 当多个 Agent 需要针对同一议题分别产出设计草案或评审意见时，**每个 Agent 必须基于最新 `main` 各自切出独立分支**，严禁直接在 `main` 上落盘或提交。
-- 草案文件放在 `docs/` 下，**文件名必须以作者模型名结尾**，例如 `docs/<topic>-neon.md`、`docs/<topic>-opus.md`，避免不同草案之间产生无谓的合并冲突。此规则只适用于文档，代码与配置文件不加后缀（详见 [Agent 分支、提交与文档命名规则](docs/agent-workflow.md)）。
+- 草案文件放在 `docs/` 下，**文件名必须以作者模型名结尾**，例如 `docs/<topic>-neon.md`、`docs/<topic>-opus.md`，避免不同草案之间产生无谓的合并冲突。此规则只适用于文档，代码与配置文件不加后缀（详见 [Agent 分支、提交与文档命名规则](docs/00-workflow/agent-workflow.md)）。
 - 草案推送到远端后开启 **Pull Request（目标分支 `main`）**，便于在 GitHub 上统一对比、评论与留痕。
 
 ### 阶段 2：拍板并回 `main`
@@ -34,13 +34,13 @@ flowchart LR
 ### 阶段 3：落地修改再上 `main`
 - 设计拍板合并后，从最新 `main` 切出实现分支（如 `feat/...`、`fix/...`、`ci/...`）进行编码、数据库迁移与正式规范修订。
 - 推送并提 PR，待 **GitHub Actions CI 全部通过**、且必要的本地验收（见 §6）完成后，通过 PR 合并回 `main` 并删除实现分支。
-- **每次合并 `main` 即完成一个开发节点**：合并前分支里必须带齐 Spec、AC、TDD（测试设计）、HLD、LLD、ADR、API doc、`CHANGELOG.md` 条目与 `README.md` 更新，缺一项不合并。清单、存放位置与命名见 [Agent 分支、提交与文档命名规则 · 规则 4](docs/agent-workflow.md#规则-4每次合并-main-都是一个开发节点)。
+- **每次合并 `main` 即完成一个开发节点**：合并前分支里必须带齐 Spec、AC、TDD（测试设计）、HLD、LLD、ADR、API doc、`CHANGELOG.md` 条目与 `README.md` 更新，缺一项不合并。清单、存放位置与命名见 [Agent 分支、提交与文档命名规则 · 规则 4](docs/00-workflow/agent-workflow.md#规则-4每次合并-main-都是一个开发节点)。
 
 ---
 
 ## 2. 分支命名规范与生命周期
 
-**所有 Agent 上传前必须遵守 [Agent 分支、提交与文档命名规则](docs/agent-workflow.md)**。除非 Owner 已明确决定直接合入 `main`，每次提交前都先切新分支。分支名、每条 commit subject（含 merge / squash）、PR 标题以及 Agent 新写的文档文件名，都以执行者自己的**模型名**小写后缀结尾，例如 `-astra`、`-opus`、`-neon`。后缀是模型名，不是 harness 或工具名（不用 `-claude-code`、`-codex`）。
+**所有 Agent 上传前必须遵守 [Agent 分支、提交与文档命名规则](docs/00-workflow/agent-workflow.md)**。除非 Owner 已明确决定直接合入 `main`，每次提交前都先切新分支。分支名、每条 commit subject（含 merge / squash）、PR 标题以及 Agent 新写的文档文件名，都以执行者自己的**模型名**小写后缀结尾，例如 `-astra`、`-opus`、`-neon`。后缀是模型名，不是 harness 或工具名（不用 `-claude-code`、`-codex`）。
 
 | 前缀 | 用途 | 示例 |
 | --- | --- | --- |
@@ -91,7 +91,7 @@ flowchart LR
 4. **严守数据合规与 `.gitignore` 红线**：
    - 严禁使用 `git add -f` 将 `data/raw/`、`data/processed/`、`data/annotated/`、`data/exports/`、`*.sqlite`、`*.sqlite3`、`.env`、`.env.local` 或任何私钥/凭证提交到 Git。
    - 未经来源授权核实前，不得将受限原始菜单/评论数据上传到云端 CI 或外部 LLM。
-5. **合并 `main` 前带齐节点文档**：Spec、AC、TDD、HLD、LLD、ADR、API doc、CHANGELOG、README，见 [规则 4](docs/agent-workflow.md)。
+5. **合并 `main` 前带齐节点文档**：Spec、AC、TDD、HLD、LLD、ADR、API doc、CHANGELOG、README，见 [规则 4](docs/00-workflow/agent-workflow.md)。
 6. **不在未确认时重写远端历史**：不主动对已推送分支执行 `rebase + force-push` 或删除他人未合并分支。
 
 ---
@@ -129,4 +129,4 @@ flowchart LR
 
 ### 发布
 
-[部署 workflow](.github/workflows/deploy.yml) 只接受在 main 上的手动触发，要求对应 SHA 的 push CI 成功。发布前阅读 [CI/CD 手册](docs/backend-delivery.md)。普通 push 不会触发收费模型或更新 VPS。Agent 分支、每条提交及新写文档请遵守[模型名后缀规则](docs/agent-workflow.md)。
+[部署 workflow](.github/workflows/deploy.yml) 只接受在 main 上的手动触发，要求对应 SHA 的 push CI 成功。发布前阅读 [CI/CD 手册](docs/05-delivery/backend-delivery.md)。普通 push 不会触发收费模型或更新 VPS。Agent 分支、每条提交及新写文档请遵守[模型名后缀规则](docs/00-workflow/agent-workflow.md)。

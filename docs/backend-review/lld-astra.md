@@ -30,4 +30,4 @@
 
 ## 构建与运行
 
-Maven Enforcer 在 validate 要求 JDK 21。非 local 数据源和独立 Flyway 使用 `sslMode=REQUIRED`。该设置要求加密但不验证主机名。FastAPI 以 Pydantic 校验固定模型快照和 allowlist，mock 保持独立。详见 [部署说明](../backend-delivery.md)。
+Maven Enforcer 在 validate 要求 JDK 21。非 local 数据源和独立 Flyway 使用 `sslMode=REQUIRED`。该设置要求加密但不验证主机名。FastAPI 以 Pydantic 校验固定模型快照和 allowlist，mock 保持独立。详见 [部署说明](../05-delivery/backend-delivery.md)。

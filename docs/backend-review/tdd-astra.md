@@ -1,6 +1,6 @@
 # 测试设计与复验记录
 
-测试使用 Temurin 21、Maven Wrapper、Python 3.12、MySQL 8.4 和 Redis 7。Java 用 Testcontainers，各轮独立数据库。工具与复跑命令见 [CI/CD 手册](../backend-delivery.md)。
+测试使用 Temurin 21、Maven Wrapper、Python 3.12、MySQL 8.4 和 Redis 7。Java 用 Testcontainers，各轮独立数据库。工具与复跑命令见 [CI/CD 手册](../05-delivery/backend-delivery.md)。
 
 ## 先复现再修复
 

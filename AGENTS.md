@@ -1,6 +1,6 @@
 # Agent 须知
 
-在本仓库工作的所有 AI Agent 开始前先读 [CONTRIBUTING.md](CONTRIBUTING.md) 和 [Agent 分支、提交与文档命名规则](docs/agent-workflow.md)。四条硬规则：
+在本仓库工作的所有 AI Agent 开始前先读 [CONTRIBUTING.md](CONTRIBUTING.md) 和 [Agent 分支、提交与文档命名规则](docs/00-workflow/agent-workflow.md)。四条硬规则：
 
 1. **文档文件名加 `-模型名`**：Agent 新写的文档（`docs/` 下的设计、提案、规范、评审、计划、审计报告）命名为 `docs/<topic>-<模型名>.md`。只限文档，代码、配置、迁移不加；`README.md`、`CONTRIBUTING.md`、`AGENTS.md`、`CLAUDE.md` 保持原名。
 2. **每条 commit subject 末尾加 `-模型名`**：`<type>: <summary>-<模型名>`，PR 标题同理。

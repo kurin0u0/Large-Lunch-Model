@@ -1,6 +1,6 @@
 # 后端修复验收记录
 
-验收基线为 `4fb68f0`。本节点沿用 [规则 4](../agent-workflow.md) 的九类交付要求。详细命令、测试位置和数据边界见 [TDD](tdd-astra.md)。以下编号对应独立评审中的原始编号。
+验收基线为 `4fb68f0`。本节点沿用 [规则 4](../00-workflow/agent-workflow.md) 的九类交付要求。详细命令、测试位置和数据边界见 [TDD](tdd-astra.md)。以下编号对应独立评审中的原始编号。
 
 ## Opus
 
@@ -23,7 +23,7 @@
 
 ## Antigravity / Gemini Neon
 
-[独立报告](../backend-code-review-neon.md) 保留基线上的结论。下表按修复后的行为验收。
+[独立报告](../04-reviews/backend-code-review-neon.md) 保留基线上的结论。下表按修复后的行为验收。
 
 | 编号 | 可复核的结果 | 验证 |
 | --- | --- | --- |
@@ -31,7 +31,7 @@
 | CR-02 · P0 | STRICT 排除蛋白必须有人工缺失证据，AI 的饮食认证必须有人工阳性证据。普通模式按 Opus P1-1 处理 | CatalogSearchTest、AdmissionTest 通过 |
 | CR-03 | 允许的 Origin 在认证或请求体校验失败后仍收到 CORS 响应头，不可信 Origin 不获授权。补充角色矩阵与审计主体回归 | AuthFlowTest、HttpErrorTest、CatalogReleaseTest 通过 |
 | CR-04 | refresh 后的有效后继能延续同一 family 已开始的请求，旧凭证不能新建请求。登出后继可取消原请求 | AdmissionLifecycleTest 通过 |
-| CR-05 | 跨门店、跨属性风险升高和冲突阻断继承。每批最多 500 项，队列分页读取不加发布写锁。直接核实可移除对应通用冲突项，AI 仍排除原始冲突报价 | CatalogReleaseTest 通过，逐属性复核条件见[目录 API](../catalog-api.md) |
+| CR-05 | 跨门店、跨属性风险升高和冲突阻断继承。每批最多 500 项，队列分页读取不加发布写锁。直接核实可移除对应通用冲突项，AI 仍排除原始冲突报价 | CatalogReleaseTest 通过，逐属性复核条件见[目录 API](../03-specs/api/catalog-api.md) |
 | CR-06 | 未准入失败释放 key 并保留频率记录。准入后禁止重复 dispatch。断线只触发一次取消，心跳不等待网络，已提交的 SSE 不追加 JSON | AdmissionLifecycleTest、HttpErrorTest、双实例 E2E 通过 |
 | CR-07 | claim 业务码跨服务保留。按实际回执结账，超预估仍可人工核账。未知用量不填零 | AiGatewayTest、AdmissionLifecycleTest、FastAPI pytest、MySQL V12 通过 |
 | CR-08 | 环境缺省按非 local 处理，拒绝占位密钥和空白 provider 凭证。staging 仅信任指定反代，JDBC 强制加密 | FastAPI pytest、Compose config、Nginx 配置及 MySQL TLS 检查通过 |

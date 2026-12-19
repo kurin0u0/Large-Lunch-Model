@@ -223,7 +223,7 @@ __marimo__/
 .DS_Store
 **/.DS_Store
 
-# Large-Lunch-Model local env & private data (per docs/local-development.md)
+# Large-Lunch-Model local env & private data (per docs/05-delivery/local-development.md)
 .env.local
 .env.*.local
 data/raw/
