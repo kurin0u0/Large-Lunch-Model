@@ -18,7 +18,7 @@ uv run --no-project --with-requirements services/enrichment/requirements.txt pyt
 ./scripts/verify-backend.sh
 ```
 
-Maven Wrapper 构建 `services/business-api/llm-bootstrap/target/business-api.jar`。Spotless 检查格式，运行 `./mvnw spotless:apply` 可修正。变更 API 后在 Maven 根目录运行 `./mvnw -DupdateOpenApi=true verify`，审阅并提交 [OpenAPI diff](../contracts/openapi/business-api.json)。普通 verify 只对照快照，不会自动接受变化。
+Maven Enforcer 在 validate 阶段要求 JDK 21。可用 `./mvnw -v` 核对实际 JVM，在 macOS 安装 JDK 21 后可运行 `export JAVA_HOME=$(/usr/libexec/java_home -v 21)`。Maven Wrapper 构建 `services/business-api/llm-bootstrap/target/business-api.jar`。Spotless 检查格式，运行 `./mvnw spotless:apply` 可修正。变更 API 后在 Maven 根目录运行 `./mvnw -DupdateOpenApi=true verify`，审阅并提交 [OpenAPI diff](../contracts/openapi/business-api.json)。普通 verify 只对照快照，不会自动接受变化。
 
 验收脚本创建随机命名的独立 Compose project，使用现成 JAR 构建镜像，启动 MySQL 8.4、Redis 7、Mailpit，单独执行 Flyway，再运行 2 个 Java 和 2 个 FastAPI 实例。全部使用合成菜单和 mock provider，本机需空出 18000、18001、18025、18080、18081。退出时清理该 project 的容器和测试卷。测试会检查同一用户多个 tab、全局并发、重复 key、跨用户隔离、取消、迟到 usage、目录变更和无候选路径。
 
@@ -32,6 +32,8 @@ Maven Wrapper 构建 `services/business-api/llm-bootstrap/target/business-api.ja
 
 目标机需安装 Docker 与 Compose，部署账户可写 `/opt/large-lunch`。预建仅供受信 Tunnel 使用的 `large-lunch-edge` network，Tunnel 的 origin 为 `http://nginx:80`。代理网段默认 `172.30.83.0/28`，如与宿主机冲突，须同步调整 Compose 中 Nginx、API 地址和 Tomcat 的可信代理表达式。只信任经过 Cloudflare 的客户端地址。配置中没有公网端口映射。
 
+Flyway 独立迁移与非 local 业务连接要求 MySQL TLS（`sslMode=REQUIRED`），未启用 TLS 的目标会连接失败。该模式不验证服务端身份，跨主机部署应配置信任链并启用 `VERIFY_IDENTITY`。仅 local profile 允许取回公钥。
+
 在 `/opt/large-lunch/env` 分别创建以下权限为 600 的文件。运行时生成互不相同的随机凭证，不能复制本地默认值。仅向需要的服务注入各自凭证。
 
 | 文件 | 配置 |
@@ -39,7 +41,7 @@ Maven Wrapper 构建 `services/business-api/llm-bootstrap/target/business-api.ja
 | `mysql.env` | `MYSQL_DATABASE`、`MYSQL_ROOT_PASSWORD`，只供数据库容器使用 |
 | `migration.env` | `DB_NAME`、`DB_MIGRATION_USER`、`DB_MIGRATION_PASSWORD`，仅目标 schema 的迁移权限 |
 | `api.env` | `DB_NAME`、`DB_APP_USER`、`DB_APP_PASSWORD`、`JWT_SIGNING_SECRET`、`AUTH_ALLOWED_ORIGINS`、`TURNSTILE_ALLOWED_HOSTNAMES`、`TURNSTILE_SECRET_KEY`、`MAIL_FROM_ADDRESS`、`SMTP_HOST`、`SMTP_PORT`、`SMTP_USERNAME`、`SMTP_PASSWORD` 和两端共享的服务配置 |
-| `ai.env` | 两端共享的服务配置。只有批准使用外部模型后，才在此文件增加 `AI_ALLOW_EXTERNAL=true` 与 `OPENAI_API_KEY` |
+| `ai.env` | 两端共享的服务配置。只有批准使用外部模型后，才在此文件增加 `AI_ALLOW_EXTERNAL=true` 与 `OPENAI_API_KEY`，切换快照时同步更新 `OPENAI_MODEL` 与 JSON 数组 `OPENAI_MODEL_ALLOWLIST` |
 
 两端共享的配置是两个不同方向的 `JAVA_TO_AI_TOKEN`、`AI_TO_JAVA_TOKEN` 及 `AI_PROVIDER=mock`。服务端 JWT 和两枚内部 token 每项至少 32 bytes 且相互独立。详见[认证配置](auth-api.md)及 [provider 限制](../services/ai-service/README.md)。
 

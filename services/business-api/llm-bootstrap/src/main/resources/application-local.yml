@@ -1,5 +1,6 @@
 spring:
   datasource:
+    url: jdbc:mysql://${DB_HOST:127.0.0.1}:${DB_PORT:3306}/${DB_NAME:large_lunch_local}?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&allowPublicKeyRetrieval=true&characterEncoding=utf8
     password: ${DB_APP_PASSWORD:local_app_only}
   flyway:
     enabled: true

@@ -250,6 +250,10 @@ jobs:
           echo "Initial catalog_revision: $catalog_rev"
           test "$catalog_rev" = "1"
 
+          test "$(mysql_query "SELECT verification_revision FROM catalog_state WHERE state_id=1;")" = "0"
+          verification_cols="$(mysql_query "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='large_lunch_ci' AND TABLE_NAME IN ('catalog_state','facet_verification') AND COLUMN_NAME='verification_revision' AND DATA_TYPE='bigint' AND IS_NULLABLE='NO' AND COLUMN_DEFAULT='0';")"
+          test "$verification_cols" -eq 2
+
           non_utf8mb4="$(mysql_query "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'large_lunch_ci' AND TABLE_TYPE = 'BASE TABLE' AND TABLE_COLLATION NOT LIKE 'utf8mb4_%';")"
           echo "Non-utf8mb4 tables: $non_utf8mb4"
           test "$non_utf8mb4" -eq 0
@@ -261,7 +265,7 @@ jobs:
             delivery_ubereats dine_in_google_maps
             channel_fee_observation mining_run item_attribute_evidence
             dish_filter_facets restaurant_profile restaurant_review_features
-            catalog_release catalog_venue catalog_offer facet_verification source_policy
+            catalog_state catalog_release catalog_venue catalog_offer facet_verification facet_reverification_queue source_policy
             users auth_session security_audit user_role conversation ai_request admission_gate ai_reconciliation
           )
           for tbl in "${required_tables[@]}"; do

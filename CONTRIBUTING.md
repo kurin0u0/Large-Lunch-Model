@@ -122,7 +122,7 @@ flowchart LR
 | --- | --- | --- |
 | `repo-hygiene` | GitHub Actions（云端） | 拦截误追踪的本地数据库/敏感文件、校验 Flyway `V<n>__*.sql` 命名与版本号唯一性、检查全仓库 Python 语法 |
 | `enrichment-unit-tests` | GitHub Actions（云端） | 校验 `services/enrichment/rules/*.yaml` 合法性与正则编译；运行 `pytest` 单元与 8 类语义陷阱测试（`test_live_db_invariants.py` 在无本地库时自动跳过） |
-| `mysql-migrations` | GitHub Actions（云端 MySQL 8.4） | 在真实 `mysql:8.4` 容器中按版本顺序执行 `V1`–`V8` 迁移脚本，校验表结构、外键、`utf8mb4` 与 V4 新增列 |
+| `mysql-migrations` | GitHub Actions（云端 MySQL 8.4） | 在真实 `mysql:8.4` 容器中按版本顺序执行 全部 Flyway 迁移脚本，校验表结构、外键、`utf8mb4`、V4 新增列、V10 复核队列与 V11 双 revision |
 | `ai-service` | Python 3.12 + uv | 锁定依赖，执行 Ruff、mypy、pytest |
 | `business-api-verify` | Java 21 + Docker | Maven verify、Spotless、ArchUnit、OpenAPI、Testcontainers 与 Compose 双实例并发验收 |
 | 本地实库完整性验收 | 本地机器 | `PYTHONPATH=. pytest -v services/enrichment/tests/`（全量含 `test_live_db_invariants.py`）、`python3 services/annotation/verify_db.py`、`python3 services/enrichment/eval_gold_set.py` |
