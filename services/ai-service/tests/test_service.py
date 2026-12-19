@@ -40,6 +40,12 @@ APPROVED = {
 }
 
 
+@pytest.fixture(autouse=True)
+def isolate_model_config(monkeypatch):
+    monkeypatch.delenv("OPENAI_MODEL", raising=False)
+    monkeypatch.delenv("OPENAI_MODEL_ALLOWLIST", raising=False)
+
+
 def config(**kwargs):
     options = {
         "java_to_ai_token": INBOUND,
@@ -73,6 +79,7 @@ class FakeNetwork:
         self.usage = usage
         self.choice = choice or {"index": 0, "reason": "preference"}
         self.failure = failure
+        self.response_model = "gpt-4.1-mini-2025-04-14"
         self.requests = []
         self.claimed = set()
 
@@ -86,7 +93,7 @@ class FakeNetwork:
             return httpx.Response(
                 200,
                 json={
-                    "model": "gpt-4.1-mini-2025-04-14",
+                    "model": self.response_model,
                     "usage": {"prompt_tokens": 215, "completion_tokens": 34},
                     "choices": [
                         {
@@ -293,3 +300,44 @@ def test_remove_contact_details_from_external_turns():
     body = net.requests[1].content.decode()
     assert "example.test" not in body and "123 Sample Road" not in body and "478" not in body
     assert "Yellow curry" in body
+
+
+@pytest.mark.parametrize(
+    ("model", "allowlist"),
+    [
+        ("gpt-4.1-nano-2025-04-14", ["gpt-4.1-mini-2025-04-14"]),
+        ("gpt-4.1-mini", ["gpt-4.1-mini"]),
+        ("gpt-4.1-mini-2025-04-14", []),
+        ("gpt-4.1-mini-2025-04-14", ["gpt-4.1-mini-2025-04-14", "*"]),
+    ],
+)
+def test_rejects_unapproved_or_unpinned_model_on_startup(monkeypatch, model, allowlist):
+    monkeypatch.setenv("OPENAI_MODEL", model)
+    monkeypatch.setenv("OPENAI_MODEL_ALLOWLIST", json.dumps(allowlist))
+    with pytest.raises(ValidationError):
+        config(**EXTERNAL)
+
+
+def test_registry_provider_request_and_result_share_the_selected_snapshot(monkeypatch):
+    net = FakeNetwork()
+    net.response_model = "gpt-4.1-nano-2025-04-14"
+    monkeypatch.setenv("OPENAI_MODEL", net.response_model)
+    monkeypatch.setenv("OPENAI_MODEL_ALLOWLIST", json.dumps([net.response_model]))
+    with net.client(**EXTERNAL) as client:
+        assert client.get("/internal/v1/agents").json()["model"] == net.response_model
+        result = events(client.post(STREAM, json=APPROVED))[1][1]
+    assert result["model"] == net.response_model
+    assert json.loads(net.requests[1].content)["model"] == net.response_model
+    assert json.loads(net.requests[1].content)["max_completion_tokens"] == 1000
+    assert len(net.requests) == 3
+    assert config().model == "deterministic-v1"
+
+
+def test_unexpected_provider_model_is_rejected_but_charged_once():
+    net = FakeNetwork()
+    net.response_model = "gpt-4.1-nano-2025-04-14"
+    with net.client(**EXTERNAL) as client:
+        sse = events(client.post(STREAM, json=APPROVED))
+    assert sse[1][1]["code"] == "INVALID_MODEL_OUTPUT"
+    assert len(net.requests) == 3
+    assert json.loads(net.requests[2].content) == {"inputTokens": 215, "outputTokens": 34}

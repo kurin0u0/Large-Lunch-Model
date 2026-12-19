@@ -53,7 +53,20 @@ uv run --locked uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-access-lo
 
 ## Provider 与测试
 
-默认 `mock` 使用固定规则和模拟用量，无需模型凭证。可选 HTTPX adapter 固定使用 `gpt-4.1-mini-2025-04-14`。切换需 Java 和 Python 同时设 `AI_PROVIDER=openai`，Python 另设 `AI_ALLOW_EXTERNAL=true` 与 `OPENAI_API_KEY`，所有候选的 `externalAllowed` 都必须由 Java 根据来源许可明确授权。未知许可拒绝转发。用户自由文本会经过常见邮箱、地址、手机号和 URL 的规则遮盖，可能仍含个人信息，启用前需完成隐私及来源审核。常规测试仅通过本地模拟 HTTP transport 校验 adapter，从未要求真实 key 或外部调用。正式启用前仍需受控 live smoke。
+默认 `mock` 使用固定模型名 `deterministic-v1` 和模拟用量，无需模型凭证。要使用 HTTPX adapter，请在 Java 和 Python 同时设 `AI_PROVIDER=openai`，Python 另设 `AI_ALLOW_EXTERNAL=true` 与 `OPENAI_API_KEY`，所有候选的 `externalAllowed` 都必须由 Java 根据来源许可明确授权。未知许可拒绝转发。用户自由文本会经过常见邮箱、地址、手机号和 URL 的规则遮盖，可能仍含个人信息，启用前需完成隐私及来源审核。常规测试仅通过本地模拟 HTTP transport 校验 adapter，从未要求真实 key 或外部调用。正式启用前仍需受控 live smoke。
+
+### 模型选择与展示
+
+仅在 Python 侧配置模型。以下为默认值，单独设置它们不会开启外部调用。
+
+```sh
+export OPENAI_MODEL=gpt-4.1-mini-2025-04-14
+export OPENAI_MODEL_ALLOWLIST='["gpt-4.1-mini-2025-04-14"]'
+```
+
+- `OPENAI_MODEL_ALLOWLIST` 必须是含 1 至 16 个带日期的 GPT snapshot ID 的 JSON 数组。启动时检查 `OPENAI_MODEL` 是否精确匹配其中一项。更换前应核对结构化输出兼容性与成本，再调整 allowlist 和选中值，重启所有 AI 实例。
+- `GET /internal/v1/agents`、provider 请求与成功的 SSE `result.model` 使用同一个模型名。provider 返回其他模型名时，已知 usage 仍上报，结果按 `INVALID_MODEL_OUTPUT` 拒绝，不重试。
+- Java 的公开 `GET /api/v1/agents` 只缓存展示字段。各实例独立缓存 60 秒，刷新失败后等待 5 秒再试。连接错误、超时或 HTTP 5xx 时可回退到 5 分钟内成功获取的值。首次失败、缓存超龄、鉴权失败或响应结构不符时返回 503。缓存不参与推荐 admission、来源许可或计费。
 
 ```sh
 uv run --locked ruff check
