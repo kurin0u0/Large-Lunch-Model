@@ -154,19 +154,23 @@ test('AC 10 键盘流程：切换模式 → 搜索 → 门店 → 菜品 → 返
   // 门店
   await page.getByRole('tab', { name: /门店/ }).focus();
   await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/tab=restaurants/);
   const store = page.getByRole('link', { name: /Menya Kaze/ }).first();
   await store.focus();
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL(/\/restaurants\/menya-kaze/);
+  await expect(page.getByRole('heading', { level: 1, name: /Menya Kaze/ })).toBeVisible();
 
   // 菜品
   const dish = page.getByRole('link', { name: /Shoyu Ramen/ }).first();
   await dish.focus();
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL(/\/menu-items\/shoyu-ramen/);
+  // 路由切换在 transition 里进行：等新页面内容出现再操作，避免拿到旧页面的链接
+  await expect(page.getByText('规格与价格')).toBeVisible();
 
   // 返回门店
-  const back = page.getByRole('link', { name: /返回/ }).first();
+  const back = page.getByRole('link', { name: /返回 Menya Kaze/ }).first();
   await back.focus();
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL(/\/restaurants\/menya-kaze/);
@@ -175,6 +179,7 @@ test('AC 10 键盘流程：切换模式 → 搜索 → 门店 → 菜品 → 返
   await page.getByRole('link', { name: '问 AI 娘' }).first().focus();
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL(/\/chat/);
+  await expect(page.getByLabel('给 AI 娘发消息')).toBeVisible();
   await page.getByRole('button', { name: '修改条件' }).focus();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('dialog')).toBeVisible();
