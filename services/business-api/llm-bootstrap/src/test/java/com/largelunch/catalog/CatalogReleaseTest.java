@@ -327,7 +327,14 @@ class CatalogReleaseTest extends IntegrationTest {
             jdbc.update(
                     "UPDATE catalog_state SET active_release_id='demo', catalog_revision=catalog_revision+1 WHERE state_id=1");
             jdbc.update("UPDATE catalog_release SET status='PUBLISHED' WHERE release_id='demo'");
-            jdbc.update("DELETE FROM facet_verification WHERE release_id=?", id);
+            jdbc.update(
+                    "DELETE FROM facet_reverification_queue WHERE release_id=? OR previous_release_id=?",
+                    id,
+                    id);
+            jdbc.update(
+                    "DELETE FROM facet_verification WHERE release_id=? OR source_release_id=?",
+                    id,
+                    id);
             jdbc.update("DELETE FROM catalog_offer WHERE release_id=?", id);
             jdbc.update("DELETE FROM catalog_venue WHERE release_id=?", id);
             jdbc.update("DELETE FROM catalog_chunk WHERE release_id=?", id);
@@ -340,6 +347,462 @@ class CatalogReleaseTest extends IntegrationTest {
                     WHERE channel IN ('GOOGLE_MAPS','UBER_EATS')
                     """);
         }
+    }
+
+    @Test
+    void crossReleaseCarryForwardHonorsContentFingerprintRiskEscalationAndReverificationQueue()
+            throws Exception {
+        String v1 = "release-cf-v1";
+        String v2 = "release-cf-v2";
+        long gmRev = ((Number) releases.policyFor("GOOGLE_MAPS").get("revision")).longValue();
+        long ueRev = ((Number) releases.policyFor("UBER_EATS").get("revision")).longValue();
+        try {
+            // Seed a verification on synthetic 'demo' to prove synthetic verifications never leak
+            // into real releases.
+            releases.verify(
+                    "reviewer-demo",
+                    new Verification(
+                            "demo",
+                            "demo-curry",
+                            "CHICKEN",
+                            "allergen_peanut",
+                            "CONFIRMED_ABSENT",
+                            "demo-ev"));
+
+            releases.updatePolicy(
+                    "operator",
+                    "GOOGLE_MAPS",
+                    new Policy(
+                            gmRev,
+                            "ALLOWED",
+                            "ALLOWED",
+                            "UNKNOWN",
+                            Instant.now().plusSeconds(600),
+                            "perm-cf"));
+            releases.updatePolicy(
+                    "operator",
+                    "UBER_EATS",
+                    new Policy(
+                            ueRev,
+                            "ALLOWED",
+                            "ALLOWED",
+                            "UNKNOWN",
+                            Instant.now().plusSeconds(600),
+                            "perm-cf"));
+
+            var venue =
+                    json.readValue(
+                            jdbc.queryForObject(
+                                    "SELECT profile FROM catalog_venue WHERE release_id='demo'",
+                                    String.class),
+                            Venue.class);
+            Instant now = Instant.now().minusSeconds(60);
+
+            Offer demoCopyV1 =
+                    new Offer(
+                            "cf-p-demo",
+                            venue.restaurantId(),
+                            "demo-curry",
+                            "Yellow Curry",
+                            null,
+                            null,
+                            null,
+                            "CURRY",
+                            "CHICKEN",
+                            "CHICKEN",
+                            "GOOGLE_MAPS",
+                            1200,
+                            "VALID",
+                            "STANDARD",
+                            "OBSERVED",
+                            now,
+                            Map.of("protein_chicken", "PRESENT"),
+                            "MILD",
+                            "SINGLE",
+                            false,
+                            null);
+            Offer unchangedV1 =
+                    new Offer(
+                            "cf-p-unchanged",
+                            venue.restaurantId(),
+                            "dish-unchanged",
+                            "Steamed Rice Bowl",
+                            null,
+                            null,
+                            "Plain steamed jasmine rice",
+                            "RICE_BOWL",
+                            "REGULAR",
+                            "Regular",
+                            "GOOGLE_MAPS",
+                            1200,
+                            "VALID",
+                            "STANDARD",
+                            "OBSERVED",
+                            now,
+                            Map.of("allergen_peanut", "UNKNOWN"),
+                            "NONE",
+                            "SINGLE",
+                            false,
+                            null);
+            Offer priorOverrideV1 =
+                    new Offer(
+                            "cf-p-prior",
+                            venue.restaurantId(),
+                            "dish-prior-override",
+                            "House Thai Soup",
+                            null,
+                            null,
+                            "Clear herbal soup",
+                            "SOUP_STEW",
+                            "REGULAR",
+                            "Regular",
+                            "GOOGLE_MAPS",
+                            1300,
+                            "VALID",
+                            "STANDARD",
+                            "OBSERVED",
+                            now,
+                            Map.of("allergen_peanut", "LIKELY_PRESENT"),
+                            "MILD",
+                            "SINGLE",
+                            false,
+                            null);
+            Offer editedV1 =
+                    new Offer(
+                            "cf-p-edited",
+                            venue.restaurantId(),
+                            "dish-edited",
+                            "Grilled Chicken",
+                            null,
+                            null,
+                            "Chargrilled chicken breast",
+                            "BBQ_GRILL_SKEWER",
+                            "REGULAR",
+                            "Regular",
+                            "GOOGLE_MAPS",
+                            1500,
+                            "VALID",
+                            "STANDARD",
+                            "OBSERVED",
+                            now,
+                            Map.of("allergen_peanut", "UNKNOWN"),
+                            "NONE",
+                            "SINGLE",
+                            false,
+                            null);
+            Offer riskUpV1 =
+                    new Offer(
+                            "cf-p-risk",
+                            venue.restaurantId(),
+                            "dish-risk-up",
+                            "House Broth Noodles",
+                            null,
+                            null,
+                            "Noodles in house broth",
+                            "NOODLES",
+                            "REGULAR",
+                            "Regular",
+                            "GOOGLE_MAPS",
+                            1600,
+                            "VALID",
+                            "STANDARD",
+                            "OBSERVED",
+                            now,
+                            Map.of("allergen_peanut", "UNKNOWN"),
+                            "MILD",
+                            "SINGLE",
+                            false,
+                            null);
+            Offer conflictV1 =
+                    new Offer(
+                            "cf-p-conflict",
+                            venue.restaurantId(),
+                            "dish-new-conflict",
+                            "Pad See Ew",
+                            null,
+                            null,
+                            "Stir-fried rice noodles",
+                            "NOODLES",
+                            "REGULAR",
+                            "Regular",
+                            "GOOGLE_MAPS",
+                            1700,
+                            "VALID",
+                            "STANDARD",
+                            "OBSERVED",
+                            now,
+                            Map.of("allergen_peanut", "UNKNOWN"),
+                            "NONE",
+                            "SINGLE",
+                            false,
+                            null);
+
+            publishSingleChunk(
+                    v1,
+                    "1".repeat(64),
+                    "allergens:1.5.0",
+                    venue,
+                    List.of(
+                            demoCopyV1,
+                            unchangedV1,
+                            priorOverrideV1,
+                            editedV1,
+                            riskUpV1,
+                            conflictV1));
+
+            // Synthetic 'demo' verification MUST NOT have carried forward into real v1!
+            var strictPeanut =
+                    Map.of("mode", "DINE_IN", "allergens", "peanut", "allergenMode", "STRICT");
+            assertThat(catalog.items(strictPeanut, null).items()).isEmpty();
+
+            for (String dishId :
+                    List.of(
+                            "dish-unchanged",
+                            "dish-prior-override",
+                            "dish-edited",
+                            "dish-risk-up",
+                            "dish-new-conflict")) {
+                releases.verify(
+                        "reviewer-1",
+                        new Verification(
+                                v1,
+                                dishId,
+                                "REGULAR",
+                                "allergen_peanut",
+                                "CONFIRMED_ABSENT",
+                                "called-chef-" + dishId));
+            }
+            assertThat(catalog.items(strictPeanut, null).items()).hasSize(5);
+
+            // Publish v2: price bumps on unchanged/prior, text edit on edited, risk escalation on
+            // risk-up, new conflict on conflict.
+            Offer unchangedV2 =
+                    new Offer(
+                            "cf-p-unchanged-v2",
+                            venue.restaurantId(),
+                            "dish-unchanged",
+                            "Steamed Rice Bowl",
+                            null,
+                            null,
+                            "Plain steamed jasmine rice",
+                            "RICE_BOWL",
+                            "REGULAR",
+                            "Regular",
+                            "GOOGLE_MAPS",
+                            1450,
+                            "VALID",
+                            "STANDARD",
+                            "OBSERVED",
+                            now,
+                            Map.of("allergen_peanut", "UNKNOWN"),
+                            "NONE",
+                            "SINGLE",
+                            false,
+                            null);
+            Offer priorOverrideV2 =
+                    new Offer(
+                            "cf-p-prior-v2",
+                            venue.restaurantId(),
+                            "dish-prior-override",
+                            "House Thai Soup",
+                            null,
+                            null,
+                            "Clear herbal soup",
+                            "SOUP_STEW",
+                            "REGULAR",
+                            "Regular",
+                            "GOOGLE_MAPS",
+                            1500,
+                            "VALID",
+                            "STANDARD",
+                            "OBSERVED",
+                            now,
+                            Map.of("allergen_peanut", "LIKELY_PRESENT"),
+                            "MILD",
+                            "SINGLE",
+                            false,
+                            null);
+            Offer editedV2 =
+                    new Offer(
+                            "cf-p-edited-v2",
+                            venue.restaurantId(),
+                            "dish-edited",
+                            "Grilled Chicken",
+                            null,
+                            null,
+                            "Chargrilled chicken breast with satay peanut glaze",
+                            "BBQ_GRILL_SKEWER",
+                            "REGULAR",
+                            "Regular",
+                            "GOOGLE_MAPS",
+                            1500,
+                            "VALID",
+                            "STANDARD",
+                            "OBSERVED",
+                            now,
+                            Map.of("allergen_peanut", "UNKNOWN"),
+                            "NONE",
+                            "SINGLE",
+                            false,
+                            null);
+            Offer riskUpV2 =
+                    new Offer(
+                            "cf-p-risk-v2",
+                            venue.restaurantId(),
+                            "dish-risk-up",
+                            "House Broth Noodles",
+                            null,
+                            null,
+                            "Noodles in house broth",
+                            "NOODLES",
+                            "REGULAR",
+                            "Regular",
+                            "GOOGLE_MAPS",
+                            1600,
+                            "VALID",
+                            "STANDARD",
+                            "OBSERVED",
+                            now,
+                            Map.of("allergen_peanut", "LIKELY_PRESENT"),
+                            "MILD",
+                            "SINGLE",
+                            false,
+                            null);
+            Offer conflictV2 =
+                    new Offer(
+                            "cf-p-conflict-v2",
+                            venue.restaurantId(),
+                            "dish-new-conflict",
+                            "Pad See Ew",
+                            null,
+                            null,
+                            "Stir-fried rice noodles",
+                            "NOODLES",
+                            "REGULAR",
+                            "Regular",
+                            "GOOGLE_MAPS",
+                            1700,
+                            "VALID",
+                            "STANDARD",
+                            "OBSERVED",
+                            now,
+                            Map.of("allergen_peanut", "UNKNOWN"),
+                            "NONE",
+                            "SINGLE",
+                            true,
+                            null);
+
+            publishSingleChunk(
+                    v2,
+                    "2".repeat(64),
+                    "allergens:1.6.0",
+                    venue,
+                    List.of(unchangedV2, priorOverrideV2, editedV2, riskUpV2, conflictV2));
+
+            // ONLY unchanged & same-prior override carry forward automatically!
+            assertThat(catalog.items(strictPeanut, null).items())
+                    .extracting("dishId")
+                    .containsExactlyInAnyOrder("dish-unchanged", "dish-prior-override");
+            assertThat(
+                            jdbc.queryForObject(
+                                    "SELECT source_release_id FROM facet_verification WHERE release_id=? AND dish_id='dish-unchanged'",
+                                    String.class,
+                                    v2))
+                    .isEqualTo(v1);
+
+            // All 3 invalidated verifications surface in the review queue with exact reasons!
+            var queue = releases.queue();
+            assertThat(queue)
+                    .anySatisfy(
+                            r -> {
+                                assertThat(r).containsEntry("dish_id", "dish-edited");
+                                assertThat(r).containsEntry("attr_key", "allergen_peanut");
+                                assertThat(r).containsEntry("reason", "CONTENT_CHANGED");
+                            })
+                    .anySatisfy(
+                            r -> {
+                                assertThat(r).containsEntry("dish_id", "dish-risk-up");
+                                assertThat(r).containsEntry("attr_key", "allergen_peanut");
+                                assertThat(r).containsEntry("reason", "NEW_RISK_SIGNAL");
+                            })
+                    .anySatisfy(
+                            r -> {
+                                assertThat(r).containsEntry("dish_id", "dish-new-conflict");
+                                assertThat(r).containsEntry("attr_key", "allergen_peanut");
+                                assertThat(r).containsEntry("reason", "NEW_CONFLICT");
+                            });
+
+            // Re-verifying dish-risk-up on v2 resolves its queue row and restores STRICT access.
+            releases.verify(
+                    "reviewer-2",
+                    new Verification(
+                            v2,
+                            "dish-risk-up",
+                            "REGULAR",
+                            "allergen_peanut",
+                            "CONFIRMED_ABSENT",
+                            "re-checked-v2"));
+            assertThat(catalog.items(strictPeanut, null).items())
+                    .extracting("dishId")
+                    .containsExactlyInAnyOrder(
+                            "dish-unchanged", "dish-prior-override", "dish-risk-up");
+            assertThat(releases.queue())
+                    .noneMatch(
+                            r ->
+                                    "dish-risk-up".equals(r.get("dish_id"))
+                                            && "NEW_RISK_SIGNAL".equals(r.get("reason")));
+
+            // Rollback to v1 restores all 5 historical v1 verifications cleanly.
+            releases.activate("publisher", v1, true);
+            assertThat(catalog.items(strictPeanut, null).items()).hasSize(5);
+        } finally {
+            jdbc.update(
+                    "UPDATE catalog_state SET active_release_id='demo', catalog_revision=catalog_revision+1 WHERE state_id=1");
+            jdbc.update("UPDATE catalog_release SET status='PUBLISHED' WHERE release_id='demo'");
+            for (String rel : List.of(v2, v1)) {
+                jdbc.update(
+                        "DELETE FROM facet_reverification_queue WHERE release_id=? OR previous_release_id=?",
+                        rel,
+                        rel);
+                jdbc.update(
+                        "DELETE FROM facet_verification WHERE release_id=? OR source_release_id=?",
+                        rel,
+                        rel);
+                jdbc.update("DELETE FROM catalog_offer WHERE release_id=?", rel);
+                jdbc.update("DELETE FROM catalog_venue WHERE release_id=?", rel);
+                jdbc.update("DELETE FROM catalog_chunk WHERE release_id=?", rel);
+                jdbc.update("DELETE FROM catalog_release WHERE release_id=?", rel);
+            }
+            jdbc.update(
+                    """
+                    UPDATE source_policy
+                    SET storage_allowed='UNKNOWN', display_allowed='UNKNOWN', llm_processing_allowed='UNKNOWN',
+                        expires_at=NULL, evidence_ref=NULL, revision=1
+                    WHERE channel IN ('GOOGLE_MAPS','UBER_EATS')
+                    """);
+        }
+    }
+
+    private void publishSingleChunk(
+            String releaseId,
+            String snapshotHash,
+            String rulesVersion,
+            Venue venue,
+            List<Offer> offers)
+            throws Exception {
+        releases.create(
+                "operator",
+                new NewRelease(releaseId, snapshotHash, rulesVersion, 1, offers.size()));
+        byte[] chunkBytes = json.writeValueAsBytes(new Chunk(0, List.of(venue), offers));
+        String hash = releases.append(releaseId, chunkBytes);
+        String manifest =
+                HexFormat.of()
+                        .formatHex(
+                                MessageDigest.getInstance("SHA-256")
+                                        .digest(hash.getBytes(StandardCharsets.US_ASCII)));
+        releases.complete("operator", releaseId, new Check(manifest));
+        releases.review("reviewer", releaseId, new Review(manifest, true, "cf-test"));
+        releases.activate("publisher", releaseId, false);
     }
 
     @Test
