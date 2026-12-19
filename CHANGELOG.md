@@ -8,6 +8,15 @@
 - 节点文档：docs/<node>/
 ```
 
+## 2026-12-19 · React 前端应用 · opus
+
+- 新增：`apps/web/` 前端应用，实现规范 v0.4 的全部页面：首页、搜索（门店 / 菜品）、门店、菜品、问 AI 娘、登录、注册、找回密码、我的，桌面与手机两种布局，浅色与暗色「夜港」，五位 AI 娘。
+- 决定：技术栈改为 React 19 + Rsbuild（Rspack）+ React Router 7 + Ant Design 6 + TanStack Query 5 + Zustand + Axios + i18next，贴近国内大厂实践（[ADR 0015](docs/adr/0015-react-frontend-stack-opus.md)）；首版是 CSR SPA，不做 SSR，附 Nginx 参考配置（[ADR 0016](docs/adr/0016-csr-spa-opus.md)）；先对 MSW mock 开发，后端代码不动（[ADR 0017](docs/adr/0017-msw-mock-first-opus.md)）。
+- 新增：Mock 场景面板，可逐一复现 18 种聊天状态、8 种目录状态和全部账号错误。mock 数据全部虚构。
+- 新增：Vitest + React Testing Library 178 项测试（覆盖率语句 79%、分支 72%），Playwright 端到端 32 项（桌面 + 手机，含 axe 无障碍与规范 AC 10 键盘全流程）；CI 增加 `web` 任务。
+- 修复：前端消息字节数改为与 Java `Turn.messageBytes` 相同的算法。
+- 说明：本节点没有后端、迁移或 API 变更；前端用到的接口与需要后端确认的缺口见 [API 说明](docs/frontend-web/api-opus.md)。节点文档：[docs/frontend-web/](docs/frontend-web/spec-opus.md)。
+
 ## 2026-12-19 · 暗色主题与 AI 娘看板娘 · opus
 
 - 新增：暗色主题「夜港」。原型里写死的颜色全部改成语义 token，暗色只覆盖 token 的值，浅色效果不变。默认跟随系统设置，也可以在「我的 → 外观」里手动选，选择存在本机（[ADR 0012](docs/adr/0012-dark-theme-tokens-opus.md)）。

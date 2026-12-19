@@ -2,6 +2,8 @@
 
 > 2026-12-13 更新。当前后端的 Compose、Java、FastAPI 和联调命令见 [README](../../README.md) 与 [CI/CD 手册](backend-delivery.md)。下文还包含前端与后续阶段的规划。
 
+> 2026-12-19 更新：前端应用在 [apps/web/](../../apps/web/README.md)，`pnpm dev:mock` 不需要后端，`pnpm dev` 通过 `/api/v1` 代理连本地 Java。
+
 - 文档版本：v0.5。
 - 更新日期：2026-12-12（Australia/Sydney）。
 - 状态：development contract；仓库内已落盘 Flyway `V1–V4` 迁移脚本、`services/ingestion/` 采集引擎、`services/annotation/` CV 标注建库管线与 `services/enrichment/` V4 数据挖掘增强管线（含 64 项 pytest 测试），但业务 application（Next.js / Spring Boot / FastAPI）、Compose 与 Makefile 仍待实现。

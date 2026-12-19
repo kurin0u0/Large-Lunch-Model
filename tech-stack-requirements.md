@@ -120,6 +120,8 @@ MySQL 保存结构化目录、用户、会话、draft、audit 和版本；本地
 
 ## 4. Frontend 要求
 
+> 2026-12-19 更新：前端已按 Owner 要求改用 React + Rsbuild + Ant Design 等国内大厂常见选型，首版为 CSR SPA，见 [ADR 0015](docs/adr/0015-react-frontend-stack-opus.md)、[ADR 0016](docs/adr/0016-csr-spa-opus.md)。下表与 SSR 段落是原计划，其余约束（token 只在内存、同源 `/api/v1`、不自动重发收费请求、草稿规则等）继续有效。
+
 | 用途 | 默认选型 |
 | --- | --- |
 | 类型与组件 | TypeScript strict、Tailwind CSS、shadcn/ui |
@@ -369,7 +371,7 @@ Redis key 必须有明确前缀 namespace、TTL 与版本维度（如 `llm:{env}
 
 | 路径 | 内容 |
 | --- | --- |
-| `apps/web/` | Next.js / React frontend |
+| `apps/web/` | React frontend（Rsbuild，见 ADR 0015） |
 | `services/business-api/` | Java 21 / Spring Boot / Spring Security / MyBatis-Plus / Flyway migrations |
 | `services/ai-app/` | FastAPI、provider adapters、AI tools |
 | `tools/ingestion/` | 首轮文件校验与 API import / admin CLI |

@@ -329,3 +329,36 @@ jobs:
         run: |
           bash -n deploy/staging.sh
           API_IMAGE=local/api AI_IMAGE=local/ai docker compose -f deploy/compose.staging.yaml config --no-env-resolution --quiet
+
+  web:
+    name: web
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: apps/web/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: apps/web/pnpm-lock.yaml
+      - name: Install
+        run: pnpm install --frozen-lockfile
+      - name: Lint, format, typecheck
+        run: |
+          pnpm lint
+          pnpm format:check
+          pnpm typecheck
+      - name: Unit and component tests with coverage
+        run: pnpm test:coverage
+      - name: Production build (real API)
+        run: pnpm build
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+      - name: End-to-end (builds the mock bundle, desktop + phone)
+        run: pnpm e2e --trace off
