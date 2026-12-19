@@ -77,7 +77,7 @@
     </foreach>
     <foreach collection="filter.diet" item="key">
       AND <choose>
-        <when test="filter.strict"><include refid="verifiedValue"><property name="prefix" value="cert_"/></include></when>
+        <when test="filter.strict or filter.recommendation"><include refid="verifiedValue"><property name="prefix" value="cert_"/></include></when>
         <otherwise>
           COALESCE(<include refid="verifiedValue"><property name="prefix" value="cert_"/></include>,
             <include refid="autoValue"><property name="prefix" value="cert_"/></include>)

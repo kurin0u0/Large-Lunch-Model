@@ -3,7 +3,11 @@ package com.largelunch.catalog;
 import static com.largelunch.domain.catalog.ReleaseData.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -26,15 +30,281 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.MediaType;
 import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.context.jdbc.Sql;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 @Sql("/catalog/demo.sql")
 class CatalogReleaseTest extends IntegrationTest {
     @Autowired CatalogService catalog;
     @Autowired ReleaseService releases;
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void bulkCarryPreservesEveryAttributeWhenOneVariantStraddlesTwoPages() throws Exception {
+        jdbc.update(
+                "UPDATE source_policy SET storage_allowed='ALLOWED', display_allowed='ALLOWED',expires_at=UTC_TIMESTAMP()+INTERVAL 1 DAY");
+        var venue =
+                json.readValue(
+                        jdbc.queryForObject(
+                                "SELECT profile FROM catalog_venue WHERE release_id='demo'",
+                                String.class),
+                        Venue.class);
+        var template =
+                json.readValue(
+                        jdbc.queryForObject(
+                                "SELECT payload FROM catalog_offer WHERE release_id='demo' AND price_id='demo-dine'",
+                                String.class),
+                        ObjectNode.class);
+        var offers = new java.util.ArrayList<Offer>();
+        for (int n = 0; n < 43; n++) {
+            offers.add(
+                    json.treeToValue(
+                            template.put("priceId", "p" + n).put("dishId", "d" + n), Offer.class));
+        }
+        publishSingleChunk("bulk-a", "e".repeat(64), "rules1", venue, offers);
+        jdbc.update(
+                """
+            INSERT INTO facet_verification(release_id,dish_id,variant_key,attr_key,verified_value,verified_by,evidence_ref)
+            SELECT o.release_id,o.dish_id,o.variant_key,CONCAT('allergen_',k.name),'CONFIRMED_ABSENT','reviewer','proof'
+            FROM catalog_offer o CROSS JOIN JSON_TABLE(?, '$[*]' COLUMNS(name VARCHAR(32) PATH '$')) k
+            WHERE o.release_id='bulk-a'
+            """,
+                json.writeValueAsString(com.largelunch.domain.catalog.CatalogData.ALLERGENS));
+        publishSingleChunk("bulk-b", "f".repeat(64), "rules2", venue, offers);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT COUNT(*) FROM facet_verification WHERE release_id='bulk-b' AND source_release_id='bulk-a'",
+                                Integer.class))
+                .isEqualTo(516);
+        assertThat(releases.queue()).isEmpty();
+    }
+
+    @Test
+    void strictProteinAndRecommendationDietRequireHumanVerification() {
+        jdbc.update(
+                """
+                UPDATE catalog_offer SET payload=JSON_SET(payload,'$.facets.cert_gluten_free','CONFIRMED_PRESENT',
+                    '$.facets.protein_pork','CONFIRMED_ABSENT') WHERE release_id='demo' AND price_id='demo-dine'
+                """);
+        var strict = Map.of("mode", "DINE_IN", "excludeProteins", "pork", "allergenMode", "STRICT");
+        var diet = Map.of("mode", "DINE_IN", "diet", "gluten_free");
+        assertThat(catalog.items(strict, null).emptyReason()).isEqualTo("STRICT_NO_VERIFIED_DATA");
+        assertThat(catalog.candidates(strict, false)).isEmpty();
+        assertThat(catalog.items(diet, null).items()).hasSize(1);
+        assertThat(catalog.candidates(diet, false)).isEmpty();
+        releases.verifyBatch(
+                "reviewer",
+                List.of(
+                        new Verification(
+                                "demo",
+                                "demo-curry",
+                                "CHICKEN",
+                                "protein_pork",
+                                "CONFIRMED_ABSENT",
+                                "review"),
+                        new Verification(
+                                "demo",
+                                "demo-curry",
+                                "CHICKEN",
+                                "cert_gluten_free",
+                                "CONFIRMED_PRESENT",
+                                "review")));
+        assertThat(catalog.items(strict, null).items())
+                .extracting("priceId")
+                .containsExactly("demo-dine");
+        assertThat(catalog.candidates(diet, false))
+                .extracting("priceId")
+                .containsExactly("demo-dine");
+    }
+
+    @Test
+    void reviewQueueRemainsReadableWhileAnotherSessionLocksThePointer() throws Exception {
+        try (var connection = jdbc.getDataSource().getConnection();
+                var executor = Executors.newSingleThreadExecutor()) {
+            connection.setAutoCommit(false);
+            try (var statement = connection.createStatement()) {
+                statement
+                        .executeQuery(
+                                "SELECT active_release_id FROM catalog_state WHERE state_id=1 FOR UPDATE")
+                        .close();
+                try {
+                    assertThat(executor.submit(() -> releases.queue()).get(3, TimeUnit.SECONDS))
+                            .isEmpty();
+                } finally {
+                    connection.rollback();
+                }
+            }
+        }
+    }
+
+    @Test
+    @WithMockUser(roles = "REVIEWER")
+    void pageConflictsAndDismissOnlyAfterCurrentReleaseReview() throws Exception {
+        jdbc.update(
+                "UPDATE catalog_offer SET payload=JSON_SET(payload,'$.conflict',CAST('true' AS JSON)) WHERE release_id='demo'");
+        String url = "/api/v1/admin/facet-review-queue";
+        mvc.perform(get(url).param("offset", "1").param("limit", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].variant_key").value("PORK"));
+        mvc.perform(get(url).param("limit", "101")).andExpect(status().isBadRequest());
+        mvc.perform(get(url).param("offset", "-1")).andExpect(status().isBadRequest());
+        releases.verify(
+                "reviewer",
+                new Verification(
+                        "demo", "demo-curry", "CHICKEN", "protein_pork", "UNKNOWN", "uncertain"));
+        assertThat(releases.queue()).hasSize(3);
+        releases.verify(
+                "reviewer",
+                new Verification(
+                        "demo",
+                        "demo-curry",
+                        "CHICKEN",
+                        "protein_pork",
+                        "CONFIRMED_ABSENT",
+                        "confirmed"));
+        assertThat(releases.queue())
+                .hasSize(2)
+                .noneMatch(row -> "CHICKEN".equals(row.get("variant_key")));
+        assertThat(catalog.candidates(Map.of("mode", "DINE_IN"), false)).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"USER", "OPERATOR", "REVIEWER", "PUBLISHER"})
+    void catalogAdminPermissionsCoverEveryRouteAndAlias(String role) throws Exception {
+        String root = "/api/v1/admin";
+        String policies = root + "/source-policies/GOOGLE_MAPS";
+        String batches = root + "/ingestion/batches";
+        String release = root + "/catalog-releases/demo";
+        for (String url :
+                List.of(policies, root + "/catalog-releases", release, batches + "/demo")) {
+            mvc.perform(get(url).with(user(role).roles(role)))
+                    .andExpect("USER".equals(role) ? status().isForbidden() : status().isOk());
+        }
+        if (!"OPERATOR".equals(role)) {
+            deny(
+                    role,
+                    patch(policies),
+                    patch(root + "/sources/GOOGLE_MAPS"),
+                    post(batches),
+                    post(batches + "/demo/records"),
+                    post(batches + "/demo/complete"));
+        }
+        if (!"REVIEWER".equals(role)) {
+            deny(
+                    role,
+                    get(root + "/facet-review-queue"),
+                    post(release + "/review"),
+                    post(batches + "/demo/review"),
+                    post(root + "/facet-verifications"));
+            mvc.perform(
+                            post(BATCH)
+                                    .with(user(role).roles(role))
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(json.writeValueAsBytes(List.of(peanut("CHICKEN")))))
+                    .andExpect(status().isForbidden());
+        }
+        if (!"PUBLISHER".equals(role)) {
+            deny(
+                    role,
+                    post(release + "/publish"),
+                    post(batches + "/demo/publish"),
+                    post(release + "/rollback"),
+                    post(release + "/withdraw"),
+                    post(root + "/menu-snapshots/demo/withdraw"));
+        }
+    }
+
+    private void deny(String role, MockHttpServletRequestBuilder... requests) throws Exception {
+        for (var request : requests) {
+            mvc.perform(
+                            request.with(user(role).roles(role))
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content("{}"))
+                    .andExpect(status().isForbidden());
+        }
+    }
+
+    @Test
+    @org.springframework.transaction.annotation.Transactional
+    void threeHopsPreserveOriginalEvidenceAndQueueNewRisksFromEitherChannel() throws Exception {
+        jdbc.update(
+                "UPDATE source_policy SET storage_allowed='ALLOWED', display_allowed='ALLOWED',expires_at=UTC_TIMESTAMP()+INTERVAL 1 DAY");
+        var venue =
+                json.readValue(
+                        jdbc.queryForObject(
+                                "SELECT profile FROM catalog_venue WHERE release_id='demo'",
+                                String.class),
+                        Venue.class);
+        var base =
+                json.readValue(
+                        jdbc.queryForObject(
+                                "SELECT payload FROM catalog_offer WHERE release_id='demo' AND price_id='demo-dine'",
+                                String.class),
+                        ObjectNode.class);
+        base.putObject("facets");
+        var dine = json.treeToValue(base, Offer.class);
+        var deliveryJson = base.deepCopy().put("channel", "UBER_EATS").put("priceId", "second");
+        var delivery = json.treeToValue(deliveryJson, Offer.class);
+        publishSingleChunk("hops1", "a".repeat(64), "rules1", venue, List.of(dine, delivery));
+        for (String cert :
+                List.of("cert_halal", "cert_gluten_free", "cert_vegan", "cert_vegetarian")) {
+            releases.verify(
+                    "reviewer",
+                    new Verification(
+                            "hops1",
+                            dine.dishId(),
+                            dine.variantKey(),
+                            cert,
+                            cert.equals("cert_vegan") ? "OPTION_AVAILABLE" : "CONFIRMED_PRESENT",
+                            "proof"));
+        }
+        releases.verify(
+                "reviewer",
+                new Verification(
+                        "hops1",
+                        dine.dishId(),
+                        dine.variantKey(),
+                        "allergen_peanut",
+                        "CONFIRMED_ABSENT",
+                        "proof"));
+        publishSingleChunk("hops2", "b".repeat(64), "rules2", venue, List.of(delivery, dine));
+        deliveryJson
+                .putObject("facets")
+                .put("protein_pork", "PRESENT")
+                .put("allergen_wheat", "LIKELY_PRESENT")
+                .put("cert_vegan", "CONFIRMED_ABSENT");
+        publishSingleChunk(
+                "hops3",
+                "c".repeat(64),
+                "rules3",
+                venue,
+                List.of(dine, json.treeToValue(deliveryJson, Offer.class)));
+        assertThat(releases.queue())
+                .extracting(r -> r.get("attr_key"))
+                .containsExactlyInAnyOrder(
+                        "cert_halal", "cert_gluten_free", "cert_vegetarian", "cert_vegan");
+        assertThat(releases.queue())
+                .allSatisfy(r -> assertThat(r).containsEntry("reason", "NEW_RISK_SIGNAL"));
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT source_release_id FROM facet_verification WHERE release_id='hops3' AND attr_key='allergen_peanut'",
+                                String.class))
+                .isEqualTo("hops1");
+        releases.withdraw("publisher", "hops3");
+        assertThat(releases.queue()).isEmpty();
+        publishSingleChunk("hops4", "d".repeat(64), "rules4", venue, List.of(dine, delivery));
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT COUNT(*) FROM facet_verification WHERE release_id='hops4'",
+                                Integer.class))
+                .isZero();
+    }
 
     @Test
     @WithMockUser(roles = "OPERATOR")
@@ -907,6 +1177,21 @@ class CatalogReleaseTest extends IntegrationTest {
                                 assertThat(r).containsEntry("reason", "NEW_CONFLICT");
                             });
 
+            releases.verify(
+                    "reviewer-2",
+                    new Verification(
+                            v2,
+                            "dish-risk-up",
+                            "REGULAR",
+                            "allergen_peanut",
+                            "UNKNOWN",
+                            "inconclusive"));
+            assertThat(releases.queue())
+                    .anyMatch(
+                            r ->
+                                    "dish-risk-up".equals(r.get("dish_id"))
+                                            && "NEW_RISK_SIGNAL".equals(r.get("reason")));
+
             // Re-verifying dish-risk-up on v2 resolves its queue row and restores STRICT access.
             releases.verify(
                     "reviewer-2",
@@ -934,6 +1219,14 @@ class CatalogReleaseTest extends IntegrationTest {
             // Rollback to v1 restores all 5 historical v1 verifications cleanly.
             releases.activate("publisher", v1, true);
             assertThat(catalog.items(strictPeanut, null).items()).hasSize(5);
+            // Expiry is time-based and must invalidate even an otherwise current cursor.
+            var page = catalog.items(Map.of("limit", "2"), null);
+            jdbc.update("UPDATE source_policy SET expires_at=UTC_TIMESTAMP() - INTERVAL 1 SECOND");
+            assertThat(catalog.items(Map.of(), null).items()).isEmpty();
+            assertThatThrownBy(() -> catalog.items(Map.of("cursor", page.cursor()), null))
+                    .isInstanceOfSatisfying(
+                            BizException.class,
+                            ex -> assertThat(ex.code()).isEqualTo("DATA_CHANGED"));
         } finally {
             jdbc.update(
                     "UPDATE catalog_state SET active_release_id='demo', catalog_revision=catalog_revision+1 WHERE state_id=1");

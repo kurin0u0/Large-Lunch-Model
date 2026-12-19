@@ -216,6 +216,15 @@ public class CatalogService {
         return row;
     }
 
+    public Page<ItemVO> menu(String restaurantId, Map<String, String> filters) {
+        var scoped = new HashMap<>(filters);
+        scoped.put("restaurantId", restaurantId);
+        var page = items(scoped, null);
+        // The path identifies a resource. A restrictive filter is not a missing restaurant.
+        if (page.items().isEmpty()) restaurant(restaurantId, Map.of());
+        return page;
+    }
+
     public Page<ItemVO> items(Map<String, String> filters, String dishId) {
         View view = view(filters, false, false, dishId, false);
         CatalogQuery f = view.selection().filter();
@@ -225,7 +234,11 @@ public class CatalogService {
                         .limit(f.limit())
                         .map(row -> item(view, row, read(row.document(), Offer.class)))
                         .toList();
-        if (result.isEmpty() && dishId != null) throw notFound();
+        if (result.isEmpty()
+                && dishId != null
+                && (view.selection().releaseId() == null
+                        || !mapper.dishExists(view.selection().releaseId(), dishId)))
+            throw notFound();
         String cursor = null;
         if (rows.size() > f.limit()) {
             Offer last = read(rows.get(f.limit() - 1).document(), Offer.class);
@@ -240,7 +253,7 @@ public class CatalogService {
         }
         String reason =
                 result.isEmpty()
-                        ? emptyReason(f, () -> !items(ordinary(filters), null).items().isEmpty())
+                        ? emptyReason(f, () -> !items(ordinary(filters), dishId).items().isEmpty())
                         : null;
         if (result.isEmpty()
                 && !view.empty()

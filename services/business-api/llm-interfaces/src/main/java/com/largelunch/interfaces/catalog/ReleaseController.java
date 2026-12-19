@@ -19,6 +19,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -106,8 +107,10 @@ public class ReleaseController {
 
     @GetMapping("/facet-review-queue")
     @PreAuthorize(REVIEW)
-    public ApiResult<List<Map<String, Object>>> queue() {
-        return ApiResult.ok(service.queue());
+    public ApiResult<List<Map<String, Object>>> queue(
+            @RequestParam(defaultValue = "0") int offset,
+            @RequestParam(defaultValue = "100") int limit) {
+        return ApiResult.ok(service.queue(offset, limit));
     }
 
     @PostMapping("/facet-verifications")

@@ -24,6 +24,53 @@ class CatalogSearchTest extends IntegrationTest {
     @Autowired CatalogService catalog;
 
     @Test
+    void distinguishMissingResourcesFromFilteredResults() throws Exception {
+        mvc.perform(get("/api/v1/restaurants/missing/menu")).andExpect(status().isNotFound());
+        mvc.perform(get("/api/v1/restaurants/demo-cafe/menu").param("maxPrice", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.emptyReason").value("NO_MATCH"));
+        mvc.perform(get("/api/v1/menu-items/missing")).andExpect(status().isNotFound());
+        mvc.perform(
+                        get("/api/v1/menu-items/demo-curry")
+                                .param("allergens", "peanut")
+                                .param("allergenMode", "STRICT"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.emptyReason").value("STRICT_NO_VERIFIED_DATA"));
+        // Another dish meets the budget but sashimi does not. Diagnostics must keep the path scope.
+        mvc.perform(
+                        get("/api/v1/menu-items/demo-sashimi")
+                                .param("maxPrice", "12")
+                                .param("allergens", "peanut")
+                                .param("allergenMode", "STRICT"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.emptyReason").value("NO_MATCH"));
+    }
+
+    @Test
+    void fishGuardChecksTranslationsAndVariantLabelsIndependently() throws Exception {
+        var item =
+                json.readValue(
+                        jdbc.queryForObject(
+                                "SELECT payload FROM catalog_offer WHERE release_id='demo' AND price_id='demo-dine'",
+                                String.class),
+                        com.fasterxml.jackson.databind.node.ObjectNode.class);
+        for (var field :
+                Map.of("nameZh", "三文鱼刺身", "nameEn", "Salmon special", "variantLabel", "Tuna")
+                        .entrySet()) {
+            var suspicious =
+                    json.treeToValue(
+                            item.deepCopy().put(field.getKey(), field.getValue()), Offer.class);
+            assertThatThrownBy(() -> CatalogValidation.offer(suspicious, Instant.now()))
+                    .isInstanceOf(BizException.class);
+        }
+        CatalogValidation.offer(
+                json.treeToValue(
+                        item.put("nameZh", "鱼香茄子").put("nameEn", "Fish-fragrant eggplant"),
+                        Offer.class),
+                Instant.now());
+    }
+
+    @Test
     void strictDiagnosticRetainsBudgetAndRestaurantFilters() {
         var filters = Map.of("allergens", "fish", "allergenMode", "STRICT", "maxPrice", "1");
         assertThat(catalog.items(filters, null).emptyReason()).isEqualTo("NO_MATCH");

@@ -5,9 +5,12 @@ import static com.largelunch.domain.catalog.ReleaseData.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.largelunch.common.error.BizException;
-import com.largelunch.domain.catalog.CatalogData;
 import com.largelunch.domain.catalog.ReleaseCarryForward;
 import com.largelunch.infra.catalog.ReleaseRepository;
+import com.largelunch.infra.catalog.ReleaseRepository.Carried;
+import com.largelunch.infra.catalog.ReleaseRepository.Invalidated;
+import com.largelunch.infra.catalog.ReleaseRepository.StoredVerification;
+import com.largelunch.infra.catalog.ReleaseRepository.VariantKey;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -16,7 +19,6 @@ import java.time.Clock;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HexFormat;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -37,14 +39,17 @@ public class ReleaseService {
         this.clock = clock;
     }
 
+    @Transactional(readOnly = true)
     public List<Release> list() {
         return repo.releases();
     }
 
+    @Transactional(readOnly = true)
     public Release release(String id) {
         return repo.release(id, false);
     }
 
+    @Transactional(readOnly = true)
     public Map<String, Object> policyFor(String channel) {
         return repo.policy(channel);
     }
@@ -178,50 +183,45 @@ public class ReleaseService {
 
     private void carryForwardVerifications(
             String actor, String previousReleaseId, String targetId) {
-        List<ReleaseRepository.StoredVerification> existing =
-                repo.verificationsForRelease(previousReleaseId);
-        if (existing.isEmpty()) {
-            return;
-        }
-        record VariantKey(String dishId, String variantKey) {}
-        Map<VariantKey, List<ReleaseRepository.StoredVerification>> byVariant =
-                new LinkedHashMap<>();
-        for (ReleaseRepository.StoredVerification sv : existing) {
-            byVariant
-                    .computeIfAbsent(
-                            new VariantKey(sv.dishId(), sv.variantKey()), k -> new ArrayList<>())
-                    .add(sv);
-        }
+        final int batchSize = 500;
+        StoredVerification after = null;
         int carried = 0;
         int invalidated = 0;
-        for (var entry : byVariant.entrySet()) {
-            VariantKey vk = entry.getKey();
-            List<CatalogData.Offer> nextOffers =
-                    repo.offersForVariant(targetId, vk.dishId(), vk.variantKey());
-            if (nextOffers.isEmpty()) {
-                continue;
-            }
-            List<CatalogData.Offer> prevOffers =
-                    repo.offersForVariant(previousReleaseId, vk.dishId(), vk.variantKey());
-            String nextFp = ReleaseCarryForward.contentFingerprint(nextOffers);
-            for (ReleaseRepository.StoredVerification sv : entry.getValue()) {
-                ReleaseCarryForward.Decision decision =
+        while (true) {
+            var batch = repo.verificationsForRelease(previousReleaseId, after, batchSize);
+            if (batch.isEmpty()) break;
+            var keys =
+                    batch.stream()
+                            .map(v -> new VariantKey(v.dishId(), v.variantKey()))
+                            .distinct()
+                            .toList();
+            var next = repo.offersForVariants(targetId, keys);
+            var previous = repo.offersForVariants(previousReleaseId, keys);
+            List<Carried> accepted = new ArrayList<>();
+            List<Invalidated> rejected = new ArrayList<>();
+            for (StoredVerification sv : batch) {
+                var key = new VariantKey(sv.dishId(), sv.variantKey());
+                var offers = next.get(key);
+                if (offers == null) continue;
+                var decision =
                         ReleaseCarryForward.evaluate(
                                 sv.attrKey(),
                                 sv.verifiedValue(),
                                 sv.contentFingerprint(),
-                                prevOffers,
-                                nextOffers);
+                                previous.get(key),
+                                offers);
                 if (decision.carryForward()) {
-                    String origin =
-                            sv.sourceReleaseId() != null ? sv.sourceReleaseId() : previousReleaseId;
-                    carried += repo.carryForwardVerification(targetId, sv, origin, nextFp);
+                    accepted.add(new Carried(sv, ReleaseCarryForward.contentFingerprint(offers)));
                 } else {
-                    repo.enqueueReverification(
-                            targetId, sv, previousReleaseId, decision.invalidationReason());
-                    invalidated++;
+                    rejected.add(new Invalidated(sv, decision.invalidationReason()));
                 }
             }
+            repo.carryForward(targetId, previousReleaseId, accepted);
+            repo.enqueueReverification(targetId, previousReleaseId, rejected);
+            carried += accepted.size();
+            invalidated += rejected.size();
+            if (batch.size() < batchSize) break;
+            after = batch.getLast();
         }
         if (carried > 0 || invalidated > 0) {
             repo.audit(
@@ -265,8 +265,17 @@ public class ReleaseService {
         return active;
     }
 
+    @Transactional(readOnly = true)
     public List<Map<String, Object>> queue() {
-        return repo.reviewQueue(lockReviewTarget());
+        return queue(0, 100);
+    }
+
+    @Transactional(readOnly = true)
+    public List<Map<String, Object>> queue(int offset, int limit) {
+        check(offset >= 0 && limit >= 1 && limit <= 100);
+        String active = repo.activeReleaseId();
+        if (active != null && !repo.release(active, false).synthetic()) allowed(true, false);
+        return repo.reviewQueue(active, offset, limit);
     }
 
     public void verify(String actor, Verification v) {
@@ -310,7 +319,11 @@ public class ReleaseService {
     }
 
     private void allowed(boolean display) {
-        if (!repo.permitted(display))
+        allowed(display, true);
+    }
+
+    private void allowed(boolean display, boolean lock) {
+        if (!repo.permitted(display, lock))
             throw new BizException(
                     403, "SOURCE_NOT_PERMITTED", "Both data sources require valid permission");
     }

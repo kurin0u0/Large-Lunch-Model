@@ -713,6 +713,23 @@ def test_review_p0_a_contains_punctuation_negation_and_tier2_fallthrough() -> No
     assert ("allergen_fish", "CONFIRMED_PRESENT") in {(e["attr_key"], e["attr_value"]) for e in ev_reg_lbl}
 
 
+def test_importer_fish_guard_checks_titles_and_variants_independently() -> None:
+    imp = _load_import_catalog()
+    for labels in (
+        ("House", "三文鱼刺身", None, "REGULAR", None),
+        ("House", None, "Salmon special", "REGULAR", "Regular"),
+        ("House", None, None, "REGULAR", "Tuna"),
+        ("No", "Fish", None, "REGULAR", None),
+    ):
+        facets = {"protein_seafood": "UNKNOWN", "allergen_fish": "UNKNOWN"}
+        imp.guard(facets, *labels)
+        assert facets["allergen_fish"] == "LIKELY_PRESENT"
+
+    facets = {"protein_seafood": "UNKNOWN", "allergen_fish": "UNKNOWN"}
+    imp.guard(facets, "House", "鱼香茄子", "Fish-fragrant eggplant", "REGULAR", "Vegan Fish")
+    assert facets["allergen_fish"] == "UNKNOWN"
+
+
 def test_review_a3_and_a4_importer_masks_and_partial_absent_marine_fallback() -> None:
     imp = _load_import_catalog()
     for safe_title in ("Avocado Nigiri", "Inari Nigiri", "Vegan Fish", "Braised eggplant with fish flavor sauce"):

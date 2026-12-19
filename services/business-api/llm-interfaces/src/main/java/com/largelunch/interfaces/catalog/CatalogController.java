@@ -7,7 +7,6 @@ import com.largelunch.app.catalog.CatalogService.ItemVO;
 import com.largelunch.app.catalog.CatalogService.Page;
 import com.largelunch.app.catalog.CatalogService.RestaurantVO;
 import com.largelunch.common.api.ApiResult;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -65,9 +64,7 @@ public class CatalogController {
     @GetMapping("/restaurants/{id}/menu")
     public ApiResult<Page<ItemVO>> menu(
             @PathVariable String id, @RequestParam Map<String, String> filters) {
-        var params = new HashMap<>(filters);
-        params.put("restaurantId", id);
-        return ApiResult.ok(service.items(params, null));
+        return ApiResult.ok(service.menu(id, filters));
     }
 
     @GetMapping({"/menu-items", "/menu-items/search"})

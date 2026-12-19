@@ -27,6 +27,10 @@ public interface CatalogMapper {
             "SELECT profile FROM catalog_venue WHERE release_id=#{releaseId} ORDER BY restaurant_id")
     List<String> profiles(String releaseId);
 
+    @Select(
+            "SELECT EXISTS(SELECT 1 FROM catalog_offer WHERE release_id=#{releaseId} AND dish_id=#{dishId})")
+    boolean dishExists(@Param("releaseId") String releaseId, @Param("dishId") String dishId);
+
     List<Row> offers(Selection selection);
 
     List<String> matchingVenues(Selection selection);

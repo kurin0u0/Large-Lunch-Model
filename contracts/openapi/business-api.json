@@ -244,6 +244,25 @@
     "/api/v1/admin/facet-review-queue" : {
       "get" : {
         "operationId" : "queue",
+        "parameters" : [ {
+          "in" : "query",
+          "name" : "offset",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32",
+            "default" : 0
+          }
+        }, {
+          "in" : "query",
+          "name" : "limit",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32",
+            "default" : 100
+          }
+        } ],
         "responses" : {
           "200" : {
             "content" : {
