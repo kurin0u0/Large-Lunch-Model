@@ -31,6 +31,7 @@ public record Turn(
                 || message == null
                 || message.isBlank()
                 || message.codePointCount(0, message.length()) > 2000
+                || messageBytes(message) > 4000
                 || budget == null) throw invalid();
         task = task == null ? "recommendation" : task;
         if (!Set.of("recommendation", "overview").contains(task)
@@ -47,6 +48,21 @@ public record Turn(
         query.put("maxPrice", BigDecimal.valueOf(budget.cents(), 2).toPlainString());
         query.put("portion", "SINGLE");
         filters = Collections.unmodifiableMap(query);
+    }
+
+    // Budget includes escaping inside the nested provider JSON, matching FastAPI.
+    private static int messageBytes(String message) {
+        int raw = message.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+        return raw
+                + message.chars()
+                        .map(
+                                c ->
+                                        switch (c) {
+                                            case '"', '\\' -> 3;
+                                            case '\n', '\r', '\t', '\b', '\f' -> 2;
+                                            default -> c < 32 ? 6 : 0;
+                                        })
+                        .sum();
     }
 
     public Candidate select(List<Candidate> candidates, String id, int quantity) {

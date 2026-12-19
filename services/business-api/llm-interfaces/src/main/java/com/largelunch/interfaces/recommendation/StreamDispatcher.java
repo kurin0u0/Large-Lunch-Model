@@ -7,7 +7,7 @@ import jakarta.annotation.PreDestroy;
 import java.io.IOException;
 import java.util.Map;
 import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.*;
 import org.slf4j.MDC;
 import org.springframework.stereotype.Component;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
@@ -25,6 +25,7 @@ public class StreamDispatcher {
     private final ScheduledThreadPoolExecutor timers =
             new ScheduledThreadPoolExecutor(
                     2, Thread.ofPlatform().name("ai-heartbeat-", 0).factory());
+    private final ExecutorService cancellations = Executors.newVirtualThreadPerTaskExecutor();
     private final RecommendationService service;
 
     public StreamDispatcher(RecommendationService service) {
@@ -36,15 +37,21 @@ public class StreamDispatcher {
     void shutdown() {
         workers.shutdown();
         timers.shutdown();
+        cancellations.shutdown();
     }
 
     public SseEmitter start(Dispatch job) {
         var emitter = new SseEmitter(90000L);
         var seq = new AtomicInteger();
+        var cancelled = new AtomicBoolean();
+        var heartbeat = new AtomicReference<ScheduledFuture<?>>();
         Runnable cancel =
                 () -> {
+                    if (!cancelled.compareAndSet(false, true)) return;
+                    var beat = heartbeat.get();
+                    if (beat != null) beat.cancel(false);
                     if (!job.replay() && !job.candidates().isEmpty())
-                        service.cancel(job.actor().userId(), job.id());
+                        cancellations.execute(() -> service.cancel(job.actor().userId(), job.id()));
                 };
         emitter.onTimeout(cancel);
         emitter.onError(ignored -> cancel.run());
@@ -63,6 +70,11 @@ public class StreamDispatcher {
                                     15,
                                     15,
                                     TimeUnit.SECONDS);
+                    heartbeat.set(beat);
+                    if (cancelled.get()) {
+                        beat.cancel(false);
+                        return;
+                    }
                     try (var ignored = MDC.putCloseable("request_id", requestId)) {
                         if (!job.replay())
                             send(

@@ -65,7 +65,17 @@ public class RecommendationService {
                                 turn,
                                 job.candidates(),
                                 conversations.context(user, turn.conversationId()),
-                                progress);
+                                text -> {
+                                    try {
+                                        progress.accept(text);
+                                    } catch (RuntimeException disconnected) {
+                                        // Claim cancellation exactly once before generic stream
+                                        // error handling.
+                                        if (ledger.close(user, job.id(), "CANCELLED"))
+                                            gateway.cancel(job.id());
+                                        throw disconnected;
+                                    }
+                                });
                 ledger.settle(job.id(), choice.input(), choice.output());
                 var c = turn.select(job.candidates(), choice.id(), choice.quantity());
                 Map<String, Object> result = new LinkedHashMap<>();
