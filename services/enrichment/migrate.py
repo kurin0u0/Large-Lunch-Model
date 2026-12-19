@@ -362,6 +362,67 @@ def _compute_v5_checksum() -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+_V5_BUDGET_CANDIDATES_VIEW_SQL = """
+CREATE VIEW v_strict_budget_candidates AS
+SELECT
+    p.price_id,
+    p.restaurant_id,
+    r.area_id,
+    r.name_original AS restaurant_name,
+    rp.cuisine_group,
+    rp.sub_cuisine,
+    rp.serves_lunch,
+    rp.budget_tier,
+    p.dish_id,
+    d.name_original AS dish_name,
+    d.dish_type,
+    d.dish_type_zh,
+    p.source_channel,
+    p.fulfillment_type,
+    p.variant_key,
+    p.variant_label,
+    p.base_price,
+    p.base_price_cents,
+    p.price_condition,
+    p.freshness_state,
+    dff.spice_level,
+    dff.portion_class,
+    dff.protein_pork,
+    dff.protein_beef,
+    dff.protein_chicken,
+    dff.protein_seafood,
+    dff.cert_vegetarian,
+    dff.cert_vegan,
+    dff.cert_halal,
+    dff.cert_gluten_free,
+    dff.allergen_peanut,
+    dff.allergen_tree_nut,
+    dff.allergen_milk,
+    dff.allergen_egg,
+    dff.allergen_sesame,
+    dff.allergen_fish,
+    dff.allergen_crustacea,
+    dff.allergen_mollusc,
+    dff.allergen_soy,
+    dff.allergen_lupin,
+    dff.allergen_wheat,
+    dff.allergen_gluten,
+    dff.wilson_score,
+    dff.has_human_verified
+FROM prices p
+JOIN restaurants r ON r.restaurant_id = p.restaurant_id
+JOIN dishes d ON d.dish_id = p.dish_id
+LEFT JOIN restaurant_profile rp ON rp.restaurant_id = p.restaurant_id
+LEFT JOIN dish_filter_facets dff
+  ON dff.dish_id = p.dish_id AND dff.variant_key = p.variant_key
+WHERE p.price_status = 'VALID'
+  AND p.price_condition IN ('STANDARD', 'GUEST')
+  AND p.is_placeholder = 0
+  AND p.base_price_cents IS NOT NULL
+  AND p.base_price_cents > 0
+"""
+
+
 def _verify_v5_objects(conn: sqlite3.Connection) -> None:
     """Assert that every required V5 table, constraint, index, and view is intact."""
     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
@@ -430,6 +491,13 @@ def apply_sqlite_v5_migration(conn: sqlite3.Connection) -> dict[str, str]:
                     f"db={existing[0]} != code={checksum}"
                 )
             _verify_v5_objects(conn)
+            view_row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='view' AND name='v_strict_budget_candidates'"
+            ).fetchone()
+            view_sql = (view_row[0] if view_row else "") or ""
+            if "IN ('STANDARD', 'GUEST')" not in view_sql:
+                conn.execute("DROP VIEW v_strict_budget_candidates")
+                conn.execute(_V5_BUDGET_CANDIDATES_VIEW_SQL)
             conn.execute("COMMIT")
             in_tx = False
             return {"status": "ALREADY_APPLIED", "version": MIGRATION_V5_VERSION, "checksum": checksum}
@@ -469,67 +537,8 @@ def apply_sqlite_v5_migration(conn: sqlite3.Connection) -> dict[str, str]:
         # Always recreate canonical analytical views deterministically (never depend on pre-run view state).
         # NOTE: Offline analytical view only; does NOT apply Java query-time freshness TTL.
         # `has_human_verified` is display-only; STRICT mode MUST query `facet_verification`.
-        conn.execute(
-            """
-            CREATE VIEW v_strict_budget_candidates AS
-            SELECT
-                p.price_id,
-                p.restaurant_id,
-                r.area_id,
-                r.name_original AS restaurant_name,
-                rp.cuisine_group,
-                rp.sub_cuisine,
-                rp.serves_lunch,
-                rp.budget_tier,
-                p.dish_id,
-                d.name_original AS dish_name,
-                d.dish_type,
-                d.dish_type_zh,
-                p.source_channel,
-                p.fulfillment_type,
-                p.variant_key,
-                p.variant_label,
-                p.base_price,
-                p.base_price_cents,
-                p.price_condition,
-                p.freshness_state,
-                dff.spice_level,
-                dff.portion_class,
-                dff.protein_pork,
-                dff.protein_beef,
-                dff.protein_chicken,
-                dff.protein_seafood,
-                dff.cert_vegetarian,
-                dff.cert_vegan,
-                dff.cert_halal,
-                dff.cert_gluten_free,
-                dff.allergen_peanut,
-                dff.allergen_tree_nut,
-                dff.allergen_milk,
-                dff.allergen_egg,
-                dff.allergen_sesame,
-                dff.allergen_fish,
-                dff.allergen_crustacea,
-                dff.allergen_mollusc,
-                dff.allergen_soy,
-                dff.allergen_lupin,
-                dff.allergen_wheat,
-                dff.allergen_gluten,
-                dff.wilson_score,
-                dff.has_human_verified
-            FROM prices p
-            JOIN restaurants r ON r.restaurant_id = p.restaurant_id
-            JOIN dishes d ON d.dish_id = p.dish_id
-            LEFT JOIN restaurant_profile rp ON rp.restaurant_id = p.restaurant_id
-            LEFT JOIN dish_filter_facets dff
-              ON dff.dish_id = p.dish_id AND dff.variant_key = p.variant_key
-            WHERE p.price_status = 'VALID'
-              AND p.price_condition = 'STANDARD'
-              AND p.is_placeholder = 0
-              AND p.base_price_cents IS NOT NULL
-              AND p.base_price_cents > 0
-            """
-        )
+        # Matches Java CatalogData.Offer public all-day budget eligibility: STANDARD + GUEST (excludes MEMBER_ONLY/UNKNOWN/PROMO/TIME_WINDOW).
+        conn.execute(_V5_BUDGET_CANDIDATES_VIEW_SQL)
         if {"dishes", "restaurants", "prices"}.issubset(existing_tables):
             conn.execute(
                 """

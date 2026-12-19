@@ -103,6 +103,10 @@ class RuleEngine:
             {
                 "pattern": re.compile(pr["dish_pattern"], re.IGNORECASE),
                 "cuisines": set(pr.get("cuisines") or []),
+                "dish_types": set(pr.get("dish_types") or []),
+                "exclude": re.compile(pr["exclude_pattern"], re.IGNORECASE)
+                if pr.get("exclude_pattern")
+                else None,
                 "attrs": pr.get("attrs") or {},
             }
             for pr in (self.rules.get("cuisine_priors") or [])
@@ -181,7 +185,16 @@ class RuleEngine:
         # Check whether variant explicitly chooses a specific meat/seafood (e.g. Yellow curry -> Chicken)
         var_masked_meat = self._apply_masks(var_text, ["meat_mock", "fish", "shellfish_negation"])
         name_masked_meat = self._apply_masks(name_text, ["meat_mock", "fish", "shellfish_negation"])
-        desc_masked_meat = self._apply_masks(desc_text, ["meat_mock", "fish", "shellfish_negation"])
+        orig_name_masked_meat = self._apply_masks(name_original or "", ["meat_mock", "fish", "shellfish_negation"])
+        # Strip sibling-dish side notes in description (e.g. "Extra add-on for Loaded Chicken Chips",
+        # "Available with ... Bihun Ayam/Baso") so sibling proteins never bleed onto this variant.
+        desc_protein_source = re.sub(
+            r"\b(?:available\s+with|(?:extra\s+)?add[- ]?on\s+for|served\s+alongside)\b[^.;\n()]*",
+            " ",
+            desc_text,
+            flags=re.I,
+        )
+        desc_masked_meat = self._apply_masks(desc_protein_source, ["meat_mock", "fish", "shellfish_negation"])
         # Note: fish mask masks "鱼香"/"魚香" so "鱼香茄子" doesn't trigger fish/seafood!
 
         variant_hits_any_protein = False
@@ -191,18 +204,25 @@ class RuleEngine:
                 emit(pk, "PRESENT", "VARIANT_KEYWORD", f"t2_{pk}_var", 0.96)
                 variant_hits_any_protein = True
 
+        # On multi-option choice dishes ("Choice of Protein/Vegetables") or explicit protein variants,
+        # scan ONLY name_original (not translated name_zh/name_en) so translation drift (e.g. Curry [PRAWN]
+        # with name_zh="咖喱鸡") never injects a foreign protein onto another variant.
+        is_choice_desc = bool(
+            re.search(r"\b(choice\s+of|choose\s+from|select\s+from|option\s+of)\b", desc_text, re.I)
+        )
+        protein_name_text = orig_name_masked_meat if (variant_hits_any_protein or is_choice_desc) else name_masked_meat
+
         for pk in PROTEIN_KEYS:
             p_pats = self.proteins[pk]["present"]
             l_pats = self.proteins[pk]["likely"]
             # If variant explicitly specifies Vegetarian/Tofu, skip base description protein noise (e.g. "choice of chicken/beef")
-            if self._any_match(p_pats, name_masked_meat):
+            if self._any_match(p_pats, protein_name_text):
                 emit(pk, "PRESENT", "NAME_KEYWORD", f"t2_{pk}_name", 0.94)
             elif not is_veg_variant and not variant_hits_any_protein and desc_masked_meat and self._any_match(p_pats, desc_masked_meat):
-                # Guard against "choice of beef, chicken..." option descriptions & "served alongside..." photo notes
-                if not re.search(r"\b(choice\s+of|choose\s+from|select\s+from|option\s+of|served\s+alongside)\b", desc_text, re.I):
+                if not is_choice_desc:
                     emit(pk, "PRESENT", "DESC_KEYWORD", f"t2_{pk}_desc", 0.88)
             elif not is_veg_variant and not has_explicit_vegan_or_veg_label:
-                if self._any_match(l_pats, name_masked_meat):
+                if self._any_match(l_pats, protein_name_text):
                     emit(pk, "LIKELY_PRESENT", "NAME_KEYWORD", f"t2_{pk}_likely_name", 0.78)
                 elif not variant_hits_any_protein and desc_masked_meat and self._any_match(l_pats, desc_masked_meat):
                     emit(pk, "LIKELY_PRESENT", "DESC_KEYWORD", f"t2_{pk}_likely_desc", 0.72)
@@ -231,6 +251,21 @@ class RuleEngine:
             "allergen_sesame": ["sesame_negation"],
             "allergen_lupin": [],
         }
+
+        full_title = f"{name_text} {var_text}"
+        full_text_for_neg = f"{full_title} {desc_text}"
+        has_soy_neg = any(p.search(full_text_for_neg) for p in self.masks.get("soy_negation", []))
+        has_gf_neg = has_explicit_gf_label or bool(
+            re.search(r"\b(?:gluten[- ]?free|no\s+gluten)\b|无麸质", full_text_for_neg, re.I)
+        )
+        has_explicit_dairy_free = bool(
+            re.search(r"\b(?:dairy[- ]?free|milk[- ]?free|non[- ]?dairy)\b|无乳|不含奶", full_text_for_neg, re.I)
+        )
+        has_dairy_neg = has_explicit_vegan_label or has_explicit_dairy_free or bool(
+            re.search(r"\bvegan\b|纯素", full_text_for_neg, re.I)
+        )
+        has_peanut_neg = any(p.search(full_text_for_neg) for p in self.masks.get("peanut_negation", []))
+        has_sesame_neg = any(p.search(full_text_for_neg) for p in self.masks.get("sesame_negation", []))
 
         for ak in PEAL_ALLERGENS:
             # When MENU_LABEL explicitly marks Gluten Free (e.g. "Banana Bread (GF)", "Brownie gf"),
@@ -262,13 +297,21 @@ class RuleEngine:
                 is_veg_variant or (is_non_seafood_variant and is_seafood_option_note)
             )
 
+            likely_negated = (
+                (ak == "allergen_soy" and has_soy_neg)
+                or (ak in ("allergen_wheat", "allergen_gluten") and has_gf_neg)
+                or (ak == "allergen_milk" and has_explicit_dairy_free)
+                or (ak == "allergen_peanut" and has_peanut_neg)
+                or (ak == "allergen_sesame" and has_sesame_neg)
+            )
+
             if v_clean and self._any_match(c_pats, v_clean):
                 emit(ak, "CONFIRMED_PRESENT", "VARIANT_KEYWORD", f"t2_{ak}_var", 0.95)
             elif self._any_match(c_pats, n_clean):
                 emit(ak, "CONFIRMED_PRESENT", "NAME_KEYWORD", f"t2_{ak}_name", 0.93)
             elif d_clean and not desc_confirmed_blocked and self._any_match(c_pats, d_clean):
                 emit(ak, "CONFIRMED_PRESENT", "DESC_KEYWORD", f"t2_{ak}_desc", 0.88)
-            else:
+            elif not likely_negated:
                 # Variant-only seafood/sashimi options must not disappear into the base dish.
                 # Note: When desc_confirmed_blocked is True (e.g. Tom Yum Fried Rice [BEEF] with
                 # "Seafood (prawns, squid)" option note), control cleanly falls through here so
@@ -290,13 +333,25 @@ class RuleEngine:
                         emit(ak, "LIKELY_PRESENT", "DESC_KEYWORD", f"t2_{ak}_likely_desc", 0.70)
 
         # Cuisine priors (STRICTLY LIKELY_PRESENT only)
-        full_title = f"{name_text} {var_text}"
+
         for pr in self.priors:
             if pr["cuisines"] and cuisine_group not in pr["cuisines"]:
+                continue
+            if pr["dish_types"] and dish_type not in pr["dish_types"]:
+                continue
+            if pr["exclude"] and pr["exclude"].search(full_text_for_neg):
                 continue
             if pr["pattern"].search(full_title):
                 for ak, av in pr["attrs"].items():
                     if av != "LIKELY_PRESENT":
+                        continue
+                    if ak == "allergen_soy" and has_soy_neg:
+                        continue
+                    if ak in ("allergen_wheat", "allergen_gluten") and has_gf_neg:
+                        continue
+                    if ak == "allergen_milk" and has_dairy_neg:
+                        continue
+                    if ak == "allergen_peanut" and has_peanut_neg:
                         continue
                     if (
                         ak in ("allergen_fish", "allergen_crustacea", "allergen_mollusc", "allergen_egg", "allergen_milk")
@@ -304,6 +359,24 @@ class RuleEngine:
                     ):
                         continue
                     emit(ak, "LIKELY_PRESENT", "CUISINE_PRIOR", f"t2_prior_{ak}", 0.72)
+
+        # Food-safety propagation: regular soy sauce in savory cooking is brewed with wheat (~40-50%),
+        # so positive savory allergen_soy implies LIKELY_PRESENT wheat & gluten unless explicitly gluten-free
+        # or a pure non-sauce soy item (soy milk, edamame, sweet tofu pudding).
+        has_soy_pos = any(
+            e["attr_key"] == "allergen_soy" and e["attr_value"] in ("CONFIRMED_PRESENT", "LIKELY_PRESENT")
+            for e in ev
+        )
+        is_pure_non_sauce_soy = dish_type in ("BEVERAGE", "DESSERT") or bool(
+            re.search(r"\b(?:soy(?:a)?\s+milk|edamame|tofu\s+pudding)\b|豆浆|豆奶|豆花|毛豆", full_title, re.I)
+            and not re.search(r"\b(?:sauce|stir[- ]?fr|braised|noodle|fried\s+rice|ramen|udon|soup|hot\s*pot)\b|炒|煮|炖|卤|面|饭|汤", full_text_for_neg, re.I)
+        )
+        if has_soy_pos and not has_gf_neg and not is_pure_non_sauce_soy:
+            emitted_keys = {e["attr_key"] for e in ev}
+            if "allergen_wheat" not in emitted_keys:
+                emit("allergen_wheat", "LIKELY_PRESENT", "DETERMINISTIC_CALC", "t2_soy_sauce_wheat", 0.72)
+            if "allergen_gluten" not in emitted_keys:
+                emit("allergen_gluten", "LIKELY_PRESENT", "DETERMINISTIC_CALC", "t2_soy_sauce_gluten", 0.72)
 
         # ----- 3. Light Avoidances: has_offal & has_alcohol -----
         for avk, mask_list in (("has_offal", ["meat_mock"]), ("has_alcohol", ["alcohol_negation"])):
@@ -374,7 +447,7 @@ def compute_restaurant_type_medians(conn: sqlite3.Connection) -> dict[tuple[str,
         """
         SELECT p.restaurant_id, d.dish_type, p.base_price_cents
         FROM prices p JOIN dishes d ON d.dish_id = p.dish_id
-        WHERE p.price_status = 'VALID' AND p.price_condition = 'STANDARD'
+        WHERE p.price_status = 'VALID' AND p.price_condition IN ('STANDARD', 'GUEST')
           AND p.is_placeholder = 0 AND p.base_price_cents IS NOT NULL AND p.base_price_cents > 0
         """
     ):

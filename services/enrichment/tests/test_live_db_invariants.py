@@ -217,6 +217,23 @@ def test_p0_d_v5_price_conditions_and_budget_exclusion(db: sqlite3.Connection) -
     ).fetchone()[0]
     assert leaked == 0
 
+    # Product decision (Opus P2-3): Sundeck GUEST prices count toward restaurant budget_tier & budget candidates
+    sundeck = db.execute(
+        """
+        SELECT rp.typical_main_price_dinein, rp.price_sample_size_dinein, rp.budget_tier
+        FROM restaurants r JOIN restaurant_profile rp ON rp.restaurant_id = r.restaurant_id
+        WHERE r.name_original = 'Sundeck Brasserie, The Juniors Kingsford'
+        """
+    ).fetchone()
+    assert sundeck is not None
+    assert sundeck["typical_main_price_dinein"] is not None
+    assert sundeck["price_sample_size_dinein"] >= 5
+    assert sundeck["budget_tier"] != "UNKNOWN"
+    guest_in_view = db.execute(
+        "SELECT COUNT(*) FROM v_strict_budget_candidates WHERE price_condition = 'GUEST'"
+    ).fetchone()[0]
+    assert guest_in_view > 0
+
 
 def test_p0_a_live_db_shellfish_plurals_and_non_veg_laksa_tom_yum_california_covered(db: sqlite3.Connection) -> None:
     """Independent ingredient audit (Astra A1 / Opus P0-1..P0-3): plural seafood words and
