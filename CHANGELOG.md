@@ -8,6 +8,15 @@
 - 节点文档：docs/<node>/
 ```
 
+## 2026-12-19 · 前端 UI/UX 设计 · opus
+
+- 新增：[前端 UI/UX 设计规范 v0.3](docs/03-specs/frontend/frontend-ui-ux-spec-opus.md)，在用户确认的 v0.2 视觉（港湾蓝主色、樱粉点缀、淡悉尼线稿、原创看板娘「小午」）基础上，补齐菜品搜索、登录、找回密码、“我的”4 个界面，以及 18 种聊天状态、8 种目录状态和账号错误的界面。
+- 变更：对齐当前后端。忌口分普通 / 严格两种模式，普通模式必须展示未知警告，严格空结果不提供放宽入口（[ADR 0011](docs/adr/0011-dietary-mode-ui-opus.md)）；营业时间超过 90 天显示未知；外卖模式切换主行动与另计费用；目录翻页遇到 `DATA_CHANGED` 从第一页重载；消息按 2,000 字与 4,000 字节限制；补充限流、并发与历史结果失效等状态。
+- 变更：主色由 `#3577BD` 微调为 `#3272B6`，在暖白底上的对比度从 4.47 提高到 4.80（[ADR 0009](docs/adr/0009-harbour-blue-palette-opus.md)）。
+- 新增：[原型 v0.3](docs/02-design/frontend/prototype-opus/index.html)（10 个界面，可切换状态与手机视图）和自动检查 [tools/prototype/check_prototype.mjs](tools/prototype/check_prototype.mjs)，111 项检查全部通过。
+- 新增：ADR [0008 原创看板娘](docs/adr/0008-original-mascot-persona-opus.md)、[0009 配色](docs/adr/0009-harbour-blue-palette-opus.md)、[0010 文档按环节分目录](docs/adr/0010-docs-by-workflow-stage-opus.md)、[0011 忌口模式界面](docs/adr/0011-dietary-mode-ui-opus.md)。
+- 说明：本节点没有后端、迁移或 API 变更。节点文档：[docs/frontend-ui-ux/](docs/frontend-ui-ux/spec-opus.md)。
+
 ## 2026-12-19 · 后端双评审修复 · astra
 
 - 合入 Opus 开发计划、提交规则和后端 CR，保留 Gemini Neon 针对含 V10 的基线所做的独立评审。[验收表](docs/backend-review/ac-astra.md) 逐项记录处理结果和范围。
