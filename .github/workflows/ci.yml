@@ -244,13 +244,19 @@ jobs:
 
           table_count="$(mysql_query "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'large_lunch_ci' AND TABLE_TYPE = 'BASE TABLE';")"
           echo "Total migrated tables: $table_count"
-          test "$table_count" -ge 35
+          test "$table_count" -ge 37
 
           catalog_rev="$(mysql_query "SELECT catalog_revision FROM catalog_state WHERE state_id = 1;")"
           echo "Initial catalog_revision: $catalog_rev"
           test "$catalog_rev" = "1"
 
           test "$(mysql_query "SELECT verification_revision FROM catalog_state WHERE state_id=1;")" = "0"
+          exact_keys="$(mysql_query "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='large_lunch_ci' AND COLLATION_NAME='utf8mb4_0900_bin' AND ((TABLE_NAME='catalog_offer' AND COLUMN_NAME IN ('dish_id','variant_key')) OR (TABLE_NAME='facet_verification' AND COLUMN_NAME IN ('dish_id','variant_key','attr_key')) OR (TABLE_NAME='prices' AND COLUMN_NAME='price_condition'));")"
+          test "$exact_keys" -eq 6
+          test "$(mysql_query "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='large_lunch_ci' AND TABLE_NAME='facet_verification' AND COLUMN_NAME IN ('content_fingerprint','source_release_id');")" -eq 2
+          test "$(mysql_query "SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA='large_lunch_ci' AND CONSTRAINT_NAME='fk_fv_source_release' AND REFERENCED_TABLE_NAME='catalog_release';")" -eq 1
+          test "$(mysql_query "SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS WHERE CONSTRAINT_SCHEMA='large_lunch_ci' AND TABLE_NAME='ai_reconciliation' AND CONSTRAINT_NAME='chk_reconciliation_usage';")" -eq 1
+          test "$(mysql_query "SELECT COUNT(*) FROM ai_cleanup_gate WHERE gate_id=1;")" -eq 1
           verification_cols="$(mysql_query "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA='large_lunch_ci' AND TABLE_NAME IN ('catalog_state','facet_verification') AND COLUMN_NAME='verification_revision' AND DATA_TYPE='bigint' AND IS_NULLABLE='NO' AND COLUMN_DEFAULT='0';")"
           test "$verification_cols" -eq 2
 
@@ -266,7 +272,7 @@ jobs:
             channel_fee_observation mining_run item_attribute_evidence
             dish_filter_facets restaurant_profile restaurant_review_features
             catalog_state catalog_release catalog_venue catalog_offer facet_verification facet_reverification_queue source_policy
-            users auth_session security_audit user_role conversation ai_request admission_gate ai_reconciliation
+            users auth_session security_audit user_role conversation ai_request admission_gate ai_reconciliation ai_cleanup_gate
           )
           for tbl in "${required_tables[@]}"; do
             exists="$(mysql_query "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'large_lunch_ci' AND TABLE_NAME = '$tbl';")"
