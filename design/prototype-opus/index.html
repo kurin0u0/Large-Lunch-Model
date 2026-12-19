@@ -4,20 +4,20 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>百模百味 · 前端原型（Opus）</title>
-<meta name="claude:search" content="选餐网站百模百味的可点击前端原型。可以在首页、搜索、门店详情、菜品详情、问小午聊天和注册页之间切换，并在桌面与手机视图间切换。暖纸色底、墨蓝描边的漫画分格风格，带一位原创看板娘角色。">
+<meta name="claude:search" content="选餐网站百模百味的可点击前端原型。可以在首页、搜索、门店详情、菜品详情、问小午聊天和注册页之间切换，并在桌面与手机视图间切换。暖白底、港湾蓝主色加樱粉点缀的漫画分格风格，底部有淡淡的悉尼线稿天际线，带一位原创看板娘角色。">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;800&display=swap" rel="stylesheet">
 <style>
 :root{
-  --paper:#FBF7EF; --paper-2:#F3ECDF; --ink:#1E2638; --ink-2:#4A5368;
-  --persimmon:#C9512B; --persimmon-soft:#F6DCCB; --matcha:#4F7A55; --matcha-soft:#DDEBDB;
-  --mustard:#8A6411; --mustard-soft:#F5E6BF; --line:#D9CFBE; --hair:#2B3550;
+  --paper:#FFFAF4; --paper-2:#EEF5FB; --ink:#26324F; --ink-2:#4E5A75;
+  --primary:#3577BD; --primary-soft:#DCEAF8; --pink:#EF8FA6; --pink-soft:#FDE6EC; --sun:#F7C95C; --shadow:#BCD3EC; --matcha:#4F7A55; --matcha-soft:#DDEBDB;
+  --mustard:#8A6411; --mustard-soft:#F5E6BF; --line:#D5DFEA; --hair:#34466E;
   --serif:"Noto Serif SC","Songti SC","STSong",serif;
   --sans:"Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
 }
 *{box-sizing:border-box}
-html,body{margin:0;background:#E9E2D4;color:var(--ink);font-family:var(--sans);font-size:15px;line-height:1.55}
+html,body{margin:0;background:#E4ECF4;color:var(--ink);font-family:var(--sans);font-size:15px;line-height:1.55}
 a{color:inherit}
 button,input,select,textarea{font:inherit;color:inherit}
 .num{font-variant-numeric:tabular-nums}
@@ -32,7 +32,7 @@ button,input,select,textarea{font:inherit;color:inherit}
 
 /* ---------- 设备外框 ---------- */
 .stage{padding:24px 16px 64px;display:flex;justify-content:center}
-.device{width:100%;max-width:1280px;background:var(--paper);border:2px solid var(--ink);border-radius:10px;overflow:hidden;box-shadow:6px 6px 0 var(--ink);transition:max-width .2s}
+.device{position:relative;width:100%;max-width:1280px;background:var(--paper);border:2px solid var(--ink);border-radius:16px;overflow:hidden;box-shadow:6px 6px 0 var(--shadow);transition:max-width .2s}
 body.phone .device{max-width:390px;border-radius:28px}
 
 /* ---------- 全局框架 ---------- */
@@ -40,43 +40,44 @@ body.phone .device{max-width:390px;border-radius:28px}
 .logo{display:flex;align-items:center;gap:10px;text-decoration:none}
 .logo-mark{width:34px;height:34px;border:2px solid var(--ink);border-radius:6px;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;overflow:hidden;background:var(--paper)}
 .logo-mark i{border:1px solid var(--ink)}
-.logo-mark i:nth-child(1){background:var(--persimmon)}
-.logo-mark i:nth-child(4){background:var(--matcha)}
+.logo-mark i:nth-child(1){background:var(--primary)}
+.logo-mark i:nth-child(4){background:var(--pink)}
+.logo-mark i:nth-child(2){background:var(--sun)}
 .logo-text{font-family:var(--serif);font-weight:800;font-size:20px;letter-spacing:.04em}
 .logo-sub{font-size:11px;color:var(--ink-2);letter-spacing:.08em;display:block;line-height:1}
 .nav{display:flex;gap:4px;margin-left:auto;align-items:center}
 .nav a{text-decoration:none;padding:8px 12px;border-radius:6px;font-weight:500;min-height:40px;display:inline-flex;align-items:center;gap:6px}
 .nav a:hover{background:var(--paper-2)}
-.nav a.on{background:var(--ink);color:var(--paper)}
+.nav a.on{background:var(--primary-soft);color:var(--ink)}
 .acct{width:40px;height:40px;border-radius:50%;border:2px solid var(--ink);display:grid;place-items:center;background:var(--paper-2);font-weight:700;text-decoration:none}
 
 .mode{display:inline-flex;border:2px solid var(--ink);border-radius:999px;padding:3px;background:var(--paper)}
 .mode label{position:relative}
 .mode input{position:absolute;opacity:0;inset:0;cursor:pointer}
 .mode span{display:inline-flex;align-items:center;gap:6px;padding:6px 16px;border-radius:999px;font-weight:700;min-height:34px;cursor:pointer}
-.mode input:checked + span{background:var(--persimmon);color:#fff}
+.mode input:checked + span{background:var(--primary);color:#fff}
 .mode input:focus-visible + span{outline:3px solid var(--ink);outline-offset:2px}
 
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 18px;border:2px solid var(--ink);border-radius:6px;background:var(--paper);font-weight:700;text-decoration:none;cursor:pointer;box-shadow:3px 3px 0 var(--ink);transition:transform .08s,box-shadow .08s}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 20px;border:2px solid var(--ink);border-radius:999px;background:var(--paper);font-weight:700;text-decoration:none;cursor:pointer;box-shadow:3px 3px 0 var(--shadow);transition:transform .08s,box-shadow .08s}
 .btn:active{transform:translate(3px,3px);box-shadow:0 0 0 var(--ink)}
-.btn.primary{background:var(--persimmon);color:#fff}
+.btn.primary{background:var(--primary);color:#fff}
 .btn.ghost{box-shadow:none;border-color:var(--line)}
-.btn.sm{min-height:36px;padding:0 12px;font-size:14px;box-shadow:2px 2px 0 var(--ink)}
-.card{background:#fff;border:2px solid var(--ink);border-radius:6px;box-shadow:3px 3px 0 var(--ink)}
+.btn.sm{min-height:36px;padding:0 14px;font-size:14px;box-shadow:2px 2px 0 var(--shadow)}
+.card{background:#fff;border:2px solid var(--ink);border-radius:14px;box-shadow:4px 4px 0 var(--shadow)}
 .chip{display:inline-flex;align-items:center;gap:6px;border:1.5px solid var(--ink);border-radius:999px;padding:3px 12px;font-size:13px;background:#fff;font-weight:500}
-.chip.on{background:var(--persimmon-soft);border-color:var(--persimmon)}
+.chip.on{background:var(--primary-soft);border-color:var(--primary)}
 .chip button{border:0;background:none;padding:0 0 0 2px;cursor:pointer;font-size:15px;line-height:1}
 .tag{display:inline-block;font-size:12px;padding:1px 8px;border-radius:4px;background:var(--paper-2);color:var(--ink-2);border:1px solid var(--line)}
 .st{display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:700;padding:1px 8px;border-radius:4px}
 .st.ok{background:var(--matcha-soft);color:#2F5535}
 .st.maybe{background:var(--mustard-soft);color:#6B4D0A}
 .st.unk{background:#ECE8E1;color:var(--ink-2)}
-.st.ai{background:var(--ink);color:var(--paper)}
+.st.ai{background:var(--pink-soft);color:#9A2F4F}
 .src{font-size:12px;color:var(--ink-2)}
-.price{font-weight:700;color:var(--persimmon);font-variant-numeric:tabular-nums}
+.price{font-weight:700;color:var(--primary);font-variant-numeric:tabular-nums}
 .muted{color:var(--ink-2)}
 .h-serif{font-family:var(--serif);font-weight:800;letter-spacing:.02em}
-.tone{background-image:radial-gradient(rgba(30,38,56,.10) 1px,transparent 1.2px);background-size:7px 7px}
+.tone{background-color:var(--paper-2);background-image:radial-gradient(rgba(53,119,189,.13) 1px,transparent 1.2px);background-size:8px 8px}
 .ico{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
 
 .screen{display:none}
@@ -89,22 +90,22 @@ body.phone .device{max-width:390px;border-radius:28px}
 /* ---------- 首页 ---------- */
 .hero{display:grid;grid-template-columns:1.25fr 1fr;gap:24px;align-items:center;padding:36px 28px 12px;max-width:1180px;margin:0 auto}
 .hero h1{font-size:44px;line-height:1.2;margin:14px 0 10px}
-.hero h1 em{font-style:normal;color:var(--persimmon)}
-.search{display:flex;gap:0;border:2px solid var(--ink);border-radius:8px;background:#fff;box-shadow:3px 3px 0 var(--ink);overflow:hidden;margin-top:18px}
-.search select{border:0;border-right:2px solid var(--ink);background:var(--paper-2);padding:0 12px;font-weight:700}
+.hero h1 em{font-style:normal;color:var(--primary)}
+.search{display:flex;gap:0;border:2px solid var(--ink);border-radius:999px;background:#fff;box-shadow:3px 3px 0 var(--shadow);overflow:hidden;margin-top:18px}
+.search select{border:0;border-right:2px solid var(--ink);background:var(--paper-2);padding:0 10px 0 16px;font-weight:700}
 .search input{flex:1;border:0;padding:12px 14px;min-width:0;outline:none}
-.search button{border:0;border-left:2px solid var(--ink);background:var(--persimmon);color:#fff;padding:0 20px;font-weight:700;cursor:pointer}
+.search button{border:0;border-left:2px solid var(--ink);background:var(--primary);color:#fff;padding:0 20px;font-weight:700;cursor:pointer}
 .quick{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
-.mascot-box{position:relative;border:2px solid var(--ink);border-radius:8px;background:var(--paper-2);aspect-ratio:5/5.2;max-height:440px;overflow:hidden}
-.mascot-box svg{position:absolute;bottom:0;left:50%;transform:translateX(-50%);height:96%;width:auto}
-.bubble{position:absolute;background:#fff;border:2px solid var(--ink);border-radius:14px;padding:10px 14px;font-size:14px;font-weight:500;box-shadow:2px 2px 0 var(--ink);max-width:62%}
+.mascot-box{position:relative;border:2px solid var(--ink);border-radius:20px;background:var(--paper-2);aspect-ratio:5/5.2;max-height:440px;overflow:hidden}
+.mascot-box .mascot{position:absolute;bottom:0;left:50%;transform:translateX(-50%);height:96%;width:auto}
+.bubble{position:absolute;background:#fff;border:2px solid var(--ink);border-radius:14px;padding:10px 14px;font-size:14px;font-weight:500;box-shadow:2px 2px 0 var(--shadow);max-width:62%}
 .bubble::after{content:"";position:absolute;width:14px;height:14px;background:#fff;border-right:2px solid var(--ink);border-bottom:2px solid var(--ink)}
 .hero .bubble{top:18px;left:16px}
 .hero .bubble::after{bottom:-9px;right:36px;transform:rotate(45deg)}
 .entries{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;max-width:1180px;margin:0 auto;padding:20px 28px 36px}
 .entry{padding:18px;text-decoration:none;display:flex;flex-direction:column;gap:6px}
 .entry h3{margin:0;font-size:18px}
-.entry .k{font-size:12px;font-weight:700;color:var(--persimmon);letter-spacing:.1em}
+.entry .k{align-self:flex-start;font-size:12px;font-weight:700;color:#9A2F4F;background:var(--pink-soft);border-radius:999px;padding:1px 10px}
 .coverage{max-width:1180px;margin:0 auto;padding:0 28px 32px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:13px;color:var(--ink-2)}
 
 /* ---------- 搜索 ---------- */
@@ -113,13 +114,13 @@ body.phone .device{max-width:390px;border-radius:28px}
 .filters h4{margin:16px 0 8px;font-size:13px;letter-spacing:.08em;color:var(--ink-2)}
 .filters h4:first-child{margin-top:0}
 .filters label{display:flex;gap:8px;align-items:center;min-height:32px;font-size:14px}
-.filters input[type=checkbox]{width:18px;height:18px;accent-color:var(--persimmon)}
-.filters input[type=range]{width:100%;accent-color:var(--persimmon)}
+.filters input[type=checkbox]{width:18px;height:18px;accent-color:var(--primary)}
+.filters input[type=range]{width:100%;accent-color:var(--primary)}
 .tabs{display:flex;gap:0;border-bottom:2px solid var(--ink);margin-bottom:14px}
 .tabs a{padding:10px 18px;text-decoration:none;font-weight:700;border:2px solid transparent;border-bottom:0;border-radius:6px 6px 0 0;margin-bottom:-2px}
 .tabs a.on{border-color:var(--ink);background:var(--paper)}
 .result{padding:16px 18px;display:grid;grid-template-columns:72px minmax(0,1fr) auto;gap:16px;align-items:start;margin-bottom:14px;text-decoration:none}
-.thumb{width:72px;height:72px;border:2px solid var(--ink);border-radius:6px;display:grid;place-items:center;font-family:var(--serif);font-weight:800;font-size:24px}
+.thumb{width:72px;height:72px;border:2px solid var(--ink);border-radius:14px;display:grid;place-items:center;font-family:var(--serif);font-weight:800;font-size:24px}
 .result h3{margin:0 0 2px;font-size:17px}
 .meta{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;font-size:13px;color:var(--ink-2)}
 .match{margin-top:8px;font-size:13px;background:var(--paper-2);border-radius:4px;padding:6px 10px;border:1px dashed var(--line)}
@@ -146,16 +147,16 @@ th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);verti
 th{font-size:12px;letter-spacing:.06em;color:var(--ink-2);font-weight:700;background:var(--paper-2)}
 .tbl{overflow-x:auto}
 .allergen{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
-.allergen > div{padding:12px;border:1.5px solid var(--line);border-radius:6px;background:#fff}
+.allergen > div{padding:12px;border:1.5px solid var(--line);border-radius:12px;background:#fff}
 .allergen h4{margin:0 0 8px;font-size:14px}
 .allergen ul{margin:0;padding-left:18px;font-size:14px}
-.warn{display:flex;gap:10px;align-items:flex-start;padding:10px 14px;border:2px solid var(--ink);border-radius:6px;background:var(--mustard-soft);font-size:14px;margin:14px 0}
+.warn{display:flex;gap:10px;align-items:flex-start;padding:10px 14px;border:2px solid var(--ink);border-radius:12px;background:var(--mustard-soft);font-size:14px;margin:14px 0}
 
 /* ---------- 聊天 ---------- */
 .chat{display:grid;grid-template-columns:300px minmax(0,1fr);min-height:720px}
 .side{border-right:2px solid var(--ink);background:var(--paper-2);display:flex;flex-direction:column}
 .side .stagebox{position:relative;height:360px;border-bottom:2px solid var(--ink);overflow:hidden}
-.side .stagebox svg{position:absolute;bottom:0;left:50%;transform:translateX(-50%);height:100%;width:auto}
+.side .stagebox .mascot{position:absolute;bottom:0;left:50%;transform:translateX(-50%);height:100%;width:auto}
 .side .who{padding:14px 18px}
 .side .who h3{margin:0;font-size:20px}
 .side .state-line{font-size:13px;color:var(--ink-2);margin-top:4px}
@@ -166,10 +167,10 @@ th{font-size:12px;letter-spacing:.06em;color:var(--ink-2);font-weight:700;backgr
 .conds{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 22px;border-bottom:2px solid var(--ink);background:#fff}
 .conds .lbl{font-size:12px;font-weight:700;letter-spacing:.08em;color:var(--ink-2);margin-right:2px}
 .msgs{flex:1;padding:22px;display:flex;flex-direction:column;gap:16px}
-.msg{max-width:78%;padding:10px 14px;border:2px solid var(--ink);border-radius:12px;background:#fff;font-size:15px}
-.msg.me{align-self:flex-end;background:var(--ink);color:var(--paper);border-radius:12px 12px 2px 12px}
-.msg.ai{align-self:flex-start;border-radius:12px 12px 12px 2px}
-.msg .by{font-size:12px;font-weight:700;color:var(--persimmon);margin-bottom:2px}
+.msg{max-width:78%;padding:10px 14px;border:2px solid var(--ink);border-radius:16px;background:#fff;font-size:15px}
+.msg.me{align-self:flex-end;background:var(--primary);color:#fff;border-radius:16px 16px 4px 16px}
+.msg.ai{align-self:flex-start;border-radius:16px 16px 16px 4px}
+.msg .by{font-size:12px;font-weight:700;color:#B23A62;margin-bottom:2px}
 .delta{color:var(--ink-2)}
 .typing i{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--ink-2);margin-right:4px;animation:blink 1.2s infinite}
 .typing i:nth-child(2){animation-delay:.2s}.typing i:nth-child(3){animation-delay:.4s}
@@ -180,33 +181,33 @@ th{font-size:12px;letter-spacing:.06em;color:var(--ink-2);font-weight:700;backgr
 .rec h4{margin:0;font-size:16px}
 .rec .why{font-size:14px;background:var(--paper-2);border-radius:4px;padding:6px 10px}
 .rec .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
-.notice{align-self:stretch;display:flex;gap:14px;align-items:flex-start;padding:14px 16px;border:2px solid var(--ink);border-radius:8px;background:#fff;box-shadow:3px 3px 0 var(--ink)}
-.notice.err{background:#FBE9E2}
+.notice{align-self:stretch;display:flex;gap:14px;align-items:flex-start;padding:14px 16px;border:2px solid var(--ink);border-radius:14px;background:#fff;box-shadow:4px 4px 0 var(--shadow)}
+.notice.err{background:var(--pink-soft)}
 .notice h4{margin:0 0 4px;font-size:16px}
 .notice p{margin:0 0 10px;font-size:14px}
 .notice .acts{display:flex;gap:8px;flex-wrap:wrap}
 .composer{border-top:2px solid var(--ink);padding:14px 22px;background:#fff}
 .composer .row{display:flex;gap:10px;align-items:flex-end}
-.composer textarea{flex:1;resize:none;border:2px solid var(--ink);border-radius:8px;padding:10px 12px;min-height:48px;background:var(--paper)}
+.composer textarea{flex:1;resize:none;border:2px solid var(--ink);border-radius:16px;padding:10px 12px;min-height:48px;background:var(--paper)}
 .composer .hint{display:flex;justify-content:space-between;font-size:12px;color:var(--ink-2);margin-top:6px;gap:12px;flex-wrap:wrap}
-.turnstile{display:flex;align-items:center;gap:10px;border:1.5px solid var(--line);border-radius:6px;padding:8px 12px;font-size:13px;background:var(--paper);margin-bottom:10px}
+.turnstile{display:flex;align-items:center;gap:10px;border:1.5px solid var(--line);border-radius:10px;padding:8px 12px;font-size:13px;background:var(--paper);margin-bottom:10px}
 .turnstile .box{width:22px;height:22px;border:2px solid var(--ink-2);border-radius:4px;background:#fff}
 
 /* ---------- 登录 ---------- */
 .auth{display:grid;grid-template-columns:1fr 1fr;min-height:640px}
 .auth .art{border-right:2px solid var(--ink);position:relative;overflow:hidden}
-.auth .art svg{position:absolute;bottom:0;left:50%;transform:translateX(-50%);height:88%;width:auto}
+.auth .art .mascot{position:absolute;bottom:0;left:50%;transform:translateX(-50%);height:88%;width:auto}
 .auth .art .bubble{top:28px;left:28px}
 .auth .art .bubble::after{bottom:-9px;right:40px;transform:rotate(45deg)}
 .auth form{padding:48px;max-width:460px;width:100%;margin:0 auto;display:flex;flex-direction:column;gap:14px}
 .auth h1{margin:0 0 4px;font-size:30px}
 .field label{display:block;font-size:13px;font-weight:700;margin-bottom:4px}
-.field input{width:100%;border:2px solid var(--ink);border-radius:6px;padding:10px 12px;background:#fff;min-height:44px}
+.field input{width:100%;border:2px solid var(--ink);border-radius:10px;padding:10px 12px;background:#fff;min-height:44px}
 .otp{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
 .otp input{text-align:center;font-size:20px;font-weight:700;padding:8px 0}
 .steps{display:flex;gap:8px;font-size:12px;color:var(--ink-2)}
 .steps span{padding:2px 10px;border-radius:999px;border:1.5px solid var(--line)}
-.steps span.on{border-color:var(--ink);color:var(--ink);font-weight:700;background:var(--persimmon-soft)}
+.steps span.on{border-color:var(--ink);color:var(--ink);font-weight:700;background:var(--primary-soft)}
 
 /* ---------- 看板娘 SVG 状态 ---------- */
 .mascot .st{display:none}
@@ -224,6 +225,15 @@ th{font-size:12px;letter-spacing:.06em;color:var(--ink-2);font-weight:700;backgr
   .mascot .eyes-open,.mascot .mouth-talk,.typing i{animation:none}
 }
 
+
+/* ---------- 悉尼背景线稿 ---------- */
+.sydney{display:block;width:100%;height:140px;opacity:.28;pointer-events:none}
+.sydney-strip{padding:0 28px;margin-top:8px}
+.mascot-box .sydney,.stagebox .sydney,.auth .art .sydney{position:absolute;left:0;right:0;bottom:6px;width:100%;height:auto;opacity:.32;transform:none}
+body.phone .sydney-strip{padding:0 8px}
+#s-chat.on ~ .sydney-strip,#s-login.on ~ .sydney-strip{display:none}
+body.phone .sydney-strip .sydney{height:64px}
+
 /* ---------- 手机 ---------- */
 body.phone .topbar{padding:10px 14px;gap:10px}
 body.phone .logo-sub,body.phone .nav a.txt{display:none}
@@ -236,7 +246,7 @@ body.phone .hero h1{font-size:30px}
 body.phone .hero .mascot-box{order:-1;aspect-ratio:auto;height:230px}
 body.phone .hero .bubble{max-width:52%;font-size:13px;top:auto;bottom:16px;left:12px}
 body.phone .hero .bubble::after{bottom:auto;top:18px;right:-9px;transform:rotate(-45deg)}
-body.phone .hero .mascot-box svg{left:70%}
+body.phone .hero .mascot-box .mascot{left:70%}
 body.phone .entries{grid-template-columns:1fr;padding:14px}
 body.phone .coverage{padding:0 14px 20px}
 body.phone .wrap{padding:16px 14px}
@@ -262,7 +272,7 @@ body.phone .auth .art{display:none}
 body.phone .auth form{padding:24px 16px}
 body.phone .tabbar{display:grid;grid-template-columns:repeat(4,1fr);border-top:2px solid var(--ink);background:var(--paper)}
 body.phone .tabbar a{display:flex;flex-direction:column;align-items:center;gap:2px;padding:8px 0;font-size:11px;font-weight:700;text-decoration:none;min-height:52px}
-body.phone .tabbar a.on{color:var(--persimmon)}
+body.phone .tabbar a.on{color:var(--primary)}
 body.phone .foot{display:none}
 body.phone .nav .hide-phone{display:none}
 .mobile-filter{display:none;gap:8px;overflow-x:auto;padding-bottom:6px;margin-bottom:10px}
@@ -302,19 +312,51 @@ body.phone .nav .hide-phone{display:none}
   <button id="devBtn" type="button">切到手机 390px</button>
 </nav>
 
+<!-- 悉尼线稿：歌剧院、海港大桥、悉尼塔、蓝花楹（装饰，低透明度） -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="sydney" viewBox="0 0 1200 160">
+    <g fill="none" stroke="#3577BD" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <!-- 城市与悉尼塔 -->
+      <path d="M30 150 V112 H62 V150 M70 150 V96 H100 V150 M108 150 V120 H134 V150 M190 150 V104 H222 V150 M230 150 V126 H254 V150"/>
+      <path d="M162 150 V40 M156 40 h12 M150 34 h24 l-4 -12 h-16 z M162 22 V8"/>
+      <!-- 歌剧院 -->
+      <path d="M300 136 H540 L530 150 H310 Z"/>
+      <path d="M318 136 C330 96 360 70 398 62 C384 88 380 112 384 136"/>
+      <path d="M372 136 C386 104 412 84 446 78 C432 100 428 118 432 136"/>
+      <path d="M424 136 C436 112 458 96 486 92 C474 108 472 122 476 136"/>
+      <path d="M468 136 C478 118 494 108 514 106 C506 118 506 128 508 136"/>
+      <!-- 海港大桥 -->
+      <path d="M600 104 H1050"/>
+      <path d="M648 104 C720 18 930 18 1002 104"/>
+      <path d="M662 104 C730 40 920 40 988 104"/>
+      <path d="M700 104 V66 M740 104 V48 M780 104 V38 M825 104 V34 M870 104 V38 M910 104 V48 M950 104 V66"/>
+      <path d="M622 150 V80 H648 V150 M1002 150 V80 H1028 V150"/>
+      <!-- 海鸥 -->
+      <path d="M560 40 q7 -7 14 0 q7 -7 14 0 M1080 26 q5 -5 10 0 q5 -5 10 0"/>
+      <!-- 海面 -->
+      <path d="M0 154 q15 -6 30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0"/>
+      <!-- 蓝花楹树干 -->
+      <path d="M1130 150 V112 M1130 124 l-14 -12 M1130 120 l14 -14"/>
+    </g>
+    <g fill="#A98BDA" opacity=".55">
+      <circle cx="1112" cy="104" r="12"/><circle cx="1130" cy="94" r="15"/><circle cx="1150" cy="104" r="12"/><circle cx="1122" cy="112" r="9"/><circle cx="1142" cy="114" r="9"/>
+    </g>
+  </symbol>
+</svg>
+
 <!-- 看板娘「小午」SVG 模板（原创占位稿） -->
 <template id="mascotTpl">
 <svg class="mascot" data-state="idle" viewBox="0 0 300 360" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
   <g stroke="#1E2638" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
     <!-- 后发 -->
-    <path d="M78 140 C70 80 110 48 152 48 C200 48 234 84 226 146 C224 176 230 206 236 222 C214 230 196 222 190 214 L112 214 C104 224 84 230 66 222 C74 202 80 176 78 140Z" fill="#2B3550"/>
+    <path d="M78 140 C70 80 110 48 152 48 C200 48 234 84 226 146 C224 176 230 206 236 222 C214 230 196 222 190 214 L112 214 C104 224 84 230 66 222 C74 202 80 176 78 140Z" fill="#34466E"/>
     <!-- 身体：衬衫 -->
     <path d="M60 360 C62 300 88 262 126 250 L174 250 C212 262 238 300 240 360Z" fill="#FFFFFF"/>
     <!-- 围裙 -->
-    <path d="M96 360 L104 286 C118 280 132 278 150 278 C168 278 182 280 196 286 L204 360Z" fill="#2B3550"/>
-    <path d="M104 286 L122 254 M196 286 L178 254" fill="none" stroke-width="5" stroke="#2B3550"/>
+    <path d="M96 360 L104 286 C118 280 132 278 150 278 C168 278 182 280 196 286 L204 360Z" fill="#4A78B0"/>
+    <path d="M104 286 L122 254 M196 286 L178 254" fill="none" stroke-width="5" stroke="#4A78B0"/>
     <!-- 口袋与小票 -->
-    <rect x="160" y="316" width="34" height="30" rx="3" fill="#232C44"/>
+    <rect x="160" y="316" width="34" height="30" rx="3" fill="#3D6699"/>
     <path d="M166 318 L166 294 L190 296 L188 318" fill="#FBF7EF"/>
     <path d="M170 302 H184 M170 308 H182" stroke-width="1.4"/>
     <!-- 名牌 -->
@@ -325,30 +367,30 @@ body.phone .nav .hide-phone{display:none}
     <path d="M134 238 C142 244 158 244 166 238" fill="none" stroke-width="1.4" stroke="#D8A88E"/>
     <!-- 领子与领结 -->
     <path d="M126 250 L150 266 L174 250 L168 244 L150 256 L132 244Z" fill="#FFFFFF"/>
-    <path d="M138 262 L150 268 L138 276Z M162 262 L150 268 L162 276Z" fill="#C9512B"/>
-    <circle cx="150" cy="268" r="3.4" fill="#C9512B"/>
+    <path d="M138 262 L150 268 L138 276Z M162 262 L150 268 L162 276Z" fill="#EF8FA6"/>
+    <circle cx="150" cy="268" r="3.4" fill="#EF8FA6"/>
     <!-- 脸 -->
     <path d="M96 140 C96 100 120 80 150 80 C180 80 204 100 204 140 C204 178 182 214 150 220 C118 214 96 178 96 140Z" fill="#FCE6D6"/>
     <!-- 耳 -->
     <path d="M98 150 C90 148 88 166 100 172" fill="#F7D9C6"/>
     <path d="M202 150 C210 148 212 166 200 172" fill="#F7D9C6"/>
     <!-- 刘海 -->
-    <path d="M90 146 C86 92 118 60 154 62 C192 64 218 96 210 148 C204 128 196 112 186 104 C184 118 176 128 166 132 C168 120 164 108 158 102 C150 118 134 128 118 130 C124 122 126 112 126 104 C116 114 104 128 90 146Z" fill="#2B3550"/>
+    <path d="M90 146 C86 92 118 60 154 62 C192 64 218 96 210 148 C204 128 196 112 186 104 C184 118 176 128 166 132 C168 120 164 108 158 102 C150 118 134 128 118 130 C124 122 126 112 126 104 C116 114 104 128 90 146Z" fill="#34466E"/>
     <!-- 柿色挑染 -->
-    <path d="M158 102 C162 112 166 122 166 132 C172 124 176 116 176 106 C170 100 164 98 158 102Z" fill="#C9512B" stroke-width="1.6"/>
+    <path d="M158 102 C162 112 166 122 166 132 C172 124 176 116 176 106 C170 100 164 98 158 102Z" fill="#8CC0EC" stroke-width="1.6"/>
     <!-- 便当盒发夹 -->
     <g transform="rotate(-14 104 108)">
       <rect x="88" y="98" width="30" height="18" rx="3" fill="#FBF7EF"/>
       <path d="M103 98 V116 M88 107 H103" stroke-width="1.6"/>
-      <rect x="104" y="100" width="12" height="14" rx="1" fill="#C9512B" stroke-width="1.2"/>
+      <rect x="104" y="100" width="12" height="14" rx="1" fill="#EF8FA6" stroke-width="1.2"/>
     </g>
     <!-- 筷子发簪 -->
     <path d="M206 92 L240 58" stroke="#B88A55" stroke-width="5"/>
     <path d="M212 98 L246 66" stroke="#B88A55" stroke-width="5"/>
-    <path d="M238 60 L244 54 M244 68 L250 62" stroke="#C9512B" stroke-width="5"/>
+    <path d="M238 60 L244 54 M244 68 L250 62" stroke="#EF8FA6" stroke-width="5"/>
     <!-- 腮红 -->
-    <ellipse cx="120" cy="178" rx="10" ry="4.5" fill="#F2B9A2" stroke="none" opacity=".7"/>
-    <ellipse cx="180" cy="178" rx="10" ry="4.5" fill="#F2B9A2" stroke="none" opacity=".7"/>
+    <ellipse cx="120" cy="178" rx="10" ry="4.5" fill="#F6B3C2" stroke="none" opacity=".7"/>
+    <ellipse cx="180" cy="178" rx="10" ry="4.5" fill="#F6B3C2" stroke="none" opacity=".7"/>
     <!-- 眉 -->
     <g class="st st-idle st-speaking"><path d="M114 136 C120 132 130 132 136 135 M164 135 C170 132 180 132 186 136" fill="none" stroke-width="2.2"/></g>
     <g class="st st-thinking"><path d="M114 132 C120 128 130 129 136 133 M164 131 C170 127 180 127 186 131" fill="none" stroke-width="2.2"/></g>
@@ -362,8 +404,8 @@ body.phone .nav .hide-phone{display:none}
         <ellipse cx="126" cy="156" rx="11" ry="13.5" fill="#FFFFFF"/>
         <ellipse cx="174" cy="156" rx="11" ry="13.5" fill="#FFFFFF"/>
       </g>
-      <ellipse cx="127" cy="158" rx="8" ry="10.5" fill="#8A4A2A"/>
-      <ellipse cx="173" cy="158" rx="8" ry="10.5" fill="#8A4A2A"/>
+      <ellipse cx="127" cy="158" rx="8" ry="10.5" fill="#3F70AE"/>
+      <ellipse cx="173" cy="158" rx="8" ry="10.5" fill="#3F70AE"/>
       <ellipse cx="127" cy="160" rx="4.2" ry="5.8" fill="#1E2638"/>
       <ellipse cx="173" cy="160" rx="4.2" ry="5.8" fill="#1E2638"/>
       <circle cx="123.5" cy="153" r="2.8" fill="#FFFFFF"/>
@@ -374,7 +416,7 @@ body.phone .nav .hide-phone{display:none}
   <!-- 眼：thinking（视线上移） -->
   <g class="st st-thinking">
     <g stroke="#1E2638" stroke-width="2.4"><ellipse cx="126" cy="156" rx="11" ry="12.5" fill="#FFFFFF"/><ellipse cx="174" cy="156" rx="11" ry="12.5" fill="#FFFFFF"/></g>
-    <ellipse cx="130" cy="151" rx="7.5" ry="9" fill="#8A4A2A"/><ellipse cx="178" cy="151" rx="7.5" ry="9" fill="#8A4A2A"/>
+    <ellipse cx="130" cy="151" rx="7.5" ry="9" fill="#3F70AE"/><ellipse cx="178" cy="151" rx="7.5" ry="9" fill="#3F70AE"/>
     <ellipse cx="131" cy="150" rx="3.8" ry="5" fill="#1E2638"/><ellipse cx="179" cy="150" rx="3.8" ry="5" fill="#1E2638"/>
     <circle cx="127.5" cy="147" r="2.4" fill="#FFF"/><circle cx="175.5" cy="147" r="2.4" fill="#FFF"/>
     <path d="M113 147 C120 141 132 141 139 147 M161 147 C168 141 180 141 187 147" fill="none" stroke="#1E2638" stroke-width="3.6" stroke-linecap="round"/>
@@ -394,7 +436,7 @@ body.phone .nav .hide-phone{display:none}
   <!-- 嘴 -->
   <g class="st st-idle" fill="none" stroke="#1E2638" stroke-width="2.4" stroke-linecap="round"><path d="M142 190 C147 194 153 194 158 190"/></g>
   <g class="st st-thinking" fill="none" stroke="#1E2638" stroke-width="2.4" stroke-linecap="round"><path d="M144 192 H156"/></g>
-  <g class="st st-speaking"><path class="mouth-talk" d="M141 186 C145 198 155 198 159 186 Z" fill="#B5473A" stroke="#1E2638" stroke-width="2.2" stroke-linejoin="round"/></g>
+  <g class="st st-speaking"><path class="mouth-talk" d="M141 186 C145 198 155 198 159 186 Z" fill="#D9677F" stroke="#1E2638" stroke-width="2.2" stroke-linejoin="round"/></g>
   <g class="st st-error" fill="#FFFFFF" stroke="#1E2638" stroke-width="2.2" stroke-linejoin="round"><path d="M140 194 L145 189 L150 194 L155 189 L160 194"/></g>
 </svg>
 </template>
@@ -445,6 +487,7 @@ body.phone .nav .hide-phone{display:none}
         </div>
       </div>
       <div class="mascot-box tone">
+        <svg class="sydney" viewBox="0 0 1200 160" preserveAspectRatio="xMidYMax meet" aria-hidden="true"><use href="#sydney"/></svg>
         <div class="mascot-slot" data-state="idle"></div>
         <div class="bubble">我是小午。资料里没有的价格，我编不出来。</div>
       </div>
@@ -502,7 +545,7 @@ body.phone .nav .hide-phone{display:none}
           </div>
 
           <a class="card result" href="#store">
-            <div class="thumb" style="background:var(--persimmon-soft)">風</div>
+            <div class="thumb" style="background:var(--primary-soft)">風</div>
             <div>
               <h3>Menya Kaze <span class="muted" style="font-weight:400">風麺屋</span></h3>
               <div class="meta"><span>Kingsford · 0.4 km</span><span class="tag">餐厅</span><span class="tag">日式</span><span class="st ok">✓ 堂食</span><span class="st ok">✓ 外卖</span></div>
@@ -648,7 +691,7 @@ body.phone .nav .hide-phone{display:none}
   <section class="screen" id="s-chat" aria-label="与小午聊天">
     <div class="chat">
       <aside class="side">
-        <div class="stagebox tone"><div class="mascot-slot" data-state="idle" data-role="chat"></div></div>
+        <div class="stagebox tone"><svg class="sydney" viewBox="0 0 1200 160" preserveAspectRatio="xMidYMax meet" aria-hidden="true"><use href="#sydney"/></svg><div class="mascot-slot" data-state="idle" data-role="chat"></div></div>
         <div class="who">
           <h3 class="h-serif">小午</h3>
           <div class="state-line" id="stateLine" aria-live="polite">在听。</div>
@@ -691,6 +734,7 @@ body.phone .nav .hide-phone{display:none}
   <section class="screen" id="s-login" aria-label="注册">
     <div class="auth">
       <div class="art tone">
+        <svg class="sydney" viewBox="0 0 1200 160" preserveAspectRatio="xMidYMax meet" aria-hidden="true"><use href="#sydney"/></svg>
         <div class="mascot-slot" data-state="idle"></div>
         <div class="bubble">注册之后我才能帮你算。草稿我先替你拿着。</div>
       </div>
@@ -721,9 +765,10 @@ body.phone .nav .hide-phone{display:none}
     </div>
   </section>
 
+  <div class="sydney-strip"><svg class="sydney" viewBox="0 0 1200 160" preserveAspectRatio="xMidYMax meet" aria-hidden="true"><use href="#sydney"/></svg></div>
   <footer class="foot">
     <span>价格、营业与配送以门店或平台为准 · 菜品小计不含配送费与平台费</span>
-    <span>百模百味 · 原型 v0.1（Opus）</span>
+    <span>百模百味 · 原型 v0.2（Opus）</span>
   </footer>
   <nav class="tabbar" aria-label="底部导航">
     <a href="#home" data-tab="home"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7v9H4z"/></svg>首页</a>
