@@ -4,6 +4,17 @@
 
 面向悉尼 CBD 及周边的门店和菜品目录，以可追溯的菜单事实支持预算内选餐，逐步扩展不同 Model、Persona 与 Skill。
 
+## 2026-12-19 · 前端 UI/UX 设计（Opus）
+
+前端的样子和每种情况下显示什么，现在都有了可以照着实现和验收的规范。前端应用代码还没有开始写。
+
+- **视觉**：「港湾绘本」风格。港湾蓝主色、樱粉点缀、暖白底，页脚上方有一条淡淡的悉尼线稿天际线。看板娘是原创角色「小午」，即 Large Lunch Model 本身的娘化，有 idle / thinking / speaking / error 四种状态，与模型解耦。
+- **页面**：首页、搜门店、搜菜品、门店详情、菜品详情、问小午、登录、注册、找回密码、我的，共 10 个界面，桌面和手机两种布局。
+- **状态**：18 种聊天状态、8 种目录状态和账号错误，与当前后端的错误码和空结果原因一一对应。忌口分普通 / 严格两种模式，普通模式必须展示未知警告。
+- **验证**：`node tools/prototype/check_prototype.mjs` 对原型做 111 项检查（10 个界面在两种视图下的显示、横向溢出、控件可访问名称、全部状态、外卖切换、文字对比度），全部通过。需要 `playwright` 与 Chromium。
+
+直接用浏览器打开[原型](docs/02-design/frontend/prototype-opus/index.html)即可查看，顶部工具条可以切换界面、状态和手机视图。本节点包含 [Spec](docs/frontend-ui-ux/spec-opus.md)、[AC](docs/frontend-ui-ux/ac-opus.md)、[TDD](docs/frontend-ui-ux/tdd-opus.md)、[HLD](docs/frontend-ui-ux/hld-opus.md)、[LLD](docs/frontend-ui-ux/lld-opus.md)、[ADR 0008–0011](docs/adr/)、[API 说明](docs/frontend-ui-ux/api-opus.md)（本节点无 API 变更）和 [CHANGELOG](CHANGELOG.md)。完整规范见 [前端 UI/UX 设计规范 v0.3](docs/03-specs/frontend/frontend-ui-ux-spec-opus.md)。
+
 ## 2026-12-19 · 后端双评审与修复（Astra）
 
 本次结合 [Claude Code / Opus](docs/04-reviews/backend-code-review-opus.md) 与 [Antigravity / Gemini Neon](docs/04-reviews/backend-code-review-neon.md) 的独立 CR，按新版交付规则合入开发计划、评审、实现与回归测试。
@@ -202,7 +213,7 @@ powershell -ExecutionPolicy Bypass -File "..\..\scripts\open-login-chrome.ps1"
 | [已标注数据与 CV 识别规范](docs/03-specs/data/annotated-data-spec.md) | V3 餐馆/菜品/价格三表与外卖/堂食双表 Schema、722 图 CV 辨析结果、18 类菜品字典与跨团队对接规范 |
 | [数据挖掘与忌口过敏原增强规范（V4）](docs/03-specs/data/data-mining-enrichment-spec.md) | 采纳 Opus 修订后的 V4 规范：Phase 0 地基修复、FSANZ PEAL 12 过敏原、规格级筛选、时间衰减评论特征与 300 菜金标评估 |
 | [数据挖掘设计草案（Neon / Opus）](docs/02-design/data-mining/data-mining-enrichment-design-neon.md) | 先出 [Neon 草案](docs/02-design/data-mining/data-mining-enrichment-design-neon.md)，再经 [Opus 评审补充](docs/02-design/data-mining/data-mining-enrichment-design-opus.md) 的跨 Agent 设计演进存档 |
-| [前端 UI/UX 设计规范 v0.2](docs/03-specs/frontend/frontend-ui-ux-spec-opus.md) | 港湾蓝配色 Token、看板娘「小午」外形与状态、悉尼线稿背景、六类页面与 12 种聊天状态、可访问性与验收清单；[原型](docs/02-design/frontend/prototype-opus/index.html) |
+| [前端 UI/UX 设计规范 v0.3](docs/03-specs/frontend/frontend-ui-ux-spec-opus.md) | 港湾蓝配色 Token、看板娘「小午」外形与状态、悉尼线稿背景、10 个界面、聊天 / 目录 / 账号全部状态、忌口模式、可访问性与验收清单；[原型](docs/02-design/frontend/prototype-opus/index.html) |
 | [VPS 与 Cloudflare 部署要求](docs/05-delivery/deployment-requirements.md) | Compose、Tunnel / WAF / Turnstile / R2、Nginx、发信、CI/CD、备份恢复与成本 |
 | [本地开发要求](docs/05-delivery/local-development.md) | Host + Docker Compose（MySQL / Redis / Mailpit）、Turnstile mock、fixture、多实例验收与排障 |
 | [交付实践与团队组织](docs/01-requirements/delivery-model-comparison-au-us-cn.md) | 团队 ownership、Discovery / Alpha / Beta、Sprint 与交付协作建议 |

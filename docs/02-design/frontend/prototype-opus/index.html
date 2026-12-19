@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>百模百味 · 前端原型（Opus）</title>
-<meta name="claude:search" content="选餐网站百模百味的可点击前端原型。可以在首页、搜索、门店详情、菜品详情、问小午聊天和注册页之间切换，并在桌面与手机视图间切换。暖白底、港湾蓝主色加樱粉点缀的漫画分格风格，底部有淡淡的悉尼线稿天际线，带一位原创看板娘角色。">
+<meta name="claude:search" content="选餐网站百模百味的可点击前端原型。可以在首页、门店与菜品搜索、门店详情、菜品详情、问小午聊天、登录注册找回密码和我的页面之间切换，并演示各种加载、空结果、错误和聊天状态，并在桌面与手机视图间切换。暖白底、港湾蓝主色加樱粉点缀的漫画分格风格，底部有淡淡的悉尼线稿天际线，带一位原创看板娘角色。">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;800&display=swap" rel="stylesheet">
 <style>
 :root{
   --paper:#FFFAF4; --paper-2:#EEF5FB; --ink:#26324F; --ink-2:#4E5A75;
-  --primary:#3577BD; --primary-soft:#DCEAF8; --pink:#EF8FA6; --pink-soft:#FDE6EC; --sun:#F7C95C; --shadow:#BCD3EC; --matcha:#4F7A55; --matcha-soft:#DDEBDB;
+  --primary:#3272B6; --primary-soft:#DCEAF8; --pink:#EF8FA6; --pink-soft:#FDE6EC; --sun:#F7C95C; --shadow:#BCD3EC; --matcha:#4F7A55; --matcha-soft:#DDEBDB;
   --mustard:#8A6411; --mustard-soft:#F5E6BF; --line:#D5DFEA; --hair:#34466E;
   --serif:"Noto Serif SC","Songti SC","STSong",serif;
   --sans:"Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
@@ -77,7 +77,7 @@ body.phone .device{max-width:390px;border-radius:28px}
 .price{font-weight:700;color:var(--primary);font-variant-numeric:tabular-nums}
 .muted{color:var(--ink-2)}
 .h-serif{font-family:var(--serif);font-weight:800;letter-spacing:.02em}
-.tone{background-color:var(--paper-2);background-image:radial-gradient(rgba(53,119,189,.13) 1px,transparent 1.2px);background-size:8px 8px}
+.tone{background-color:var(--paper-2);background-image:radial-gradient(rgba(50,114,182,.13) 1px,transparent 1.2px);background-size:8px 8px}
 .ico{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
 
 .screen{display:none}
@@ -162,6 +162,7 @@ th{font-size:12px;letter-spacing:.06em;color:var(--ink-2);font-weight:700;backgr
 .side .state-line{font-size:13px;color:var(--ink-2);margin-top:4px}
 .hist{padding:0 18px 18px;font-size:14px}
 .hist a{display:block;padding:8px 10px;border-radius:6px;text-decoration:none}
+.hist a.btn{display:flex;justify-content:center;padding:0 14px}
 .hist a.on{background:#fff;border:1.5px solid var(--ink)}
 .main{display:flex;flex-direction:column;min-width:0}
 .conds{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 22px;border-bottom:2px solid var(--ink);background:#fff}
@@ -231,8 +232,58 @@ th{font-size:12px;letter-spacing:.06em;color:var(--ink-2);font-weight:700;backgr
 .sydney-strip{padding:0 28px;margin-top:8px}
 .mascot-box .sydney,.stagebox .sydney,.auth .art .sydney{position:absolute;left:0;right:0;bottom:6px;width:100%;height:auto;opacity:.32;transform:none}
 body.phone .sydney-strip{padding:0 8px}
-#s-chat.on ~ .sydney-strip,#s-login.on ~ .sydney-strip{display:none}
+#s-chat.on ~ .sydney-strip,#s-login.on ~ .sydney-strip,#s-register.on ~ .sydney-strip,#s-forgot.on ~ .sydney-strip{display:none}
 body.phone .sydney-strip .sydney{height:64px}
+
+
+/* ---------- v0.3 补充：状态、抽屉、模式 ---------- */
+[hidden]{display:none!important}
+body:not(.delivery) .only-deliv{display:none!important}
+body.delivery .only-dine{display:none!important}
+.mode-note{background:var(--primary-soft);border-bottom:1px solid var(--line);padding:6px 28px;font-size:13px;font-weight:500}
+.seg{display:grid;gap:8px}
+.seg label{display:block;position:relative;min-height:0}
+.seg input{position:absolute;opacity:0}
+.seg span{display:block;border:1.5px solid var(--line);border-radius:10px;padding:8px 10px;font-size:13px;line-height:1.45;background:#fff;cursor:pointer}
+.seg b{display:block;font-size:14px}
+.seg input:checked + span{border-color:var(--primary);background:var(--primary-soft)}
+.seg input:focus-visible + span{outline:3px solid var(--ink);outline-offset:2px}
+.banner{padding:10px 14px;border:1.5px solid var(--primary);border-radius:10px;background:var(--primary-soft);font-size:14px;margin-bottom:12px}
+.banner.err{border-color:#B23A62;background:var(--pink-soft)}
+.empty{padding:22px;border:2px dashed var(--line);border-radius:14px;background:#fff}
+.empty.err{background:var(--pink-soft);border-color:#E9B5C4}
+.empty h3{margin:0 0 6px;font-size:17px}
+.empty p{margin:0 0 10px;font-size:14px}
+.empty .acts,.dcard .acts{display:flex;gap:8px;flex-wrap:wrap}
+.skel .thumb{background:var(--paper-2);border-color:var(--line)}
+.skel i{display:block;height:12px;border-radius:6px;background:var(--paper-2);margin:6px 0;width:70%}
+.skel i:nth-child(2){width:50%}.skel i:nth-child(3){width:85%}
+.pager{display:flex;align-items:center;gap:12px;justify-content:center;margin:6px 0 4px}
+.dish-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.dcard{padding:14px 16px;display:flex;flex-direction:column;gap:6px;text-decoration:none}
+.dcard .top{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.dcard h3{margin:0;font-size:16px}
+.head-act{display:flex;flex-direction:column;align-items:flex-end;gap:6px;max-width:260px;text-align:right}
+.drawer{position:fixed;inset:0;z-index:60;background:rgba(38,50,79,.35);display:flex;align-items:flex-end;justify-content:center;padding:12px}
+.drawer.center{align-items:center}
+.drawer-panel{width:100%;max-width:440px;max-height:88vh;display:flex;flex-direction:column;background:var(--paper)}
+.drawer-head,.drawer-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:12px 16px}
+.drawer-head{border-bottom:1.5px solid var(--line)}
+.drawer-foot{border-top:1.5px solid var(--line)}
+.drawer-body{padding:12px 16px;overflow:auto}
+.drawer-body.filters{box-shadow:none;border:0}
+.form-grid{display:grid;gap:14px}
+.form-grid fieldset{border:1.5px solid var(--line);border-radius:10px;padding:8px 12px;display:flex;flex-wrap:wrap;gap:4px 14px}
+.form-grid legend{font-size:13px;font-weight:700;padding:0 4px}
+.form-grid fieldset label{display:flex;align-items:center;gap:6px;min-height:36px;font-size:14px}
+.field select{width:100%;border:2px solid var(--ink);border-radius:10px;padding:8px 10px;min-height:44px;background:#fff}
+.kv{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.meter{height:10px;border-radius:999px;background:var(--paper-2);border:1.5px solid var(--line);overflow:hidden}
+.meter i{display:block;height:100%;background:var(--primary)}
+.warnline{font-size:13px;background:var(--mustard-soft);border-radius:8px;padding:6px 10px;color:#6B4D0A}
+body.phone .dish-grid{grid-template-columns:1fr}
+body.phone .head-act{align-items:stretch;text-align:left;max-width:none}
+body.phone .mode-note{padding:6px 14px}
 
 /* ---------- 手机 ---------- */
 body.phone .topbar{padding:10px 14px;gap:10px}
@@ -287,35 +338,63 @@ body.phone .nav .hide-phone{display:none}
 <nav class="proto" aria-label="原型导航">
   <b>原型导航</b>
   <a href="#home">首页</a>
-  <a href="#search">搜索</a>
+  <a href="#search">搜门店</a>
+  <a href="#dishes">搜菜品</a>
   <a href="#store">门店详情</a>
   <a href="#dish">菜品详情</a>
   <a href="#chat">问小午</a>
-  <a href="#login">登录 / 注册</a>
+  <a href="#login">登录</a>
+  <a href="#register">注册</a>
+  <a href="#forgot">找回密码</a>
+  <a href="#account">我的</a>
   <span class="sep"></span>
-  <label>聊天状态
-    <select id="chatState" aria-label="聊天状态">
-      <option value="result">result：推荐卡片</option>
-      <option value="thinking">thinking：正在查目录</option>
-      <option value="speaking">speaking：逐字说明</option>
-      <option value="empty">empty：没有候选</option>
-      <option value="cancelled">cancelled：已停止</option>
-      <option value="changed">data-changed：菜单已变</option>
-      <option value="login">login-required：需要登录</option>
-      <option value="verify">verification-required：人机验证</option>
-      <option value="challenge">challenge-failed：验证失败</option>
-      <option value="quota">quota-exceeded：额度用完</option>
-      <option value="busy">busy：系统繁忙</option>
+  <label>目录/账号状态
+    <select id="pageState" aria-label="目录与账号页面状态">
+      <optgroup label="目录（搜索 / 门店 / 菜品）">
+        <option value="normal">正常</option>
+        <option value="loading">加载中</option>
+        <option value="nomatch">无结果 NO_MATCH</option>
+        <option value="strict">严格模式无核实 STRICT_NO_VERIFIED_DATA</option>
+        <option value="options">必选项未知 REQUIRED_OPTIONS_UNKNOWN</option>
+        <option value="changed">目录已更新 DATA_CHANGED</option>
+        <option value="error">请求失败</option>
+        <option value="notready">AI 概览未就绪 NOT_READY</option>
+      </optgroup>
+      <optgroup label="账号（登录 / 注册 / 找回）">
+        <option value="authlimit">发码或登录太频繁 AUTH_RATE_LIMITED</option>
+        <option value="mailfail">邮件发送失败 EMAIL_DELIVERY_UNAVAILABLE</option>
+        <option value="botfail">人机验证失败 BOT_VERIFICATION_FAILED</option>
+      </optgroup>
     </select>
   </label>
-  <span class="sep"></span>
+  <label>聊天状态
+    <select id="chatState" aria-label="聊天状态">
+      <option value="result">result：推荐卡片（含未知警告）</option>
+      <option value="thinking">thinking：正在查目录</option>
+      <option value="speaking">speaking：逐字说明</option>
+      <option value="confirm">条件变更待确认</option>
+      <option value="empty">NO_CANDIDATES：没有候选</option>
+      <option value="strict">STRICT_NO_VERIFIED_DATA：严格模式无核实</option>
+      <option value="cancelled">cancelled：已停止</option>
+      <option value="changed">DATA_CHANGED：菜单已变</option>
+      <option value="stale">历史结果已失效</option>
+      <option value="login">AUTH_REQUIRED：需要登录</option>
+      <option value="verify">需要人机验证</option>
+      <option value="challenge">BOT_VERIFICATION_FAILED：验证失败</option>
+      <option value="toolong">消息超长（400）</option>
+      <option value="ratelimit">USER_RATE_LIMITED：发送太快</option>
+      <option value="concurrency">USER_CONCURRENCY_LIMITED：已有进行中</option>
+      <option value="quota">USER_DAILY_QUOTA_EXCEEDED：额度用完</option>
+      <option value="busy">AI_CAPACITY_EXHAUSTED：系统繁忙</option>
+    </select>
+  </label>
   <button id="devBtn" type="button">切到手机 390px</button>
 </nav>
 
 <!-- 悉尼线稿：歌剧院、海港大桥、悉尼塔、蓝花楹（装饰，低透明度） -->
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <symbol id="sydney" viewBox="0 0 1200 160">
-    <g fill="none" stroke="#3577BD" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <g fill="none" stroke="#3272B6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <!-- 城市与悉尼塔 -->
       <path d="M30 150 V112 H62 V150 M70 150 V96 H100 V150 M108 150 V120 H134 V150 M190 150 V104 H222 V150 M230 150 V126 H254 V150"/>
       <path d="M162 150 V40 M156 40 h12 M150 34 h24 l-4 -12 h-16 z M162 22 V8"/>
@@ -459,10 +538,11 @@ body.phone .nav .hide-phone{display:none}
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>搜索</a>
       <a class="txt hide-phone" href="#chat" data-nav="chat">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v10H10l-4 4v-4H5z"/></svg>问小午</a>
-      <a class="acct" href="#login" aria-label="账号：文">文</a>
+      <a class="acct" href="#account" aria-label="我的账号">文</a>
     </nav>
   </header>
   <div class="sample">原型示例数据：门店、菜品、价格均为虚构，仅用于演示布局。</div>
+  <div class="mode-note" id="modeNote" role="status" hidden></div>
 
   <!-- ==================== 首页 ==================== -->
   <section class="screen" id="s-home" aria-label="首页">
@@ -503,18 +583,18 @@ body.phone .nav .hide-phone{display:none}
     </div>
   </section>
 
-  <!-- ==================== 搜索 ==================== -->
-  <section class="screen" id="s-search" aria-label="搜索结果">
+  <!-- ==================== 搜索：门店 ==================== -->
+  <section class="screen" id="s-search" aria-label="搜索门店">
     <div class="wrap">
       <div class="tabs" role="tablist">
         <a class="on" href="#search" role="tab" aria-selected="true">门店 · 12</a>
-        <a href="#search" role="tab" aria-selected="false">菜品 · 38</a>
+        <a href="#dishes" role="tab" aria-selected="false">菜品 · 38</a>
       </div>
       <div class="mobile-filter">
-        <span class="chip">筛选 · 3</span><span class="chip on">Kingsford</span><span class="chip on">≤ AUD 18</span><span class="chip on">不含花生</span>
+        <button class="chip" type="button" data-open="filterDrawer">筛选 · 4</button><span class="chip on">Kingsford</span><span class="chip on">≤ AUD 18</span><span class="chip on">不含花生 · 普通</span>
       </div>
       <div class="search-layout">
-        <aside class="card filters" aria-label="筛选">
+        <aside class="card filters" aria-label="筛选" id="filterPanel">
           <h4>区域</h4>
           <label><input type="checkbox" checked> Kingsford</label>
           <label><input type="checkbox"> Kensington</label>
@@ -534,47 +614,137 @@ body.phone .nav .hide-phone{display:none}
           <label><input type="checkbox" checked> 花生</label>
           <label><input type="checkbox"> 甲壳类</label>
           <label><input type="checkbox"> 麸质</label>
+          <h4>忌口模式</h4>
+          <div class="seg" role="radiogroup" aria-label="忌口模式">
+            <label><input type="radio" name="am1" checked><span><b>普通</b>排除已知含有的；资料没写的会标“未知”</span></label>
+            <label><input type="radio" name="am1"><span><b>严格</b>只要人工核实过“不含”的；过敏请选这个</span></label>
+          </div>
+          <h4>营业</h4>
+          <label><input type="checkbox"> 只看现在营业</label>
+          <div class="src">营业时间资料超过 90 天会显示“营业时间未知”</div>
         </aside>
         <div>
           <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:14px">
-            <span class="chip on">Kingsford <button type="button" aria-label="移除">×</button></span>
-            <span class="chip on">日式 <button type="button" aria-label="移除">×</button></span>
-            <span class="chip on">菜品小计 ≤ AUD 18 <button type="button" aria-label="移除">×</button></span>
-            <span class="chip on">不含花生 <button type="button" aria-label="移除">×</button></span>
+            <span class="chip on">Kingsford <button type="button" aria-label="移除 Kingsford">×</button></span>
+            <span class="chip on">日式 <button type="button" aria-label="移除 日式">×</button></span>
+            <span class="chip on">菜品小计 ≤ AUD 18 <button type="button" aria-label="移除预算">×</button></span>
+            <span class="chip on">不含花生 · 普通 <button type="button" aria-label="移除花生排除">×</button></span>
             <span class="src" style="margin-left:auto">排序：距离（参考点：UNSW 正门，直线）</span>
           </div>
 
-          <a class="card result" href="#store">
-            <div class="thumb" style="background:var(--primary-soft)">風</div>
-            <div>
-              <h3>Menya Kaze <span class="muted" style="font-weight:400">風麺屋</span></h3>
-              <div class="meta"><span>Kingsford · 0.4 km</span><span class="tag">餐厅</span><span class="tag">日式</span><span class="st ok">✓ 堂食</span><span class="st ok">✓ 外卖</span></div>
-              <div class="match">3 道菜符合条件，例如 <b>Shoyu Ramen</b> 常规 <span class="price">AUD 16.90</span></div>
-              <div class="src" style="margin-top:6px">来源：门店菜单照片 · 更新于 2026-11-28</div>
-            </div>
-            <span class="btn sm go">查看</span>
-          </a>
-          <a class="card result" href="#store">
-            <div class="thumb" style="background:var(--matcha-soft)">丼</div>
-            <div>
-              <h3>Donburi Ya</h3>
-              <div class="meta"><span>Kingsford · 0.7 km</span><span class="tag">餐厅</span><span class="tag">日式</span><span class="st ok">✓ 堂食</span><span class="st unk">? 外卖未知</span></div>
-              <div class="match">2 道菜符合条件，例如 <b>Chicken Karaage Don</b> <span class="price">AUD 15.50</span></div>
-              <div class="src" style="margin-top:6px">来源：Uber Eats 页面 · 更新于 2026-12-10</div>
-            </div>
-            <span class="btn sm go">查看</span>
-          </a>
-          <a class="card result" href="#store">
-            <div class="thumb" style="background:var(--paper-2)">寿</div>
-            <div>
-              <h3>Little Sushi Bar</h3>
-              <div class="meta"><span>Kingsford · 距离未知</span><span class="tag">餐厅</span><span class="tag">日式</span><span class="st ok">✓ 堂食</span><span class="st ok">✓ 外卖</span></div>
-              <div class="match">1 道菜符合条件：<b>Avocado Roll (6 pcs)</b> <span class="price">AUD 9.80</span></div>
-              <div class="src" style="margin-top:6px">来源：门店官网菜单 · 更新于 2026-12-02 · 门店缺坐标，排在已知距离之后</div>
-            </div>
-            <span class="btn sm go">查看</span>
-          </a>
+          <div data-ps="normal changed notready">
+            <div class="banner" data-ps="changed" role="status">目录刚刚更新过，已按新数据从第一页重新加载。</div>
+            <a class="card result" href="#store">
+              <div class="thumb" style="background:var(--primary-soft)">風</div>
+              <div>
+                <h3>Menya Kaze <span class="muted" style="font-weight:400">風麺屋</span></h3>
+                <div class="meta"><span>Kingsford · 0.4 km</span><span class="tag">餐厅</span><span class="tag">日式</span><span class="st ok">✓ 堂食</span><span class="st ok">✓ 外卖</span><span class="st ok">✓ 营业中</span></div>
+                <div class="match">3 道菜符合条件，例如 <b>Shoyu Ramen</b> 常规 <span class="price">AUD 16.90</span></div>
+                <div class="src" style="margin-top:6px">来源：门店菜单照片 · 更新于 2026-11-28 · 营业时间观测于 2026-11-28</div>
+              </div>
+              <span class="btn sm go">查看</span>
+            </a>
+            <a class="card result" href="#store">
+              <div class="thumb" style="background:var(--matcha-soft)">丼</div>
+              <div>
+                <h3>Donburi Ya</h3>
+                <div class="meta"><span>Kingsford · 0.7 km</span><span class="tag">餐厅</span><span class="tag">日式</span><span class="st ok">✓ 堂食</span><span class="st unk">? 外卖未知</span><span class="st unk">? 营业时间未知</span></div>
+                <div class="match">2 道菜符合条件，例如 <b>Chicken Karaage Don</b> <span class="price">AUD 15.50</span> <span class="st unk">? 花生未知</span></div>
+                <div class="src" style="margin-top:6px">来源：Uber Eats 页面 · 更新于 2026-12-10 · 营业时间资料已超过 90 天</div>
+              </div>
+              <span class="btn sm go">查看</span>
+            </a>
+            <a class="card result" href="#store">
+              <div class="thumb" style="background:var(--paper-2)">寿</div>
+              <div>
+                <h3>Little Sushi Bar</h3>
+                <div class="meta"><span>Kingsford · 距离未知</span><span class="tag">餐厅</span><span class="tag">日式</span><span class="st ok">✓ 堂食</span><span class="st ok">✓ 外卖</span></div>
+                <div class="match">1 道菜符合条件：<b>Avocado Roll (6 pcs)</b> <span class="price">AUD 9.80</span></div>
+                <div class="src" style="margin-top:6px">来源：门店官网菜单 · 更新于 2026-12-02 · 门店缺坐标，排在已知距离之后</div>
+              </div>
+              <span class="btn sm go">查看</span>
+            </a>
+            <div class="pager"><button class="btn sm" type="button">加载更多</button><span class="src">已显示 3 / 12</span></div>
+          </div>
+          <div data-ps="loading" hidden>
+            <div class="card result skel" aria-hidden="true"><div class="thumb"></div><div><i></i><i></i><i></i></div></div>
+            <div class="card result skel" aria-hidden="true"><div class="thumb"></div><div><i></i><i></i><i></i></div></div>
+            <p class="src" role="status">正在加载门店……</p>
+          </div>
+          <div class="empty" data-ps="nomatch" hidden>
+            <h3>这些条件下没有找到门店</h3>
+            <p>当前条件：堂食 · Kingsford · 日式 · 菜品小计 ≤ AUD 18 · 不含花生（普通）。条件不会被自动放宽。</p>
+            <div class="acts"><button class="btn sm" type="button">移除“日式”</button><button class="btn sm" type="button">清空所有条件</button></div>
+            <p class="src">目前只收录 Kingsford、Kensington 和部分 Randwick。</p>
+          </div>
+          <div class="empty" data-ps="strict" hidden>
+            <h3>严格模式下还没有人工核实过的菜</h3>
+            <p>“不含花生”在这些门店的菜里都还没有人工核实。严格模式不会放宽条件，也不会把“未知”当成“不含”。</p>
+            <div class="acts"><button class="btn sm" type="button">修改其他条件</button></div>
+            <p class="src">严重过敏请直接向门店确认。</p>
+          </div>
+          <div class="empty" data-ps="options" hidden>
+            <h3>价格还算不出来</h3>
+            <p>符合条件的菜都有必选项（比如汤底或份量），但必选项的价格资料不全，没法算出菜品小计。</p>
+            <div class="acts"><button class="btn sm" type="button">去掉预算上限</button></div>
+          </div>
+          <div class="empty err" data-ps="error" hidden>
+            <h3>加载失败</h3>
+            <p>网络或服务暂时出了问题，你的条件还在。</p>
+            <div class="acts"><button class="btn sm primary" type="button">重试</button></div>
+          </div>
         </div>
+      </div>
+    </div>
+    <div class="drawer" id="filterDrawer" hidden>
+      <div class="drawer-panel card" role="dialog" aria-modal="true" aria-label="筛选">
+        <div class="drawer-head"><b>筛选</b><button class="btn sm ghost" type="button" data-close="filterDrawer" aria-label="关闭筛选">×</button></div>
+        <div class="drawer-body"></div>
+        <div class="drawer-foot"><button class="btn sm" type="button">清空</button><button class="btn sm primary" type="button" data-close="filterDrawer">查看 12 家</button></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 搜索：菜品 ==================== -->
+  <section class="screen" id="s-dishes" aria-label="搜索菜品">
+    <div class="wrap">
+      <div class="tabs" role="tablist">
+        <a href="#search" role="tab" aria-selected="false">门店 · 12</a>
+        <a class="on" href="#dishes" role="tab" aria-selected="true">菜品 · 38</a>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:14px">
+        <span class="chip on">关键词：ramen <button type="button" aria-label="移除关键词">×</button></span>
+        <span class="chip on">Kingsford <button type="button" aria-label="移除 Kingsford">×</button></span>
+        <span class="chip on">菜品小计 ≤ AUD 18 <button type="button" aria-label="移除预算">×</button></span>
+        <span class="src" style="margin-left:auto">排序：价格从低到高 · 每一行是一个具体规格</span>
+      </div>
+      <div class="dish-grid" data-ps="normal changed notready">
+        <a class="card dcard" href="#dish">
+          <div class="top"><h3>Shoyu Ramen</h3><span class="price">AUD 16.90</span></div>
+          <div class="muted">酱油拉面 · 常规 · 堂食</div>
+          <div class="meta"><span class="st maybe">! 可能含麸质</span><span class="st ok">✓ 不含花生</span></div>
+          <div class="src">Menya Kaze · Kingsford 0.4 km · 门店菜单照片 2026-11-28</div>
+          <div class="acts"><span class="btn sm primary">查看菜品</span><span class="btn sm">查看门店</span></div>
+        </a>
+        <a class="card dcard" href="#dish">
+          <div class="top"><h3>Tonkotsu Ramen</h3><span class="price">AUD 17.90</span></div>
+          <div class="muted">豚骨拉面 · 常规 · 堂食</div>
+          <div class="meta"><span class="st maybe">! 可能含麸质</span><span class="st unk">? 花生未知</span></div>
+          <div class="src">Menya Kaze · Kingsford 0.4 km · 门店菜单照片 2026-11-28</div>
+          <div class="acts"><span class="btn sm primary">查看菜品</span><span class="btn sm">查看门店</span></div>
+        </a>
+        <a class="card dcard" href="#dish">
+          <div class="top"><h3>Beef Brisket Noodle Soup</h3><span class="price">AUD 15.80</span></div>
+          <div class="muted">牛腩面 · 常规 · 堂食</div>
+          <div class="meta"><span class="st unk">? 花生未知</span></div>
+          <div class="src">Lan Zhou Noodle House · Kingsford 0.9 km · Uber Eats 2026-12-10</div>
+          <div class="acts"><span class="btn sm primary">查看菜品</span><span class="btn sm">查看门店</span></div>
+        </a>
+      </div>
+      <div data-ps="loading" hidden><p class="src" role="status">正在加载菜品……</p></div>
+      <div class="empty" data-ps="nomatch strict options error" hidden>
+        <h3>没有找到符合条件的菜</h3>
+        <p>条件保持不变。可以移除一个条件后再试。</p>
       </div>
     </div>
   </section>
@@ -586,16 +756,23 @@ body.phone .nav .hide-phone{display:none}
       <div class="store-head">
         <div>
           <h1 class="h-serif">Menya Kaze <span style="font-weight:600;font-size:22px" class="muted">風麺屋</span></h1>
-          <div class="meta" style="margin-top:8px"><span>Anzac Pde, Kingsford NSW（示例地址）</span><span class="tag">餐厅</span><span class="tag">日式</span><span class="tag">拉面</span><span class="st ok">✓ 堂食</span><span class="st ok">✓ 外卖</span></div>
+          <div class="meta" style="margin-top:8px"><span>Anzac Pde, Kingsford NSW（示例地址）</span><span class="tag">餐厅</span><span class="tag">日式</span><span class="tag">拉面</span><span class="st ok">✓ 堂食</span><span class="st ok">✓ 外卖</span><span class="st ok">✓ 营业中</span></div>
+          <div class="src" style="margin-top:4px">营业时间观测于 2026-11-28，有效到 2027-02-26；以门店为准。</div>
         </div>
-        <a class="btn primary" href="#store">
-          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6-5.4-6-11a6 6 0 0112 0c0 5.6-6 11-6 11z"/><circle cx="12" cy="10" r="2.2"/></svg>打开地图导航</a>
+        <div class="head-act">
+          <a class="btn primary only-dine" href="#store">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6-5.4-6-11a6 6 0 0112 0c0 5.6-6 11-6 11z"/><circle cx="12" cy="10" r="2.2"/></svg>打开地图导航</a>
+          <a class="btn primary only-deliv" href="#store">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17l10-10M9 7h8v8"/></svg>前往 Uber Eats</a>
+          <span class="src only-deliv">配送费、服务费另计（当前未知），最终价格以平台为准</span>
+        </div>
       </div>
       <div class="two">
         <div>
           <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-            <h2 class="h-serif" style="margin:0;font-size:22px">堂食菜单</h2>
-            <span class="src">来源：门店菜单照片 · 拍摄 2026-11-28 · 目录版本 r-1218</span>
+            <h2 class="h-serif" style="margin:0;font-size:22px"><span class="only-dine">堂食菜单</span><span class="only-deliv">外卖菜单</span></h2>
+            <span class="src only-dine">来源：门店菜单照片 · 拍摄 2026-11-28 · 目录版本 r-1218</span>
+            <span class="src only-deliv">来源：Uber Eats 页面 · 抓取 2026-12-10 · 外卖价格 24 小时内有效</span>
           </div>
           <div class="search" style="margin-top:12px;box-shadow:none">
             <label for="mq" style="position:absolute;left:-9999px">在本店菜单中搜索</label>
@@ -603,41 +780,53 @@ body.phone .nav .hide-phone{display:none}
             <button type="button">搜索</button>
           </div>
           <div class="cats"><span class="chip on">拉面 · 6</span><span class="chip">丼饭 · 4</span><span class="chip">小食 · 7</span><span class="chip">饮品 · 5</span></div>
-          <div class="card" style="padding:4px 16px">
+          <div class="card" style="padding:4px 16px" data-ps="normal changed notready">
             <a class="menu-item" href="#dish">
               <div><b>Shoyu Ramen</b><div class="src">酱油拉面 · 常规 / 大份 · <span class="st maybe">! 可能含麸质</span></div></div>
-              <div class="price">AUD 16.90 起</div>
+              <div class="price"><span class="only-dine">AUD 16.90 起</span><span class="only-deliv">AUD 19.40 起</span></div>
             </a>
             <a class="menu-item" href="#dish">
-              <div><b>Tonkotsu Ramen</b><div class="src">豚骨拉面 · 常规 / 大份 · <span class="st maybe">! 可能含麸质</span></div></div>
-              <div class="price">AUD 17.90 起</div>
+              <div><b>Tonkotsu Ramen</b><div class="src">豚骨拉面 · 常规 / 大份 · <span class="st maybe">! 可能含麸质</span> <span class="st unk">? 花生未知</span></div></div>
+              <div class="price"><span class="only-dine">AUD 17.90 起</span><span class="only-deliv">AUD 20.40 起</span></div>
             </a>
             <a class="menu-item" href="#dish">
               <div><b>Spicy Miso Ramen</b><div class="src">辣味噌拉面 · 常规 · <span class="st ok">✓ 含芝麻（已核实）</span></div></div>
-              <div class="price">AUD 18.50</div>
+              <div class="price"><span class="only-dine">AUD 18.50</span><span class="only-deliv">AUD 21.00</span></div>
             </a>
             <a class="menu-item" href="#dish">
               <div><b>Vegetable Ramen</b><div class="src">蔬菜拉面 · 常规 · <span class="st unk">? 过敏原未知</span></div></div>
               <div class="muted" style="font-weight:700">价格未知</div>
             </a>
           </div>
+          <div data-ps="loading" hidden><p class="src" role="status">正在加载菜单……</p></div>
+          <div class="empty" data-ps="nomatch" hidden><h3>本店没有符合条件的菜</h3><p>门店存在，但当前条件下没有匹配的规格。</p></div>
+          <div class="empty" data-ps="strict" hidden><h3>本店还没有人工核实过的菜</h3><p>严格模式不放宽。严重过敏请直接问门店。</p></div>
+          <div class="empty" data-ps="options" hidden><h3>必选项价格不全</h3><p>这些菜需要先选汤底或份量，但相关价格资料不全，暂时算不出小计。</p></div>
+          <div class="empty err" data-ps="error" hidden><h3>菜单加载失败</h3><div class="acts"><button class="btn sm primary" type="button">重试</button></div></div>
         </div>
         <aside style="display:flex;flex-direction:column;gap:22px;padding-top:22px">
           <div class="card ai-card">
             <div class="avatar mascot-slot" data-state="idle"></div>
             <div style="display:flex;gap:8px;align-items:center"><span class="st ai">AI 门店概览</span><span class="src">由小午整理</span></div>
-            <p style="margin:12px 0 8px">以拉面为主，酱油和豚骨两种汤底都有大份可选。本店菜单里 <b>AUD 18 以内</b> 的主食有 9 道。</p>
-            <ul style="margin:0 0 10px;padding-left:18px;font-size:14px">
-              <li>可以看看：Shoyu Ramen（常规 AUD 16.90）</li>
-              <li>素食选项只有 1 道，过敏原资料未知</li>
-              <li>口味、服务和环境：资料里没有，我不评价</li>
-            </ul>
-            <div class="src">生成于 2026-12-18 14:02 · 依据目录版本 r-1218 · <a href="#store">查看来源（3）</a></div>
+            <div data-ps="normal changed loading nomatch strict options error">
+              <p style="margin:12px 0 8px">以拉面为主，酱油和豚骨两种汤底都有大份可选。本店菜单里 <b>AUD 18 以内</b> 的主食有 9 道。</p>
+              <ul style="margin:0 0 10px;padding-left:18px;font-size:14px">
+                <li>可以看看：Shoyu Ramen（常规 AUD 16.90）</li>
+                <li>素食选项只有 1 道，过敏原资料未知</li>
+                <li>口味、服务和环境：资料里没有，我不评价</li>
+              </ul>
+              <div class="src">生成于 2026-12-18 14:02 · 依据目录版本 r-1218 · <a href="#store">查看来源（3）</a></div>
+            </div>
+            <div data-ps="notready" hidden>
+              <p style="margin:12px 0 6px">这家店的概览还没准备好。</p>
+              <p class="src" style="margin:0">概览需要先经过事实校验才会公开，这里不会临时生成。菜单和价格可以照常看。</p>
+            </div>
           </div>
           <div class="card" style="padding:16px">
             <dl class="facts" style="margin:0">
               <dt>堂食</dt><dd><span class="st ok">✓ 支持</span> 营业时间以门店为准</dd>
               <dt>外卖平台</dt><dd>Uber Eats（已核验门店页）</dd>
+              <dt>另计费用</dt><dd>配送费、服务费：未知</dd>
               <dt>距离</dt><dd class="num">0.4 km（直线，参考点 UNSW 正门）</dd>
               <dt>菜单来源</dt><dd>门店照片 2026-11-28；Uber Eats 2026-12-10</dd>
             </dl>
@@ -653,11 +842,11 @@ body.phone .nav .hide-phone{display:none}
       <div class="crumb"><a href="#store">← 返回 Menya Kaze</a>（恢复搜索 “ramen”）</div>
       <h1 class="h-serif" style="margin:0;font-size:34px">Shoyu Ramen</h1>
       <div class="muted" style="margin:2px 0 10px">酱油拉面 · 中文说明不替代原名</div>
-      <div class="meta"><span class="tag">拉面</span><span class="st ok">✓ 堂食可点</span><span>所属门店：<a href="#store">Menya Kaze</a></span></div>
+      <div class="meta"><span class="tag">拉面</span><span class="st ok only-dine">✓ 堂食可点</span><span class="st ok only-deliv">✓ 外卖可点</span><span>所属门店：<a href="#store">Menya Kaze</a></span></div>
 
       <div class="warn" role="note">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9 16H3z"/><path d="M12 10v4M12 17v.5"/></svg>
-        <div>过敏信息来自菜单文字和规则推断，不等于门店保证。有过敏请直接向门店确认。</div>
+        <div>过敏信息来自菜单文字和规则推断，不等于门店保证，也不能排除交叉接触。有过敏请直接向门店确认。</div>
       </div>
 
       <h2 class="h-serif" style="font-size:20px;margin:18px 0 8px">规格与价格</h2>
@@ -668,21 +857,23 @@ body.phone .nav .hide-phone{display:none}
             <tr><td>常规 Regular</td><td>堂食</td><td class="price">AUD 16.90</td><td><span class="st ok">标准价</span></td><td class="num">2026-11-28</td></tr>
             <tr><td>大份 Large</td><td>堂食</td><td class="price">AUD 19.90</td><td><span class="st ok">标准价</span></td><td class="num">2026-11-28</td></tr>
             <tr><td>常规 Regular</td><td>Uber Eats</td><td class="price">AUD 19.40</td><td><span class="st ok">标准价</span> <span class="src">配送费另计</span></td><td class="num">2026-12-10</td></tr>
+            <tr><td>大份 Large</td><td>Uber Eats</td><td class="muted" style="font-weight:700">价格未知</td><td><span class="st unk">照片推断</span> <span class="src">不进预算</span></td><td class="num">2026-12-10</td></tr>
             <tr><td>加溏心蛋</td><td>堂食</td><td class="price">+ AUD 2.50</td><td><span class="st unk">可选加料</span></td><td class="num">2026-11-28</td></tr>
           </tbody>
         </table>
       </div>
-      <p class="src">预算按“菜品小计”计算：所选规格 + 已选加料 × 数量。会员价、限时价和未知价不计入预算筛选。</p>
+      <p class="src">预算按“菜品小计”计算：所选规格 + 已选加料 × 数量。会员价、优惠价、照片推断价和未知价不计入预算筛选；访客价（GUEST）会附入场提示。</p>
 
       <h2 class="h-serif" style="font-size:20px;margin:22px 0 8px">过敏原与食材</h2>
       <div class="allergen">
-        <div><h4><span class="st ok">✓ 已核实</span></h4><ul><li>含小麦 / 麸质（面）</li><li>含大豆（酱油）</li><li>不含花生（菜单注明）</li></ul><div class="src">来源：门店菜单文字</div></div>
+        <div><h4><span class="st ok">✓ 已核实</span></h4><ul><li>含小麦 / 麸质（面）</li><li>含大豆（酱油）</li><li>不含花生（人工核实）</li></ul><div class="src">来源：门店菜单文字，审核于 2026-12-12</div></div>
         <div><h4><span class="st maybe">! 可能含</span></h4><ul><li>鸡蛋（溏心蛋加料）</li><li>鱼类（高汤，未注明）</li></ul><div class="src">来源：规则推断 allergens:1.7.0</div></div>
-        <div><h4><span class="st unk">? 未知</span></h4><ul><li>树坚果</li><li>芝麻</li></ul><div class="src">资料里没有提到</div></div>
+        <div><h4><span class="st unk">? 未知</span></h4><ul><li>树坚果</li><li>芝麻</li></ul><div class="src">资料里没有提到；未知不代表不含</div></div>
       </div>
       <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:22px">
         <a class="btn" href="#store">← 返回门店</a>
-        <a class="btn primary" href="#dish">打开地图导航</a>
+        <a class="btn primary only-dine" href="#dish">打开地图导航</a>
+        <a class="btn primary only-deliv" href="#dish">前往 Uber Eats</a>
       </div>
     </div>
   </section>
@@ -701,17 +892,18 @@ body.phone .nav .hide-phone{display:none}
           <a class="on" href="#chat">今天午餐 · 12-19</a>
           <a href="#chat">不想吃辣 · 12-18</a>
           <a href="#chat">外卖，便宜点 · 12-16</a>
+          <a class="btn sm ghost" href="#chat" style="margin-top:8px">+ 新会话</a>
         </div>
       </aside>
       <div class="main">
         <div class="mini-who"><div class="av mascot-slot" data-state="idle" data-role="chat"></div><div><b>小午</b><div class="src" id="stateLineMini">在听。</div></div></div>
         <div class="conds">
           <span class="lbl">本次条件</span>
-          <span class="chip on">堂食</span>
+          <span class="chip on only-dine">堂食</span><span class="chip on only-deliv">外卖</span>
           <span class="chip on">Kingsford</span>
           <span class="chip on">菜品小计 ≤ AUD 18</span>
-          <span class="chip on">不含花生</span>
-          <a class="btn sm ghost" href="#chat" style="margin-left:auto">修改条件</a>
+          <span class="chip on">不含花生 · 普通</span>
+          <button class="btn sm ghost" type="button" data-open="condDialog" style="margin-left:auto">修改条件</button>
         </div>
         <div class="msgs" id="msgs">
           <div class="msg me">想吃热的汤面，不要太辣。</div>
@@ -724,23 +916,66 @@ body.phone .nav .hide-phone{display:none}
             <textarea id="ta" rows="1" placeholder="想吃什么？也可以说“换一家”"></textarea>
             <button class="btn primary" id="sendBtn" type="button">发送</button>
           </div>
-          <div class="hint"><span>Enter 发送 · Shift+Enter 换行 · 预算按菜品小计，配送费另计</span><span class="num">今日 7 / 20 · 0 / 2000 字</span></div>
+          <div class="hint"><span>Enter 发送 · Shift+Enter 换行 · 预算按菜品小计，配送费另计</span><span class="num" id="counter">今日 7 / 20 · 0 / 2000 字</span></div>
         </div>
       </div>
+    </div>
+    <div class="drawer center" id="condDialog" hidden>
+      <form class="drawer-panel card" role="dialog" aria-modal="true" aria-labelledby="condTitle" onsubmit="return false">
+        <div class="drawer-head"><b id="condTitle">本次条件</b><button class="btn sm ghost" type="button" data-close="condDialog" aria-label="关闭">×</button></div>
+        <div class="drawer-body form-grid">
+          <fieldset><legend>就餐方式</legend>
+            <label><input type="radio" name="cm" checked> 堂食</label><label><input type="radio" name="cm"> 外卖</label></fieldset>
+          <div class="field"><label for="carea">区域</label><select id="carea"><option>Kingsford</option><option>Kensington</option><option>全部已收录区域</option></select></div>
+          <div class="field"><label for="cbud">菜品小计上限（AUD，配送费另计）</label><input id="cbud" inputmode="decimal" value="18.00"></div>
+          <fieldset><legend>排除食材</legend>
+            <label><input type="checkbox" checked> 花生</label><label><input type="checkbox"> 甲壳类</label><label><input type="checkbox"> 鱼类</label><label><input type="checkbox"> 麸质</label></fieldset>
+          <fieldset><legend>忌口模式</legend>
+            <label><input type="radio" name="cam" checked> 普通：排除已知含有，未知会标出</label>
+            <label><input type="radio" name="cam"> 严格：只要人工核实过“不含”</label></fieldset>
+          <p class="src" style="margin:0">这些条件由你确认后才会用于推荐；小午不会从聊天里自己改条件。改条件不会自动发送消息。</p>
+        </div>
+        <div class="drawer-foot"><button class="btn sm" type="button" data-close="condDialog">取消</button><button class="btn sm primary" type="button" data-close="condDialog">确认条件</button></div>
+      </form>
     </div>
   </section>
 
   <!-- ==================== 登录 ==================== -->
-  <section class="screen" id="s-login" aria-label="注册">
+  <section class="screen" id="s-login" aria-label="登录">
     <div class="auth">
       <div class="art tone">
         <svg class="sydney" viewBox="0 0 1200 160" preserveAspectRatio="xMidYMax meet" aria-hidden="true"><use href="#sydney"/></svg>
         <div class="mascot-slot" data-state="idle"></div>
-        <div class="bubble">注册之后我才能帮你算。草稿我先替你拿着。</div>
+        <div class="bubble">登录之后我才能帮你算。草稿我先替你拿着。</div>
+      </div>
+      <form onsubmit="location.hash='chat';return false">
+        <h1 class="h-serif">登录百模百味</h1>
+        <div class="banner err" data-ps="authlimit" hidden role="alert">尝试次数太多了，请 <b>4 分 12 秒</b>后再试。</div>
+        <div class="banner err" data-ps="botfail" hidden role="alert">人机验证没通过，请重新验证后再登录。输入的邮箱还在。</div>
+        <div class="field"><label for="le">邮箱</label><input id="le" type="email" autocomplete="email" value="wen@example.com"></div>
+        <div class="field"><label for="lp">密码</label><input id="lp" type="password" autocomplete="current-password" value="••••••••"></div>
+        <div class="turnstile" data-ps="botfail authlimit" hidden><span class="box" aria-hidden="true"></span>多次失败后需要人机验证（Cloudflare Turnstile）</div>
+        <button class="btn primary" type="submit">登录</button>
+        <p class="src" style="margin:0"><a href="#forgot">忘记密码</a> · 还没有账号？<a href="#register">注册</a></p>
+        <p class="src" style="margin:0">登录后回到聊天，草稿会恢复，但需要你自己再点一次发送。</p>
+      </form>
+    </div>
+  </section>
+
+  <!-- ==================== 注册 ==================== -->
+  <section class="screen" id="s-register" aria-label="注册">
+    <div class="auth">
+      <div class="art tone">
+        <svg class="sydney" viewBox="0 0 1200 160" preserveAspectRatio="xMidYMax meet" aria-hidden="true"><use href="#sydney"/></svg>
+        <div class="mascot-slot" data-state="idle"></div>
+        <div class="bubble">注册只要邮箱和 6 位验证码。</div>
       </div>
       <form onsubmit="location.hash='chat';return false">
         <div class="steps"><span>1 邮箱</span><span class="on">2 验证码</span><span>3 设置密码</span></div>
         <h1 class="h-serif">注册百模百味</h1>
+        <div class="banner err" data-ps="mailfail" hidden role="alert">验证码邮件没发出去，没有扣你的发送次数。请稍后重新发送。</div>
+        <div class="banner err" data-ps="authlimit" hidden role="alert">发送太频繁了，请 <b>58 秒</b>后再发。每个邮箱每天最多 10 次。</div>
+        <div class="banner err" data-ps="botfail" hidden role="alert">人机验证没通过，请重新验证。</div>
         <p class="muted" style="margin:0">验证码已发到 w***@example.com，10 分钟内有效。</p>
         <div class="field">
           <label for="otp1">6 位验证码（可整段粘贴）</label>
@@ -755,26 +990,67 @@ body.phone .nav .hide-phone{display:none}
         </div>
         <div style="display:flex;justify-content:space-between;align-items:center;font-size:14px">
           <span class="muted num">没收到？<b>52 秒</b>后可重新发送</span>
-          <a href="#login">换个邮箱</a>
+          <a href="#register">换个邮箱</a>
         </div>
         <div class="turnstile"><span class="st ok">✓</span> 人机验证已完成（Cloudflare Turnstile）</div>
         <button class="btn primary" type="submit">下一步</button>
-        <p class="src" style="margin:0">已有账号？<a href="#login">登录</a> · <a href="#login">忘记密码</a></p>
-        <p class="src" style="margin:0">登录后回到聊天，草稿会恢复，但需要你自己再点一次发送。</p>
+        <p class="src" style="margin:0">已有账号？<a href="#login">登录</a> · <a href="#forgot">忘记密码</a></p>
       </form>
+    </div>
+  </section>
+
+  <!-- ==================== 找回密码 ==================== -->
+  <section class="screen" id="s-forgot" aria-label="找回密码">
+    <div class="auth">
+      <div class="art tone">
+        <svg class="sydney" viewBox="0 0 1200 160" preserveAspectRatio="xMidYMax meet" aria-hidden="true"><use href="#sydney"/></svg>
+        <div class="mascot-slot" data-state="idle"></div>
+        <div class="bubble">重设之后，所有设备都要重新登录。</div>
+      </div>
+      <form onsubmit="location.hash='login';return false">
+        <div class="steps"><span>1 邮箱</span><span>2 验证码</span><span class="on">3 新密码</span></div>
+        <h1 class="h-serif">找回密码</h1>
+        <div class="banner err" data-ps="mailfail" hidden role="alert">验证码邮件没发出去，没有扣你的发送次数。请稍后重新发送。</div>
+        <div class="banner err" data-ps="authlimit" hidden role="alert">发送太频繁了，请 <b>58 秒</b>后再发。</div>
+        <div class="field"><label for="fe">邮箱</label><input id="fe" type="email" value="wen@example.com" readonly></div>
+        <div class="field"><label for="fc">6 位验证码</label><input id="fc" inputmode="numeric" maxlength="6" value="482913"></div>
+        <div class="field"><label for="fp">新密码（至少 8 位）</label><input id="fp" type="password" autocomplete="new-password"></div>
+        <div class="turnstile"><span class="st ok">✓</span> 人机验证已完成（Cloudflare Turnstile）</div>
+        <button class="btn primary" type="submit">重设密码</button>
+        <p class="src" style="margin:0">重设成功后，所有设备上的登录都会失效，需要重新登录。</p>
+      </form>
+    </div>
+  </section>
+
+  <!-- ==================== 我的 ==================== -->
+  <section class="screen" id="s-account" aria-label="我的账号">
+    <div class="wrap" style="max-width:760px">
+      <h1 class="h-serif" style="margin:0 0 16px;font-size:30px">我的</h1>
+      <div class="card" style="padding:18px;display:grid;gap:14px">
+        <div class="kv"><span class="muted">邮箱</span><span>wen@example.com <span class="st ok">✓ 已验证</span></span></div>
+        <div class="kv"><span class="muted">今天问小午</span><span class="num"><b>7 / 20</b> 次 · 11:00（悉尼时间）重置</span></div>
+        <div class="meter" aria-hidden="true"><i style="width:35%"></i></div>
+        <div class="kv"><span class="muted">进行中的请求</span><span class="num">0 / 1</span></div>
+        <div class="kv"><span class="muted">会话保留</span><span>30 天，到期自动删除</span></div>
+      </div>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:18px">
+        <a class="btn" href="#forgot">修改密码</a>
+        <a class="btn" href="#home">退出登录</a>
+      </div>
+      <p class="src">退出登录会清空本页面里的私人缓存和未发送草稿，并让同一浏览器里打开的其他标签页一起退出。</p>
     </div>
   </section>
 
   <div class="sydney-strip"><svg class="sydney" viewBox="0 0 1200 160" preserveAspectRatio="xMidYMax meet" aria-hidden="true"><use href="#sydney"/></svg></div>
   <footer class="foot">
     <span>价格、营业与配送以门店或平台为准 · 菜品小计不含配送费与平台费</span>
-    <span>百模百味 · 原型 v0.2（Opus）</span>
+    <span>百模百味 · 原型 v0.3（Opus）</span>
   </footer>
   <nav class="tabbar" aria-label="底部导航">
     <a href="#home" data-tab="home"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7v9H4z"/></svg>首页</a>
     <a href="#search" data-tab="search"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>搜索</a>
     <a href="#chat" data-tab="chat"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v10H10l-4 4v-4H5z"/></svg>小午</a>
-    <a href="#login" data-tab="login"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4.5 4.5-6.5 8-6.5s7 2 8 6.5"/></svg>我的</a>
+    <a href="#account" data-tab="account"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4.5 4.5-6.5 8-6.5s7 2 8 6.5"/></svg>我的</a>
   </nav>
 </div>
 </div>
@@ -788,37 +1064,42 @@ body.phone .nav .hide-phone{display:none}
     slot.appendChild(svg);
   });
 
+  function rec(name, price, meta, why, src, warn){
+    return '<article class="card rec"><div class="top"><h4>' + name + '</h4><span class="price">' + price + '</span></div>' +
+      '<div class="meta">' + meta + '</div><div class="why">' + why + '</div>' + (warn ? '<div class="warnline">' + warn + '</div>' : '') +
+      '<div class="src">' + src + '</div>' +
+      '<div class="acts"><a class="btn sm primary" href="#dish">查看菜品</a><a class="btn sm" href="#store">查看门店</a></div></article>';
+  }
   var recs =
     '<div class="msg ai"><div class="by">小午</div>按你的条件，Kingsford 有 2 家能做到。两份都是汤面、标注不辣，小计都在 AUD 18 以内。</div>' +
     '<div class="recs">' +
-      '<article class="card rec"><div class="top"><h4>Shoyu Ramen</h4><span class="price">AUD 16.90</span></div>' +
-        '<div class="meta">Menya Kaze · 常规 · 堂食 · 0.4 km</div>' +
-        '<div class="why">酱油汤底，菜单未标辣；门店菜单注明<b>不含花生</b>。资料不全的菜我没有放进来。</div>' +
-        '<div class="src">来源：门店菜单照片 2026-11-28</div>' +
-        '<div class="acts"><a class="btn sm primary" href="#dish">查看菜品</a><a class="btn sm" href="#store">查看门店</a></div></article>' +
-      '<article class="card rec"><div class="top"><h4>Beef Brisket Noodle Soup</h4><span class="price">AUD 15.80</span></div>' +
-        '<div class="meta">Lan Zhou Noodle House · 常规 · 堂食 · 0.9 km</div>' +
-        '<div class="why">清汤牛腩面，辣油另放；比第一家便宜 AUD 1.10。</div>' +
-        '<div class="src">来源：Uber Eats 页面 2026-12-10</div>' +
-        '<div class="acts"><a class="btn sm primary" href="#dish">查看菜品</a><a class="btn sm" href="#store">查看门店</a></div></article>' +
+      rec('Shoyu Ramen', 'AUD 16.90', 'Menya Kaze · 常规 · 堂食 · 0.4 km', '酱油汤底，菜单未标辣；花生已人工核实为不含。', '来源：门店菜单照片 2026-11-28', '') +
+      rec('Beef Brisket Noodle Soup', 'AUD 15.80', 'Lan Zhou Noodle House · 常规 · 堂食 · 0.9 km', '清汤牛腩面，辣油另放；比第一家便宜 AUD 1.10。', '来源：Uber Eats 页面 2026-12-10', '? 花生未知：资料里没写，未知不代表不含。过敏请改用严格模式或问门店。') +
     '</div>' +
     '<div class="src" style="align-self:flex-start">不满意可以说“换一家”或“再便宜点”，每次发送计 1 次额度。</div>';
 
   function notice(cls, title, body, acts){
     return '<div class="notice ' + cls + '"><div><h4>' + title + '</h4><p>' + body + '</p><div class="acts">' + acts + '</div></div></div>';
   }
+  var condBtn = '<button class="btn sm" type="button" data-open="condDialog">修改条件</button>';
   var S = {
     result:   {m:'idle',     line:'找到了 2 个。', html: recs},
     thinking: {m:'thinking', line:'在查目录……', html:'<div class="msg ai"><div class="by">小午</div><span class="delta typing" aria-label="正在整理"><i></i><i></i><i></i></span><span class="delta">正在按条件查 Kingsford 的堂食菜单</span></div>', send:'停止'},
     speaking: {m:'speaking', line:'在说明。', html:'<div class="msg ai"><div class="by">小午</div><span class="delta">按你的条件，Kingsford 有 2 家能做到。两份都是汤面，标注不辣……</span></div><div class="src" style="align-self:flex-start">推荐卡片会在核对价格和来源后出现。</div>', send:'停止'},
-    empty:    {m:'idle', line:'这次没找到。', html: notice('', '这些条件下没有找到合适的菜', '当前条件：堂食 · Kingsford · 菜品小计 ≤ AUD 18 · 不含花生 · 日式。我不会自己放宽条件。去掉“日式”后有 6 个候选。', '<a class="btn sm primary" href="#chat">去掉“日式”再查</a><a class="btn sm" href="#chat">修改条件</a>')},
-    cancelled:{m:'idle', line:'已停止。', html: notice('', '已停止', '这次请求已停止。如果服务商那边已经开始计算，仍会计入今日额度。', '<a class="btn sm" href="#chat">重新发送</a>')},
-    changed:  {m:'error', line:'菜单刚变了。', html: notice('err', '菜单刚更新过，这条推荐不再准确', '“Shoyu Ramen”的价格在你提问之后更新了。要用新数据重新推荐吗？这会计 1 次额度。', '<a class="btn sm primary" href="#chat">重新推荐</a><a class="btn sm" href="#store">先看门店</a>')},
-    login:    {m:'idle', line:'等你登录。', html: notice('', '登录后才能问小午', '你的草稿已经存在这个标签页里。登录后会回到这里，需要你再点一次发送。浏览和搜索不需要登录。', '<a class="btn sm primary" href="#login">登录 / 注册</a><a class="btn sm" href="#search">先去搜索</a>'), send:'登录后发送'},
-    verify:   {m:'idle', line:'需要验证一下。', html:'', ts:true},
-    challenge:{m:'error', line:'验证没通过。', html: notice('err', '人机验证没通过', '输入还在。重新验证一次就可以发送。', '<a class="btn sm primary" href="#chat">重新验证</a>'), ts:true},
+    confirm:  {m:'idle', line:'等你确认条件。', html: notice('', '要把“不要海鲜”加进本次条件吗？', '你在消息里提到了“不要海鲜”。我不会自己改条件，确认后才会按新条件推荐。', '<button class="btn sm primary" type="button" data-open="condDialog">去确认条件</button><button class="btn sm" type="button">不用，按原条件</button>'), typed:'换一家吧，不要海鲜。'},
+    empty:    {m:'idle', line:'这次没找到。', html: notice('', '这些条件下没有找到合适的菜', '当前条件：堂食 · Kingsford · 菜品小计 ≤ AUD 18 · 不含花生（普通）。我不会自己放宽条件。这次没有调用模型，不扣额度。', condBtn)},
+    strict:   {m:'idle', line:'严格模式下没有核实过的菜。', html: notice('', '严格模式下还没有人工核实过的菜', '“不含花生”在符合其他条件的菜里都还没有人工核实。严格模式不会放宽，也不会把“未知”当成“不含”。这次没有调用模型，不扣额度。严重过敏请直接问门店。', condBtn)},
+    cancelled:{m:'idle', line:'已停止。', html: notice('', '已停止', '这次请求已停止。如果服务商那边已经开始计算，仍会计入今日额度。', '<button class="btn sm" type="button">重新发送</button>')},
+    changed:  {m:'error', line:'菜单刚变了。', html: notice('err', '菜单刚更新过，这条推荐不再准确', '“Shoyu Ramen”的资料在你提问之后更新了。要用新数据重新推荐吗？这会计 1 次额度。', '<button class="btn sm primary" type="button">重新推荐</button><a class="btn sm" href="#store">先看门店</a>')},
+    stale:    {m:'idle', line:'在听。', html: '<div class="notice"><div><h4>这条历史推荐已隐藏</h4><p>推荐里选中的规格后来更新过，旧卡片不再显示，以免误导。需要的话可以按现在的数据重新问一次。</p><div class="acts"><button class="btn sm" type="button">按现在的数据重新问</button></div></div></div>'},
+    login:    {m:'idle', line:'等你登录。', html: notice('', '登录后才能问小午', '你的草稿已经存在这个标签页里。登录后会回到这里，需要你再点一次发送。浏览和搜索不需要登录。', '<a class="btn sm primary" href="#login">登录 / 注册</a><a class="btn sm" href="#search">先去搜索</a>'), send:'登录后发送', typed:'想吃热的汤面，不要太辣。换一家试试？'},
+    verify:   {m:'idle', line:'需要验证一下。', html:'', ts:true, typed:'想吃热的汤面，不要太辣。换一家试试？'},
+    challenge:{m:'error', line:'验证没通过。', html: notice('err', '人机验证没通过', '输入还在。重新验证一次就可以发送。', '<button class="btn sm primary" type="button">重新验证</button>'), ts:true, typed:'想吃热的汤面，不要太辣。换一家试试？'},
+    toolong:  {m:'idle', line:'消息太长了。', html: notice('err', '这条消息太长了', '最多 2,000 个字，且编码后不超过 4,000 字节。删短一点再发；这次没有扣额度。', ''), typed:'（很长的一段话……）', count:'今日 7 / 20 · <b style="color:#B23A62">2,146 / 2000 字</b>'},
+    ratelimit:{m:'error', line:'发得有点快。', html: notice('err', '发得太快了', '一分钟内最多发 5 次。<b>60 秒</b>后可以再发，输入已保留。', ''), send:'60 秒后可发送', typed:'再便宜点'},
+    concurrency:{m:'thinking', line:'上一条还在处理。', html: notice('', '上一条还在处理', '同一账号同时只能有 1 个进行中的请求（其他标签页里的也算）。等它结束，或者先停止它。', '<button class="btn sm" type="button">查看进行中的请求</button><button class="btn sm" type="button">停止它</button>'), send:'等待中', typed:'再便宜点'},
     quota:    {m:'error', line:'今天的额度用完了。', html: notice('err', '今天的 20 次已经用完', '额度在 <b>11:00</b>（悉尼时间）重置。普通搜索和门店详情不受影响。', '<a class="btn sm primary" href="#search">去搜索</a>'), send:'11:00 后可发送'},
-    busy:     {m:'error', line:'现在太忙了。', html: notice('err', '现在问的人太多了', '这次没有发出去，输入已保留，也没有扣额度。过一会儿再手动发送；搜索不受影响。', '<a class="btn sm" href="#chat">稍后重试</a><a class="btn sm" href="#search">去搜索</a>')}
+    busy:     {m:'error', line:'现在太忙了。', html: notice('err', '现在问的人太多了', '这次没有发出去，输入已保留，也没有扣额度。过一会儿再手动发送；搜索不受影响。', '<button class="btn sm" type="button">稍后重试</button><a class="btn sm" href="#search">去搜索</a>'), typed:'想吃热的汤面，不要太辣。'}
   };
   var sel = document.getElementById('chatState');
   function setChat(k){
@@ -828,21 +1109,59 @@ body.phone .nav .hide-phone{display:none}
     document.getElementById('stateLine').textContent = s.line;
     document.getElementById('stateLineMini').textContent = s.line;
     document.getElementById('sendBtn').textContent = s.send || '发送';
+    document.getElementById('counter').innerHTML = s.count || '今日 7 / 20 · 0 / 2000 字';
     document.getElementById('tsSlot').innerHTML = s.ts ? '<div class="turnstile"><span class="box" aria-hidden="true"></span>请确认你不是机器人（Cloudflare Turnstile）<span class="src" style="margin-left:auto">每条新消息需要一次新验证，通常无感完成</span></div>' : '';
-    document.getElementById('ta').value = (k==='login'||k==='verify'||k==='challenge'||k==='busy') ? '想吃热的汤面，不要太辣。换一家试试？' : '';
+    document.getElementById('ta').value = s.typed || '';
   }
   sel.addEventListener('change', function(){ setChat(sel.value); });
 
-  var screens = ['home','search','store','dish','chat','login'];
+  var ps = document.getElementById('pageState');
+  function setPage(v){
+    document.querySelectorAll('[data-ps]').forEach(function(el){
+      var list = el.getAttribute('data-ps').split(' ');
+      var show = list.indexOf(v) >= 0 || (list.indexOf('normal') >= 0 && ['authlimit','mailfail','botfail'].indexOf(v) >= 0);
+      el.hidden = !show;
+    });
+  }
+  ps.addEventListener('change', function(){ setPage(ps.value); });
+
+  var note = document.getElementById('modeNote');
+  document.querySelectorAll('input[name="mode"]').forEach(function(r){
+    r.addEventListener('change', function(){
+      var d = r.value === 'delivery' && r.checked;
+      document.body.classList.toggle('delivery', d);
+      note.hidden = false;
+      note.textContent = d ? '已切到外卖：结果已按外卖菜单和价格重新筛选，配送费另计。' : '已切到堂食：结果已按堂食菜单和价格重新筛选。';
+    });
+  });
+
+  document.addEventListener('click', function(e){
+    var o = e.target.closest('[data-open]'), c = e.target.closest('[data-close]');
+    if (o){
+      var d = document.getElementById(o.getAttribute('data-open'));
+      if (d.id === 'filterDrawer'){ var b = d.querySelector('.drawer-body'); if (!b.children.length){ b.innerHTML = document.getElementById('filterPanel').innerHTML.replace(/name="am1"/g,'name="am2"'); b.classList.add('filters'); } }
+      d.hidden = false; var f = d.querySelector('button,input,select'); if (f) f.focus();
+    }
+    if (c){ document.getElementById(c.getAttribute('data-close')).hidden = true; }
+    if (e.target.classList && e.target.classList.contains('drawer')) e.target.hidden = true;
+  });
+  document.addEventListener('keydown', function(e){ if (e.key === 'Escape') document.querySelectorAll('.drawer').forEach(function(d){ d.hidden = true; }); });
+
+  var screens = ['home','search','dishes','store','dish','chat','login','register','forgot','account'];
   function route(){
-    var h = (location.hash || '#home').slice(1).split('?')[0];
-    var p = new URLSearchParams((location.hash.split('?')[1]) || '');
+    var raw = location.hash.slice(1);
+    var h = raw.split('?')[0] || 'home';
+    var p = new URLSearchParams(raw.split('?')[1] || '');
     if (screens.indexOf(h) < 0) h = 'home';
     screens.forEach(function(s){ document.getElementById('s-' + s).classList.toggle('on', s === h); });
-    document.querySelectorAll('.proto a').forEach(function(a){ a.toggleAttribute('aria-current', a.getAttribute('href') === '#' + h); if (a.getAttribute('href') === '#' + h) a.setAttribute('aria-current','page'); });
+    document.querySelectorAll('.proto a').forEach(function(a){ if (a.getAttribute('href') === '#' + h) a.setAttribute('aria-current','page'); else a.removeAttribute('aria-current'); });
     document.querySelectorAll('[data-nav]').forEach(function(a){ a.classList.toggle('on', a.dataset.nav === h); });
-    document.querySelectorAll('[data-tab]').forEach(function(a){ a.classList.toggle('on', a.dataset.tab === h || (h==='store'||h==='dish') && a.dataset.tab==='search'); });
+    var tab = {search:'search',dishes:'search',store:'search',dish:'search',chat:'chat',account:'account',login:'account',register:'account',forgot:'account'}[h] || 'home';
+    document.querySelectorAll('[data-tab]').forEach(function(a){ a.classList.toggle('on', a.dataset.tab === tab); });
     if (p.get('state')) { sel.value = p.get('state'); setChat(p.get('state')); }
+    if (p.get('page')) { ps.value = p.get('page'); setPage(p.get('page')); }
+    if (p.get('mode') === 'delivery') { var r = document.querySelector('input[name="mode"][value="delivery"]'); r.checked = true; r.dispatchEvent(new Event('change')); }
+    if (p.get('open')) { var d = document.querySelector('[data-open="' + p.get('open') + '"]'); if (d) d.click(); }
     if (p.get('device') === 'phone') setPhone(true);
     window.scrollTo(0,0);
   }
@@ -851,6 +1170,7 @@ body.phone .nav .hide-phone{display:none}
   devBtn.addEventListener('click', function(){ setPhone(!document.body.classList.contains('phone')); });
   window.addEventListener('hashchange', route);
   setChat('result');
+  setPage('normal');
   route();
 })();
 </script>
