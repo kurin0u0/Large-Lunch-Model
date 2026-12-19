@@ -199,3 +199,38 @@ def test_blind_thresholds_and_malformed_rows_never_pass_acceptance(database, tmp
         bad_path.write_text(bad_text, encoding="utf-8")
         with pytest.raises(ValueError):
             evaluate_gold_file(database, bad_path)
+
+
+def test_stratified_sampler_covers_all_small_strata_without_truncation() -> None:
+    """Astra B4: floor-1 allocation must cover EVERY non-empty stratum when #strata <= target_size."""
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    columns = ", ".join(f"{key} TEXT DEFAULT 'UNKNOWN'" for key in (*PEAL_ALLERGENS, *PROTEIN_KEYS))
+    conn.executescript(f"""
+        CREATE TABLE dishes(dish_id, name_original, description, dish_type);
+        CREATE TABLE prices(dish_id, variant_key, variant_label);
+        CREATE TABLE restaurant_profile(restaurant_id, cuisine_group);
+        CREATE TABLE dish_filter_facets(dish_id, variant_key, restaurant_id, spice_level, portion_class, {columns});
+    """)
+    # 1 giant stratum (500 rows) + 19 small strata (1 row each) -> target_size=30 must cover all 20 strata!
+    conn.execute("INSERT INTO restaurant_profile VALUES ('r0', 'CHINESE')")
+    for i in range(500):
+        did = f"big_{i}"
+        conn.execute("INSERT INTO dishes VALUES (?, ?, '', 'NOODLES')", (did, f"Noodle {i}"))
+        conn.execute("INSERT INTO prices VALUES (?, 'REGULAR', 'Regular')", (did,))
+        conn.execute("INSERT INTO dish_filter_facets(dish_id, variant_key, restaurant_id, spice_level, portion_class) VALUES (?, 'REGULAR', 'r0', 'NONE', 'SINGLE')", (did,))
+    for s in range(1, 20):
+        rid = f"r{s}"
+        did = f"small_{s}"
+        conn.execute("INSERT INTO restaurant_profile VALUES (?, ?)", (rid, f"CUISINE_{s}"))
+        conn.execute("INSERT INTO dishes VALUES (?, ?, '', 'SUSHI_SASHIMI')", (did, f"Small {s}"))
+        conn.execute("INSERT INTO prices VALUES (?, 'REGULAR', 'Regular')", (did,))
+        conn.execute("INSERT INTO dish_filter_facets(dish_id, variant_key, restaurant_id, spice_level, portion_class) VALUES (?, 'REGULAR', ?, 'NONE', 'SINGLE')", (did, rid))
+    conn.commit()
+
+    sample = sample_stratified_300(conn, seed=20261213, target_size=30)
+    assert len(sample) == 30
+    sampled_ids = {row["dish_id"] for row in sample}
+    for s in range(1, 20):
+        assert f"small_{s}" in sampled_ids
+    conn.close()

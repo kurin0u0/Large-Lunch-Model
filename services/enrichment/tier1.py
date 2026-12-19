@@ -457,7 +457,7 @@ def compute_restaurant_price_profiles(
     conn: sqlite3.Connection,
     portion_by_variant: dict[tuple[str, str], str],
 ) -> dict[str, dict]:
-    """Compute per-channel single-person standard main-dish median price (sample_size < 5 -> NULL)."""
+    """Compute per-channel single-person public (STANDARD/GUEST) main-dish median price (sample_size < 5 -> NULL)."""
     rows = conn.execute(
         """
         SELECT p.restaurant_id, p.dish_id, p.variant_key, p.source_channel,
@@ -465,7 +465,7 @@ def compute_restaurant_price_profiles(
         FROM prices p
         JOIN dishes d ON d.dish_id = p.dish_id
         WHERE p.price_status = 'VALID'
-          AND p.price_condition = 'STANDARD'
+          AND p.price_condition IN ('STANDARD', 'GUEST')
           AND p.is_placeholder = 0
           AND p.base_price_cents IS NOT NULL
           AND p.base_price_cents > 0

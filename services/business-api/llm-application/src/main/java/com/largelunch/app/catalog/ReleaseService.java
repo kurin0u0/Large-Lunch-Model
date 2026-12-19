@@ -5,13 +5,17 @@ import static com.largelunch.domain.catalog.ReleaseData.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.largelunch.common.error.BizException;
+import com.largelunch.domain.catalog.CatalogData;
+import com.largelunch.domain.catalog.ReleaseCarryForward;
 import com.largelunch.infra.catalog.ReleaseRepository;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -151,12 +155,80 @@ public class ReleaseService {
         if (Objects.equals(previous, id)) return row;
         if (!(rollback ? "ARCHIVED" : "REVIEWED").equals(row.status())) throw conflict();
         if (!row.synthetic()) allowed(true);
-        if (previous != null)
-            repo.state(previous, "ARCHIVED", repo.release(previous, true).manifestHash());
+        Release previousRow = previous != null ? repo.release(previous, true) : null;
+        if (previousRow != null) {
+            repo.state(previous, "ARCHIVED", previousRow.manifestHash());
+            // Carry forward verified facets only on forward publish and never from synthetic demo
+            // into a real production release.
+            if (!rollback && (!previousRow.synthetic() || row.synthetic())) {
+                carryForwardVerifications(actor, previous, id);
+            }
+        }
         repo.state(id, "PUBLISHED", row.manifestHash());
         repo.switchPointer(id);
         repo.audit(actor, rollback ? "ROLLBACK" : "PUBLISH", id, row.manifestHash());
         return release(id);
+    }
+
+    private void carryForwardVerifications(
+            String actor, String previousReleaseId, String targetId) {
+        List<ReleaseRepository.StoredVerification> existing =
+                repo.verificationsForRelease(previousReleaseId);
+        if (existing.isEmpty()) {
+            return;
+        }
+        record VariantKey(String dishId, String variantKey) {}
+        Map<VariantKey, List<ReleaseRepository.StoredVerification>> byVariant =
+                new LinkedHashMap<>();
+        for (ReleaseRepository.StoredVerification sv : existing) {
+            byVariant
+                    .computeIfAbsent(
+                            new VariantKey(sv.dishId(), sv.variantKey()), k -> new ArrayList<>())
+                    .add(sv);
+        }
+        int carried = 0;
+        int invalidated = 0;
+        for (var entry : byVariant.entrySet()) {
+            VariantKey vk = entry.getKey();
+            List<CatalogData.Offer> nextOffers =
+                    repo.offersForVariant(targetId, vk.dishId(), vk.variantKey());
+            if (nextOffers.isEmpty()) {
+                continue;
+            }
+            List<CatalogData.Offer> prevOffers =
+                    repo.offersForVariant(previousReleaseId, vk.dishId(), vk.variantKey());
+            String nextFp = ReleaseCarryForward.contentFingerprint(nextOffers);
+            for (ReleaseRepository.StoredVerification sv : entry.getValue()) {
+                ReleaseCarryForward.Decision decision =
+                        ReleaseCarryForward.evaluate(
+                                sv.attrKey(),
+                                sv.verifiedValue(),
+                                sv.contentFingerprint(),
+                                prevOffers,
+                                nextOffers);
+                if (decision.carryForward()) {
+                    String origin =
+                            sv.sourceReleaseId() != null ? sv.sourceReleaseId() : previousReleaseId;
+                    carried += repo.carryForwardVerification(targetId, sv, origin, nextFp);
+                } else {
+                    repo.enqueueReverification(
+                            targetId, sv, previousReleaseId, decision.invalidationReason());
+                    invalidated++;
+                }
+            }
+        }
+        if (carried > 0 || invalidated > 0) {
+            repo.audit(
+                    actor,
+                    "CARRY_FORWARD",
+                    targetId,
+                    "from="
+                            + previousReleaseId
+                            + " carried="
+                            + carried
+                            + " invalidated="
+                            + invalidated);
+        }
     }
 
     public Release withdraw(String actor, String id) {

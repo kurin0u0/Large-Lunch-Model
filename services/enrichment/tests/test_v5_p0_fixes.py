@@ -829,3 +829,204 @@ def test_review_e1_same_day_reducer_rerun_preserves_human_verified_without_fk_er
     reduce_and_persist(**base_kwargs)
     assert conn.execute("SELECT has_human_verified FROM dish_filter_facets WHERE dish_id='d1'").fetchone()[0] == 1
     conn.close()
+
+
+def test_guest_prices_included_in_budget_tier_and_view_while_member_excluded() -> None:
+    """Opus P2-3 product decision: public GUEST prices count toward restaurant budget_tier and
+    analytical budget candidates (matching Java all-day GUEST budget eligibility), while MEMBER_ONLY
+    and UNKNOWN stay strictly excluded.
+    """
+    conn = _make_v5_db()
+    now = "2026-12-13T00:00:00Z"
+    for i in range(1, 7):
+        conn.execute(
+            """
+            INSERT INTO dishes (
+                dish_id, restaurant_id, area_id, name_original, normalized_name_key,
+                dish_type, dish_type_zh, source_channels, extraction_method, created_at, updated_at
+            ) VALUES (?, 'r1', 'sydney_kingsford', ?, ?, 'STIR_FRY_MAIN', '炒菜主菜', 'GOOGLE_MAPS', 'CV_VLM_OCR', ?, ?)
+            """,
+            (f"d{i}", f"Pub Main {i}", f"pub_main_{i}", now, now),
+        )
+    # 5 GUEST prices ($24.00) + 1 MEMBER_ONLY ($10.00) + 1 UNKNOWN ($8.00)
+    for i in range(1, 6):
+        conn.execute(
+            """
+            INSERT INTO prices (
+                price_id, restaurant_id, dish_id, source_channel, fulfillment_type, variant_key,
+                base_price, base_price_cents, price_status, price_condition, extraction_method, observed_at, created_at
+            ) VALUES (?, 'r1', ?, 'GOOGLE_MAPS', 'DINE_IN', 'GUEST', '24.00', 2400, 'VALID', 'GUEST', 'CV_VLM_OCR', ?, ?)
+            """,
+            (f"p_guest_{i}", f"d{i}", now, now),
+        )
+    conn.execute(
+        """
+        INSERT INTO prices (
+            price_id, restaurant_id, dish_id, source_channel, fulfillment_type, variant_key,
+            base_price, base_price_cents, price_status, price_condition, extraction_method, observed_at, created_at
+        ) VALUES
+            ('p_mem', 'r1', 'd6', 'GOOGLE_MAPS', 'DINE_IN', 'MEMBER', '10.00', 1000, 'VALID', 'MEMBER_ONLY', 'CV_VLM_OCR', ?, ?),
+            ('p_unk', 'r1', 'd6', 'GOOGLE_MAPS', 'DINE_IN', 'REGULAR', '8.00', 800, 'VALID', 'UNKNOWN', 'CV_VLM_OCR', ?, ?)
+        """,
+        (now, now, now, now),
+    )
+    conn.commit()
+
+    profiles = compute_restaurant_price_profiles(conn, {})
+    assert profiles["r1"]["typical_main_price_dinein"] == "24.00"
+    assert profiles["r1"]["price_sample_size_dinein"] == 5
+    assert profiles["r1"]["budget_tier"] == "22_TO_30"
+
+    medians = compute_restaurant_type_medians(conn)
+    assert medians[("r1", "STIR_FRY_MAIN")] == 2400
+
+    budget_ids = {r["price_id"] for r in conn.execute("SELECT price_id FROM v_strict_budget_candidates")}
+    assert budget_ids == {f"p_guest_{i}" for i in range(1, 6)}
+    assert "p_mem" not in budget_ids
+    assert "p_unk" not in budget_ids
+    conn.close()
+
+
+# ==============================================================================
+# allergens:1.6.0 blind-eval systemic fixes (protein FP + allergen recall + negation safety)
+# ==============================================================================
+def _eval_rule_engine(
+    *,
+    name_original: str,
+    description: str = "",
+    variant_key: str = "REGULAR",
+    variant_label: str = "Regular",
+    dish_type: str = "STIR_FRY_MAIN",
+    cuisine: str = "CHINESE",
+    name_zh: str = "",
+    name_en: str = "",
+) -> dict[str, str]:
+    eng = RuleEngine()
+    ev = eng.extract_variant_evidence(
+        dish_id="d_test",
+        variant_key=variant_key,
+        variant_label=variant_label,
+        canonical_ref=None,
+        name_original=name_original,
+        name_zh=name_zh or None,
+        name_en=name_en or None,
+        description=description or None,
+        original_category=None,
+        dish_type=dish_type,
+        cuisine_group=cuisine,
+    )
+    out: dict[str, str] = {}
+    rank = {"UNKNOWN": 0, "LIKELY_PRESENT": 1, "PRESENT": 2, "CONFIRMED_PRESENT": 3, "CONFIRMED_ABSENT": 4}
+    for row in ev:
+        k = row["attr_key"]
+        v = row["attr_value"]
+        if k not in out or rank.get(v, 0) >= rank.get(out[k], 0):
+            out[k] = v
+    return out
+
+
+def test_allergens_1_6_0_protein_precision_and_rib_regression() -> None:
+    parma = _eval_rule_engine(name_original="PARMA PROSCIUTTO", dish_type="PIZZA_PASTA", cuisine="ITALIAN")
+    assert parma.get("protein_pork") == "PRESENT"
+    assert "protein_chicken" not in parma
+
+    peri = _eval_rule_engine(name_original="Peri Peri Chipotle (Bottle)", dish_type="ADDON_SIDE", cuisine="WESTERN_FAST")
+    assert "protein_chicken" not in peri
+
+    buldak = _eval_rule_engine(
+        name_original="Buldak Chicken Ricebowl",
+        name_zh="火鸡酱辣鸡肉饭",
+        dish_type="RICE_BOWL",
+        cuisine="KOREAN",
+    )
+    assert buldak.get("protein_chicken") == "PRESENT"
+    assert "protein_other_poultry" not in buldak
+
+    beef_rib = _eval_rule_engine(name_original="BBQ Beef Rib Cali", dish_type="BBQ_GRILL_SKEWER", cuisine="MEXICAN")
+    assert beef_rib.get("protein_beef") == "PRESENT"
+
+    lamb_rib = _eval_rule_engine(name_original="香辣孜然羊排 Fried lamb ribs", dish_type="BBQ_GRILL_SKEWER", cuisine="CHINESE")
+    assert lamb_rib.get("protein_lamb_goat") == "PRESENT"
+
+    prawn_curry = _eval_rule_engine(
+        name_original="Curry",
+        name_zh="咖喱鸡",
+        variant_key="PRAWN",
+        variant_label="Prawn",
+        dish_type="CURRY",
+        cuisine="THAI",
+    )
+    assert prawn_curry.get("protein_seafood") == "PRESENT"
+    assert "protein_chicken" not in prawn_curry
+
+    bakmie = _eval_rule_engine(
+        name_original="Bakmie Ayam",
+        description="Chicken egg noodles. Available with Bakmie Ayam, Bihun Ayam, Baso.",
+        dish_type="NOODLES",
+        cuisine="INDONESIAN",
+    )
+    assert bakmie.get("protein_chicken") == "PRESENT"
+    assert "protein_beef" not in bakmie
+
+
+def test_allergens_1_6_0_allergen_recall_and_negation_safety() -> None:
+    gado = _eval_rule_engine(name_original="Gado-Gado", dish_type="SALAD_LIGHT", cuisine="INDONESIAN")
+    assert gado.get("allergen_peanut") == "CONFIRMED_PRESENT"
+    assert gado.get("allergen_egg") == "LIKELY_PRESENT"
+
+    nasi = _eval_rule_engine(name_original="Nasi Lemak with Fried Chicken", dish_type="RICE_BOWL", cuisine="MALAYSIAN")
+    for k in ("allergen_peanut", "allergen_fish", "allergen_crustacea", "allergen_egg"):
+        assert nasi.get(k) in ("CONFIRMED_PRESENT", "LIKELY_PRESENT"), f"missing {k}: {nasi}"
+
+    ckw = _eval_rule_engine(name_original="Char Koay Teow", dish_type="NOODLES", cuisine="MALAYSIAN")
+    for k in ("allergen_soy", "allergen_egg", "allergen_crustacea", "allergen_fish", "allergen_mollusc", "allergen_wheat", "allergen_gluten"):
+        assert ckw.get(k) in ("CONFIRMED_PRESENT", "LIKELY_PRESENT"), f"missing {k}: {ckw}"
+
+    nuggets = _eval_rule_engine(
+        name_original="Medium 10pc Chicken McNuggets Home Alone Meal",
+        dish_type="SET_COMBO",
+        cuisine="WESTERN_FAST",
+    )
+    assert nuggets.get("allergen_wheat") == "CONFIRMED_PRESENT"
+    assert nuggets.get("allergen_gluten") == "CONFIRMED_PRESENT"
+
+    prawn = _eval_rule_engine(
+        name_original="Garlic Prawn",
+        description="Juicy prawns on a crème fraiche base",
+        dish_type="PIZZA_PASTA",
+        cuisine="ITALIAN",
+    )
+    assert prawn.get("allergen_milk") == "CONFIRMED_PRESENT"
+
+    bacon_addon = _eval_rule_engine(
+        name_original="Bacon",
+        variant_key="SIX_INCH",
+        variant_label="Subway 6-Inch",
+        dish_type="ADDON_SIDE",
+        cuisine="WESTERN_FAST",
+    )
+    assert "allergen_wheat" not in bacon_addon
+
+    # Negation & beverage safety guards on cuisine priors + soy->wheat/gluten propagation
+    soy_free = _eval_rule_engine(
+        name_original="Soy-Free Vegetable Stir Fry",
+        dish_type="STIR_FRY_MAIN",
+        cuisine="CHINESE",
+    )
+    assert "allergen_soy" not in soy_free
+    assert "allergen_wheat" not in soy_free
+    assert "allergen_gluten" not in soy_free
+
+    gf_soy = _eval_rule_engine(
+        name_original="Steamed Chicken with Gluten Free Soy Sauce",
+        dish_type="STIR_FRY_MAIN",
+        cuisine="CHINESE",
+    )
+    assert gf_soy.get("allergen_soy") == "CONFIRMED_PRESENT"
+    assert "allergen_wheat" not in gf_soy
+    assert "allergen_gluten" not in gf_soy
+
+    drink_combo = _eval_rule_engine(name_original="$3 DRINK COMBO", dish_type="SET_COMBO", cuisine="MALAYSIAN")
+    assert "allergen_soy" not in drink_combo
+    assert "allergen_wheat" not in drink_combo
+

@@ -82,8 +82,11 @@ def _current_mining_run_meta(conn: sqlite3.Connection) -> dict[str, str | None]:
     return {"mining_run_id": row["mining_run_id"], "rules_version": row["rules_version"]}
 
 
-def sample_stratified_300(conn: sqlite3.Connection, seed: int = 20261212) -> list[dict]:
-    """Deterministically sample 300 `(dish_id, variant_key)` rows stratified by `cuisine_group × dish_type`."""
+def sample_stratified_300(conn: sqlite3.Connection, seed: int = 20261213, target_size: int = 300) -> list[dict]:
+    """Deterministically sample up to `target_size` (default 300) `(dish_id, variant_key)` rows
+    stratified by `cuisine_group × dish_type`, guaranteeing floor-1 coverage of all non-empty strata
+    (when #strata <= target_size) before proportional largest-remainder allocation (Astra B4).
+    """
     rows = conn.execute(
         """
         SELECT
@@ -96,31 +99,68 @@ def sample_stratified_300(conn: sqlite3.Connection, seed: int = 20261212) -> lis
         """
     ).fetchall()
 
+    if not rows or target_size <= 0:
+        return []
+
     by_strata: dict[tuple[str, str], list[dict]] = defaultdict(list)
     for r in rows:
         by_strata[(r["cuisine_group"], r["dish_type"])].append(dict(r))
 
     rng = random.Random(seed)
-    total = len(rows)
+    n_target = min(target_size, len(rows))
+    strata_keys = sorted(by_strata.keys())
+    for sk in strata_keys:
+        rng.shuffle(by_strata[sk])
+
+    quotas: dict[tuple[str, str], int] = {sk: 0 for sk in strata_keys}
+    if len(strata_keys) <= n_target:
+        # Phase 1: floor 1 for EVERY non-empty stratum so small strata are never systematically dropped.
+        for sk in strata_keys:
+            quotas[sk] = 1
+        remaining = n_target - len(strata_keys)
+        # Phase 2: largest-remainder proportional allocation on leftover capacity.
+        while remaining > 0:
+            eligible = [sk for sk in strata_keys if quotas[sk] < len(by_strata[sk])]
+            if not eligible:
+                break
+            cap_total = sum(len(by_strata[sk]) - quotas[sk] for sk in eligible)
+            exact = {sk: remaining * (len(by_strata[sk]) - quotas[sk]) / cap_total for sk in eligible}
+            added = 0
+            for sk in eligible:
+                inc = min(int(exact[sk]), len(by_strata[sk]) - quotas[sk])
+                quotas[sk] += inc
+                added += inc
+            remaining -= added
+            if remaining <= 0:
+                break
+            rem_eligible = [sk for sk in strata_keys if quotas[sk] < len(by_strata[sk])]
+            if not rem_eligible:
+                break
+            # Randomized tie-break for equal fractional remainders
+            tie_noise = {sk: rng.random() for sk in rem_eligible}
+            rem_eligible.sort(
+                key=lambda sk: (exact.get(sk, 0.0) - int(exact.get(sk, 0.0)), tie_noise[sk]),
+                reverse=True,
+            )
+            for sk in rem_eligible[:remaining]:
+                quotas[sk] += 1
+                remaining -= 1
+    else:
+        # More strata than target_size: sample strata without replacement prioritizing larger strata randomly
+        chosen_strata = list(strata_keys)
+        rng.shuffle(chosen_strata)
+        for sk in chosen_strata[:n_target]:
+            quotas[sk] = 1
+
     selected: list[dict] = []
     used_keys: set[tuple[str, str]] = set()
-
-    # Proportional allocation with floor 1 for non-trivial strata
-    strata_sorted = sorted(by_strata.items(), key=lambda kv: (-len(kv[1]), kv[0]))
-    for (cg, dt), items in strata_sorted:
-        rng.shuffle(items)
-        quota = max(1, round(300 * len(items) / total))
-        for it in items[:quota]:
+    for sk in strata_keys:
+        for it in by_strata[sk][: quotas[sk]]:
             k = (it["dish_id"], it["variant_key"])
-            if k not in used_keys and len(selected) < 300:
+            if k not in used_keys:
                 used_keys.add(k)
                 selected.append(it)
 
-    # Top up or trim to exact 300
-    if len(selected) < 300:
-        rest = [dict(r) for r in rows if (r["dish_id"], r["variant_key"]) not in used_keys]
-        rng.shuffle(rest)
-        selected.extend(rest[: 300 - len(selected)])
     # Do not expose model labels, strata, scores or derived translations to annotators.
     rng.shuffle(selected)
     return [
@@ -132,7 +172,7 @@ def sample_stratified_300(conn: sqlite3.Connection, seed: int = 20261212) -> lis
             "blind": None,
             "gold": None,
         }
-        for row in selected[:300]
+        for row in selected[:n_target]
     ]
 
 
@@ -386,7 +426,7 @@ def verify_10_restaurants_budget(conn: sqlite3.Connection) -> dict:
                     JOIN dishes d ON d.dish_id = p.dish_id
                     JOIN dish_filter_facets f ON f.dish_id = p.dish_id AND f.variant_key = p.variant_key
                     WHERE p.restaurant_id = ? AND p.source_channel = ?
-                      AND p.price_status = 'VALID' AND p.price_condition = 'STANDARD'
+                      AND p.price_status = 'VALID' AND p.price_condition IN ('STANDARD', 'GUEST')
                       AND p.is_placeholder = 0 AND p.base_price_cents > 0
                       AND d.dish_type NOT IN ('BEVERAGE', 'ADDON_SIDE', 'DESSERT', 'OTHER')
                       AND f.portion_class NOT IN ('SHARED_MULTI', 'CATERING')
@@ -440,6 +480,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", nargs="?", choices=["sample", "evaluate", "price-audit"], default="evaluate")
     parser.add_argument("--gold", type=Path, help="Completed local annotation worksheet")
+    parser.add_argument("--seed", type=int, default=20261213, help="Deterministic holdout sampling seed (sample command)")
+    parser.add_argument("--out", type=Path, help="Output path for newly sampled blind worksheet (sample command)")
     parser.add_argument(
         "--allow-self-check",
         action="store_true",
@@ -455,14 +497,15 @@ def main(argv: list[str] | None = None) -> int:
     conn.row_factory = sqlite3.Row
     try:
         if args.command == "sample":
-            items = sample_stratified_300(conn)
-            ENRICH_DIR.mkdir(parents=True, exist_ok=True)
+            items = sample_stratified_300(conn, seed=args.seed)
+            out_path = args.out or BLIND_PATH
+            out_path.parent.mkdir(parents=True, exist_ok=True)
             try:
-                with BLIND_PATH.open("x", encoding="utf-8") as out:
+                with out_path.open("x", encoding="utf-8") as out:
                     json.dump(items, out, ensure_ascii=False, indent=2)
             except FileExistsError:
-                parser.error(f"Move the existing worksheet first: {BLIND_PATH}")
-            print(f"Sampled {len(items)} variants for blind review: {BLIND_PATH}")
+                parser.error(f"Move the existing worksheet first: {out_path}")
+            print(f"Sampled {len(items)} variants for blind review (seed={args.seed}): {out_path}")
             return 0
 
         if args.command == "price-audit":
