@@ -4,6 +4,17 @@
 
 面向悉尼 CBD 及周边的门店和菜品目录，以可追溯的菜单事实支持预算内选餐，逐步扩展不同 Model、Persona 与 Skill。
 
+## 2026-12-19 · 后端双评审与修复（Astra）
+
+本次结合 [Claude Code / Opus](docs/backend-code-review-opus.md) 与 [Antigravity / Gemini Neon](docs/backend-code-review-neon.md) 的独立 CR，按新版交付规则合入开发计划、评审、实现与回归测试。
+
+- 普通忌口模式排除已知和疑似成分，保留未知项并显示警告。`STRICT` 要求人工证据。推荐返回警告并区分无候选与缺少核实，已完成的 SSE 重放可直接恢复结果。
+- Flyway V11 分离发布与核实版本。审核员可一次原子提交 1–100 项属性，无关核实不打断翻页和推荐。真实 release 要求导入人员和审核、发布人员分离。
+- V12 分开计算在途请求与待核账费用，保留超出预估的真实用量。未准入失败可重用幂等键。正常 refresh 不再中断已开始的推荐，跨域客户端能够读取认证失败响应。
+- 并发刷新提供 15 秒宽限。发信失败退还对应用途额度。公开目录支持条件 GET，Agent 元数据有界缓存。非 local 数据库连接要求 TLS，Maven 构建要求 JDK 21。
+
+本地运行见[启动说明](#启动本地后端)，复验见 [CI/CD 手册](docs/backend-delivery.md)。本节点包含 [Spec](docs/backend-review/spec-astra.md)、[AC 与 CR 处理记录](docs/backend-review/ac-astra.md)、[TDD](docs/backend-review/tdd-astra.md)、[HLD](docs/backend-review/hld-astra.md)、[LLD](docs/backend-review/lld-astra.md)、[ADR](docs/adr/)、[API 变更](docs/backend-review/api-astra.md) 和 [CHANGELOG](CHANGELOG.md)。
+
 ## 2026-12-19 · 数据挖掘 V5 后续三项闭环（Neon）
 
 在完成 V5 四项 P0 修复与两份同行审阅闭环后，进一步落地了 [数据挖掘 V5 规范（Neon）](docs/data-mining-v5-spec-neon.md) §8 的全部三项产品与验收决策（**零修改既有 Flyway `V1`–`V9`**；新增前向迁移 `V10__facet_verification_carry_forward.sql`）：
@@ -48,11 +59,11 @@ python3 services/enrichment/eval_gold_set.py --allow-self-check
 
 ## 2026-12-13 · Astra 后端交付
 
-[最终设计](docs/backend-final-astra.md) 合并了 [Opus](docs/backend-development-proposal-opus.md) 与 [Neon](docs/backend-development-proposal-neon.md) 的草稿。后端包括一个六模块 Java 服务和一个内部 FastAPI 服务。前端可按 [OpenAPI](contracts/openapi/business-api.json) 联调，当前契约有 42 个路径、44 个 HTTP 操作。
+[最终设计](docs/backend-final-astra.md) 合并了 [Opus](docs/backend-development-proposal-opus.md) 与 [Neon](docs/backend-development-proposal-neon.md) 的草稿。后端包括一个六模块 Java 服务和一个内部 FastAPI 服务。前端可按 [OpenAPI](contracts/openapi/business-api.json) 联调，当前契约有 43 个路径、45 个 HTTP 操作。
 
 | 模块 | 已实现内容 |
 | --- | --- |
-| [Business API](services/business-api) | Java 21、Spring Boot 3.5、Spring Security、MyBatis-Plus 与 XML、MySQL 8.4、Redis 7、Caffeine、Flyway V1–V10。统一响应、业务错误码、request ID、Spotless 与 ArchUnit |
+| [Business API](services/business-api) | Java 21、Spring Boot 3.5、Spring Security、MyBatis-Plus 与 XML、MySQL 8.4、Redis 7、Caffeine、Flyway V1–V12。统一响应、业务错误码、request ID、Spotless 与 ArchUnit |
 | [目录与发布](docs/catalog-api.md) | 门店、菜单、规格级搜索、预算与忌口过滤、来源授权、逐属性人工核实、整批导入、审核、原子发布、撤回与回滚 |
 | [认证](docs/auth-api.md) | 邮箱验证码、Redis Lua 防刷、BCrypt、Access JWT、Refresh Cookie 轮换与重放撤销、密码重置、RBAC |
 | [会话与推荐](docs/recommendation-api.md) | 私人会话、SSE、幂等、跨实例配额、候选与来源复核、取消、迟到 usage 和人工核账 |
@@ -83,7 +94,7 @@ curl -fsS 'http://127.0.0.1:8080/api/v1/menu-items/search?mode=DINE_IN&maxPrice=
 
 ### 验收与边界
 
-- 截至 V5 后续闭环后，本地通过 32 项 Java 测试、35 项 FastAPI 测试、160 项 enrichment 测试（其中 14 项需要本地 SQLite；原 Astra 交付节点为 28 项 Java / 84 项 enrichment）。2 Java + 2 FastAPI 的 mock 压测中，50 个用户同时提交最多 5 个在途，同账号 10 个 tab 最多 1 个在途，20 个相同 key 只触发 1 次 dispatch。这些是配额验证，不能作为生产吞吐量承诺。
+- 本轮后端复验通过 89 项 Java 测试、80 项 FastAPI 测试、161 项 enrichment 测试（含 13 项本地 SQLite 不变量）。2 Java + 2 FastAPI 的 mock 压测中，50 个用户同时提交最多 5 个在途，同账号 10 个 tab 最多 1 个在途，20 个相同 key 只触发 1 次 dispatch。这些是配额验证，不能作为生产吞吐量承诺。
 - [V5 数据挖掘规范](docs/data-mining-v5-spec-neon.md)（承接 [V4 规范](docs/data-mining-enrichment-spec.md)）已完成规则 `allergens:1.7.0`、三轮 300 规格隔离盲标验证（零样本 Round 3 蛋白 P 95.31% / 过敏原 R 89.34%，待外部人工独立性签字）、MySQL Flyway `V9` 精确键隔离与 `V10` 跨 release 核实结转、SQLite V5 原子迁移与 `GUEST` 预算档统一，并在本地重算主库（0 次外部 LLM 调用）；旧 300 菜样本仅作自检一致率。真实菜单与本地盲标工作表均未上传、未公开、未送外部模型，真实来源默认 `UNKNOWN`，只读校验可运行 `python3 tools/catalog-release/import_catalog.py`。
 - 首版推荐限定单人、单店、单渠道的一份已知价规格，未覆盖多件组合或加料定价。Next.js、真实模型、线上发信、live Turnstile、VPS / Cloudflare 和异地备份恢复仍需独立验收。
 - [Agent 分支、提交与文档命名规则](docs/agent-workflow.md)：除非 Owner 已决定直接合入 `main`，每次提交先开分支；分支名、PR 标题、每条 commit subject（含 merge、squash）以及 Agent 新写的文档文件名，都以执行者的**模型名**小写后缀结尾，例如 `-astra`、`-opus`、`-neon`（是模型名，不是 harness 名）。
