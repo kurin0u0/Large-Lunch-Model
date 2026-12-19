@@ -7,9 +7,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.largelunch.IntegrationTest;
+import com.largelunch.app.auth.AuthService;
 import com.largelunch.app.auth.TurnstileService;
 import com.largelunch.common.error.BizException;
 import com.largelunch.domain.auth.Credentials.Purpose;
+import com.largelunch.infra.auth.AccessTokenManager;
 import com.largelunch.infra.auth.AuthRedisManager;
 import jakarta.servlet.http.Cookie;
 import java.util.Map;
@@ -21,6 +23,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
+import org.springframework.mail.MailSendException;
+import org.springframework.mail.SimpleMailMessage;
+import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
@@ -49,6 +54,8 @@ class AuthFlowTest extends IntegrationTest {
     }
 
     @MockitoSpyBean StringRedisTemplate redis;
+    @MockitoSpyBean JavaMailSender sender;
+    @Autowired AuthService auth;
     @Autowired AuthRedisManager codes;
     @Autowired TurnstileService challenge;
 
@@ -156,7 +163,7 @@ class AuthFlowTest extends IntegrationTest {
                                 "email",
                                 email,
                                 "purpose",
-                                "RESET_PASSWORD",
+                                "REGISTER",
                                 "turnstileToken",
                                 mockToken("auth_email_code")))
                 .andExpect(status().isTooManyRequests());
@@ -172,7 +179,12 @@ class AuthFlowTest extends IntegrationTest {
         assertThat(first.cookie().getValue()).isNotEqualTo(second.cookie().getValue());
         me(first).andExpect(status().isUnauthorized());
         me(second).andExpect(status().isOk());
-        rotate(first.cookie()).andExpect(status().isUnauthorized());
+        jdbc.update(
+                "UPDATE auth_session SET revoked_at=UTC_TIMESTAMP(6) - INTERVAL 16 SECOND WHERE user_id=? AND replaced_by_session_id IS NOT NULL",
+                first.userId());
+        rotate(first.cookie())
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("SESSION_REVOKED"));
         me(second).andExpect(status().isUnauthorized());
         rotate(second.cookie()).andExpect(status().isUnauthorized());
         me(other).andExpect(status().isOk());
@@ -205,9 +217,6 @@ class AuthFlowTest extends IntegrationTest {
         var first = register();
         var second = session(postJson("login", Map.of("email", email, "password", PASSWORD)));
         String newPassword = "NewSecret2026";
-        redis.delete(
-                "llm:local:auth:cooldown:"
-                        + com.largelunch.infra.auth.AccessTokenManager.digest(email));
         codes.issue(email, Purpose.RESET_PASSWORD, "192.0.2.1", "012345");
         postJson(
                         "password/reset",
@@ -299,5 +308,145 @@ class AuthFlowTest extends IntegrationTest {
                 .isInstanceOfSatisfying(
                         BizException.class,
                         ex -> assertThat(ex.code()).isEqualTo("VERIFICATION_CODE_EXPIRED"));
+    }
+
+    @Test
+    void racingRefreshReturnsOneCookieAndOneRetryWithoutRevokingTheWinner() throws Exception {
+        var initial = register();
+        var barrier = new CyclicBarrier(2);
+        Callable<ResultActions> attempt =
+                () -> {
+                    barrier.await(5, TimeUnit.SECONDS);
+                    return rotate(initial.cookie());
+                };
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var a = pool.submit(attempt);
+            var b = pool.submit(attempt);
+            boolean aWon = a.get().andReturn().getResponse().getStatus() == 200;
+            var winner = session(aWon ? a.get() : b.get());
+            (aWon ? b.get() : a.get())
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.code").value("REFRESH_RETRY"))
+                    .andExpect(header().doesNotExist("Set-Cookie"))
+                    .andExpect(jsonPath("$.data.accessToken").doesNotExist());
+            me(initial).andExpect(status().isUnauthorized());
+            me(winner).andExpect(status().isOk());
+            mvc.perform(post(AUTH + "logout").cookie(winner.cookie()).header("Origin", ORIGIN))
+                    .andExpect(status().isOk());
+            rotate(initial.cookie())
+                    .andExpect(status().isUnauthorized())
+                    .andExpect(jsonPath("$.code").value("SESSION_REVOKED"));
+        }
+    }
+
+    @Test
+    void emailPressureEscalatesToChallengeAndAuditWhileIpStillHasAHardCap() throws Exception {
+        var account = register();
+        String ip = "192.0.2.23";
+        for (int i = 0; i < 19; i++) codes.attempt(email, ip);
+        var credentials = Map.of("email", email, "password", PASSWORD);
+        postJson("login", credentials)
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("BOT_VERIFICATION_FAILED"));
+        postJson("login", credentials).andExpect(status().isForbidden());
+        var accepted =
+                session(
+                        postJson(
+                                "login",
+                                Map.of(
+                                        "email",
+                                        email,
+                                        "password",
+                                        PASSWORD,
+                                        "turnstileToken",
+                                        mockToken("auth_login"))));
+        me(accepted).andExpect(status().isOk());
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT COUNT(*) FROM security_audit WHERE user_id=? AND actor_id=0 AND event_type='LOGIN_EMAIL_LIMIT'",
+                                Integer.class,
+                                account.userId()))
+                .isOne();
+        codes.attempt(email, ip);
+        assertThatThrownBy(() -> codes.attempt("other@example.test", ip))
+                .isInstanceOfSatisfying(
+                        BizException.class,
+                        ex -> assertThat(ex.code()).isEqualTo("AUTH_RATE_LIMITED"));
+    }
+
+    private String cooldown(Purpose purpose) {
+        return "llm:local:auth:cooldown:" + purpose + ":" + AccessTokenManager.digest(email);
+    }
+
+    @Test
+    void registrationBudgetCannotBlockPasswordResetAndIpBudgetSpansAllPurposes() {
+        String ip = "192.0.2.24";
+        for (var purpose : Purpose.values()) {
+            for (int i = 0; i < 10; i++) {
+                codes.issue(email, purpose, ip, "123456");
+                redis.delete(cooldown(purpose));
+            }
+            assertThatThrownBy(() -> codes.issue(email, purpose, ip, "123456"))
+                    .isInstanceOfSatisfying(
+                            BizException.class,
+                            ex -> assertThat(ex.code()).isEqualTo("AUTH_RATE_LIMITED"));
+        }
+        assertThatThrownBy(() -> codes.issue("other@example.test", Purpose.REGISTER, ip, "123456"))
+                .isInstanceOfSatisfying(
+                        BizException.class,
+                        ex -> assertThat(ex.code()).isEqualTo("AUTH_RATE_LIMITED"));
+    }
+
+    @Test
+    void failedSmtpRefundsCooldownAndDailyQuotaButNotIpAttempts() throws Exception {
+        String ip = "192.0.2.25";
+        doThrow(new MailSendException("simulated failure"))
+                .when(sender)
+                .send(any(SimpleMailMessage.class));
+        for (int i = 0; i < 10; i++) {
+            assertThatThrownBy(
+                            () ->
+                                    auth.sendCode(
+                                            email,
+                                            Purpose.REGISTER,
+                                            mockToken("auth_email_code"),
+                                            ip))
+                    .isInstanceOfSatisfying(
+                            BizException.class,
+                            ex -> assertThat(ex.code()).isEqualTo("EMAIL_DELIVERY_UNAVAILABLE"));
+        }
+        assertThatThrownBy(() -> codes.consume(email, Purpose.REGISTER, "000000"))
+                .isInstanceOfSatisfying(
+                        BizException.class,
+                        ex -> assertThat(ex.code()).isEqualTo("VERIFICATION_CODE_EXPIRED"));
+        assertThat(redis.opsForZSet().zCard("llm:local:auth:send:" + AccessTokenManager.digest(ip)))
+                .isEqualTo(10L);
+        doCallRealMethod().when(sender).send(any(SimpleMailMessage.class));
+        codes.consume(email, Purpose.REGISTER, sendCode());
+    }
+
+    @Test
+    void delayedSmtpFailureCannotRevokeTheNextCodeOrItsCooldown() {
+        String ip = "192.0.2.26";
+        doAnswer(
+                        invocation -> {
+                            redis.delete(cooldown(Purpose.REGISTER));
+                            codes.issue(email, Purpose.REGISTER, ip, "123456");
+                            throw new MailSendException("late failure");
+                        })
+                .when(sender)
+                .send(any(SimpleMailMessage.class));
+        assertThatThrownBy(
+                        () ->
+                                auth.sendCode(
+                                        email, Purpose.REGISTER, mockToken("auth_email_code"), ip))
+                .isInstanceOfSatisfying(
+                        BizException.class,
+                        ex -> assertThat(ex.code()).isEqualTo("EMAIL_DELIVERY_UNAVAILABLE"));
+        assertThatThrownBy(() -> codes.issue(email, Purpose.REGISTER, ip, "654321"))
+                .isInstanceOfSatisfying(
+                        BizException.class,
+                        ex -> assertThat(ex.code()).isEqualTo("AUTH_RATE_LIMITED"));
+        codes.consume(email, Purpose.REGISTER, "123456");
     }
 }

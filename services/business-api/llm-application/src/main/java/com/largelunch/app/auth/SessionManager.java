@@ -18,6 +18,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class SessionManager {
+    private static final int REFRESH_GRACE_SECONDS = 15;
+
     public record ProfileVO(long id, String email, boolean emailVerified, List<String> roles) {}
 
     public record TokenVO(String accessToken, long expiresIn, ProfileVO user) {}
@@ -119,6 +121,15 @@ public class SessionManager {
                                     accounts.lockSession(userId, raw).orElseThrow(this::revoked);
                             if (!clock.instant().isBefore(session.expiresAt())) throw revoked();
                             if (session.replaced()) {
+                                // A parallel tab may still hold the previous cookie. Never reissue
+                                // credentials or extend the grace period from a retired session.
+                                if (accounts.recentRotationWithActiveFamily(
+                                        session.sessionId(), REFRESH_GRACE_SECONDS)) {
+                                    throw new BizException(
+                                            401,
+                                            "REFRESH_RETRY",
+                                            "Wait for the ongoing refresh before retrying");
+                                }
                                 var revoked = accounts.revokeFamily(userId, session.family());
                                 if (!revoked.isEmpty())
                                     accounts.audit(userId, userId, "REFRESH_REPLAY");

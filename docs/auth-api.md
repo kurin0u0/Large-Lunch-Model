@@ -17,9 +17,20 @@
 | `POST /admin/users/{id}/disable` | 仅 `ROLE_ADMIN`，禁止禁用自己。禁用会撤销该账号的全部会话。 |
 
 - 邮箱去除首尾空白并转小写。密码至少 8 个字符，需同时有字母与数字，UTF-8 长度 ≤ 72 bytes。使用 BCrypt cost 11。
-- 同一邮箱所有用途共享 60 秒冷却与每日 10 次额度，IP 采用滚动 1 小时 30 次。Redis Lua 原子保存绑定用途和邮箱的 HMAC，10 分钟过期，连错 5 次删除。发信走 SMTP，发信失败不回退防刷计数。直接反向代理部署时应由受信网关传递经清洗的客户端 IP，并在容器配置可信代理，否则 `getRemoteAddr()` 可能是代理 IP。
-- 同一邮箱或 IP 在 15 分钟内失败及在途登录达 5 次后要求 Turnstile，20 次后限流。Redis 不可用时发码、验证、登录拒绝服务。私人读写遇 Redis 故障仍按 MySQL 权威会话和角色验证，MySQL 也不可用时返回 `503`。
-- 注册、登录、刷新均返回 `data.accessToken`、`data.expiresIn`（秒）、`data.user`。Refresh Cookie 仅限 `/api/v1/auth`，设置 `HttpOnly`、`SameSite=Lax` 和线上 `Secure`。刷新与退出校验 `Origin`，缺失时校验 `Referer`。刷新按账号行锁串行，已轮换的 refresh 重放会撤销整个 family。前端需跨 tab 协调刷新，避免并发刷新造成重放。收费请求禁止自动重发。
+### 限流与发信失败
+
+- 每个邮箱按用途独立计算 60 秒冷却与每日 10 次额度，按 UTC 零点重置。`REGISTER` 用尽后仍可申请 `RESET_PASSWORD`。同一 IP 在滚动 1 小时内最多申请 30 次，所有邮箱和用途共享此上限。超过任一限制返回 `429 AUTH_RATE_LIMITED`。直接反向代理部署时应由受信网关传递经清洗的客户端 IP，并在容器配置可信代理，否则 `getRemoteAddr()` 可能是代理 IP。
+- Redis Lua 原子保存绑定用途和邮箱的 HMAC，10 分钟过期，连错 5 次删除。SMTP 报错时按本次申请 ID 删除对应验证码，退回该用途的冷却和当日额度，保留 IP 计数。收到 `503 EMAIL_DELIVERY_UNAVAILABLE` 后可用新的 Turnstile token 再次申请。迟到的失败通知不会覆盖后发的验证码或冷却。
+- 同一邮箱或 IP 在 15 分钟内累计 5 次失败或在途登录后，下一次登录需完成 Turnstile，缺失或无效时返回 `403 BOT_VERIFICATION_FAILED`。邮箱累计 20 次后仍可通过验证登录，系统为已注册账号写入 `LOGIN_EMAIL_LIMIT` 审计，每 15 分钟最多一次。同一 IP 达到 20 次后直接返回 `429 AUTH_RATE_LIMITED`。成功登录只移除当次记录。
+- Redis 不可用时发码、补偿、验证、登录返回 `503`。补偿失败时请等待冷却结束再重试。私人读写遇 Redis 故障仍按 MySQL 权威会话和角色验证，MySQL 也不可用时返回 `503`。
+
+### Refresh 并发与重放
+
+注册、登录、刷新均返回 `data.accessToken`、`data.expiresIn`（秒）、`data.user`。Refresh Cookie 仅限 `/api/v1/auth`，设置 `HttpOnly`、`SameSite=Lax` 和线上 `Secure`。刷新与退出校验 `Origin`，缺失时校验 `Referer`。
+
+1. 刷新按账号行锁串行。多个 tab 同时用同一个 Cookie 刷新，只有一次成功。旧 Access Token 随即失效。
+2. 同一 family 仍有有效会话且旧 Cookie 轮换未满 15 秒时，重复请求返回 `401 REFRESH_RETRY`，不下发 Token，不写 `Set-Cookie`，不延长窗口。前端验收应覆盖 Web Locks API（`navigator.locks.request`）跨 tab 单飞刷新。收到此错误后等待在途刷新完成，用浏览器更新后的 Cookie 最多重试一次，禁止循环请求或自动重发收费操作。
+3. 窗口结束后再次提交已轮换 Cookie，会撤销该设备的整个 family 并记录 `REFRESH_REPLAY`，其他设备保持登录。会话已撤销或到期时返回 `401 SESSION_REVOKED`，应重新登录。如唯一成功响应丢失且浏览器未收到新 Cookie，也需重新登录。
 
 ## 本地联调
 
