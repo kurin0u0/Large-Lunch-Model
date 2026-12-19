@@ -13,7 +13,7 @@ class StartupTest extends IntegrationTest {
                         jdbc.queryForObject(
                                 "SELECT count(*) FROM flyway_schema_history WHERE success",
                                 Integer.class))
-                .isGreaterThanOrEqualTo(8);
+                .isGreaterThanOrEqualTo(12);
         mvc.perform(get("/actuator/health/readiness")).andExpect(status().isOk());
     }
 }

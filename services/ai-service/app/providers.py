@@ -58,8 +58,8 @@ def prepare(turn: Turn, settings: Settings) -> Prompt:
     history = list(turn.history or []) if personal else []
     message = turn.message
     if personal and settings.ai_provider == "openai":
-        history = [CONTACT.sub("[redacted]", text) for text in history]
-        message = CONTACT.sub("[redacted]", message)
+        history = [CONTACT.sub("*", text) for text in history]
+        message = CONTACT.sub("*", message)
     items = list(turn.candidates)
     truncated = False
     while items:
@@ -85,8 +85,14 @@ def prepare(turn: Turn, settings: Settings) -> Prompt:
         truncated = True
         if history:
             history.pop(0)
-        else:
+        elif len(items) > 1:
             items.pop()
+        elif items[0].name:
+            # Keep the last eligible offer and the complete user instruction even when a
+            # particularly long dish name would have exhausted the reserved prompt budget.
+            items[0] = items[0].model_copy(update={"name": None})
+        else:
+            break
     raise ValueError("Prompt exceeds reserved input budget")
 
 
@@ -145,6 +151,38 @@ class MockProvider:
             self.active -= 1
 
 
+class ProviderRejected(Exception):
+    def __init__(self, usage: Usage | None):
+        super().__init__("Provider rejected the request")
+        self.usage = usage
+
+
+def read_usage(body: dict[str, Any]) -> Usage:
+    return Usage(
+        inputTokens=body["usage"]["prompt_tokens"],
+        outputTokens=body["usage"]["completion_tokens"],
+    )
+
+
+def rejection_usage(response: httpx.Response) -> Usage | None:
+    # No inference on explicit validation, credential or rate-limit rejection.
+    # A broken response or a server-side failure is not proof of zero usage.
+    try:
+        body = response.json()
+        if isinstance(body, dict):
+            if "usage" in body:
+                return read_usage(body)
+            if (
+                response.status_code in (400, 401, 403, 404, 429)
+                and isinstance(body.get("error"), dict)
+                and body["error"]
+            ):
+                return Usage(inputTokens=0, outputTokens=0)
+    except (TypeError, ValueError, KeyError):
+        pass
+    return None
+
+
 class OpenAIProvider:
     def __init__(self, settings: Settings, client: httpx.AsyncClient):
         assert settings.openai_api_key is not None
@@ -158,20 +196,23 @@ class OpenAIProvider:
             headers={"Authorization": f"Bearer {self.key}"},
             json=prompt.body,
         )
-        response.raise_for_status()
+        if not response.is_success:
+            raise ProviderRejected(rejection_usage(response))
         body = response.json()
-        usage = Usage(
-            inputTokens=body["usage"]["prompt_tokens"],
-            outputTokens=body["usage"]["completion_tokens"],
-        )
-        choices = body.get("choices", [])
+        usage = read_usage(body)
+        # Preserve the receipt even when the response structure is malformed.
+        choices = body.get("choices")
         if (
-            body.get("model") != prompt.body["model"]
-            or len(choices) != 1
-            or choices[0].get("finish_reason") != "stop"
+            body.get("model") == prompt.body["model"]
+            and isinstance(choices, list)
+            and len(choices) == 1
+            and isinstance(choices[0], dict)
+            and choices[0].get("finish_reason") == "stop"
         ):
-            return Reply("", usage)
-        return Reply(choices[0]["message"].get("content") or "", usage)
+            message = choices[0].get("message")
+            if isinstance(message, dict) and isinstance(message.get("content"), str):
+                return Reply(message["content"], usage)
+        return Reply("", usage)
 
 
 def validate_reply(prompt: Prompt, turn: Turn, reply: Reply) -> dict[str, Any]:

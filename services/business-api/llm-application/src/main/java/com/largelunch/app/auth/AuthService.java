@@ -45,9 +45,14 @@ public class AuthService {
     public void sendCode(String email, Purpose purpose, String token, String ip) {
         turnstile.verify(token, "auth_email_code");
         String code = String.format(Locale.ROOT, "%06d", random.nextInt(1_000_000));
-        redis.issue(email, purpose, ip, code);
+        var reservation = redis.issue(email, purpose, ip, code);
         // Same path for registered and unknown addresses. Only the mailbox owner can read the code.
-        mail.send(email, purpose, code);
+        try {
+            mail.send(email, purpose, code);
+        } catch (BizException failure) {
+            redis.refund(reservation);
+            throw failure;
+        }
     }
 
     public SessionManager.Issued register(
@@ -66,6 +71,7 @@ public class AuthService {
 
     public SessionManager.Issued login(String email, String password, String token, String ip) {
         var attempt = redis.attempt(email, ip);
+        if (attempt.auditEmailLimit()) accounts.auditLoginPressure(email);
         if (attempt.challenge()) turnstile.verify(token, "auth_login");
         var found = accounts.find(email);
         String hash = found.map(Account::passwordHash).orElse(dummyHash);

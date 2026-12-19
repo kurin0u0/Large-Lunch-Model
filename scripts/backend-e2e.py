@@ -300,12 +300,24 @@ def main():
     with ThreadPoolExecutor(8) as pool:
         many = list(pool.map(new_turn, range(50), tokens[:50]))
         tabs = list(pool.map(new_turn, range(10), [tokens[50]] * 10))
-    batch("both replicas", [new_turn(i, tokens[i]) for i in range(2)], 2, set())
+    overview = new_turn(0, tokens[0])
+    overview[1].update(task="overview", turnstileToken=f"mock:ai_overview:{uuid.uuid4()}")
+    overview[1]["filters"]["restaurantId"] = "demo-cafe"
+    batch("both replicas", [overview, new_turn(1, tokens[1])], 2, set())
     check([s["peak"] for s in barriers()] == [1, 1], "Both AI replicas must receive a call")
     batch("50 users", many, 5, {"AI_CAPACITY_EXHAUSTED"})
     batch("10 tabs", tabs, 1, {"USER_CONCURRENCY_LIMITED", "USER_RATE_LIMITED"})
     repeated = new_turn(51, tokens[51])
+    repeated[1]["filters"].update({"excludeProteins": "pork", "allergens": "fish"})
     request_id, (token, payload, key) = batch("20 replays", [repeated] * 20, 1, set())
+    status, events = request(API[1], STREAM, *repeated)
+    check(status == 200 and [n for n, _ in events] == ["status", "result", "done"], "Missing completed replay")
+    check(events[0][1]["data"].get("replay") is True, "Missing replay marker")
+    saved = ok(API[0], f"/api/v1/recommendations/{request_id}", token)["result"]
+    check(events[1][1]["data"] == saved, "Replay differs from stored result")
+    check(saved["priceId"] == "demo-dine" and set(saved["warnings"]) ==
+          {"PROTEIN_UNKNOWN:pork", "ALLERGEN_UNKNOWN:fish"}, "Lost dietary warnings")
+    check(sum(s["started"] for s in barriers()) == 1, "Replay dispatched a second time")
 
     for path in (
         f"/api/v1/recommendations/{request_id}",

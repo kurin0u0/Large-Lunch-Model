@@ -25,7 +25,8 @@ public record ApiResult<T>(
                             "METHOD_NOT_ALLOWED",
                             "UNSUPPORTED_MEDIA_TYPE" ->
                             "A0100";
-                    case "INVALID_CREDENTIALS",
+                    case "REFRESH_RETRY",
+                            "INVALID_CREDENTIALS",
                             "AUTH_REQUIRED",
                             "SESSION_REVOKED",
                             "INVALID_VERIFICATION_CODE",
@@ -33,7 +34,8 @@ public record ApiResult<T>(
                             "VERIFICATION_CODE_EXPIRED",
                             "EMAIL_ALREADY_REGISTERED" ->
                             "A0200";
-                    case "FORBIDDEN",
+                    case "SEPARATION_OF_DUTIES",
+                            "FORBIDDEN",
                             "NOT_FOUND",
                             "ACCOUNT_DISABLED",
                             "EMAIL_VERIFICATION_REQUIRED",

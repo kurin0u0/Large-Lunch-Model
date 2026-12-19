@@ -1,5 +1,6 @@
 """Synthetic contract tests. No network, provider key, catalog or database required."""
 
+import asyncio
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -40,6 +41,12 @@ APPROVED = {
 }
 
 
+@pytest.fixture(autouse=True)
+def isolate_model_config(monkeypatch):
+    monkeypatch.delenv("OPENAI_MODEL", raising=False)
+    monkeypatch.delenv("OPENAI_MODEL_ALLOWLIST", raising=False)
+
+
 def config(**kwargs):
     options = {
         "java_to_ai_token": INBOUND,
@@ -73,6 +80,7 @@ class FakeNetwork:
         self.usage = usage
         self.choice = choice or {"index": 0, "reason": "preference"}
         self.failure = failure
+        self.response_model = "gpt-4.1-mini-2025-04-14"
         self.requests = []
         self.claimed = set()
 
@@ -86,7 +94,7 @@ class FakeNetwork:
             return httpx.Response(
                 200,
                 json={
-                    "model": "gpt-4.1-mini-2025-04-14",
+                    "model": self.response_model,
                     "usage": {"prompt_tokens": 215, "completion_tokens": 34},
                     "choices": [
                         {
@@ -293,3 +301,241 @@ def test_remove_contact_details_from_external_turns():
     body = net.requests[1].content.decode()
     assert "example.test" not in body and "123 Sample Road" not in body and "478" not in body
     assert "Yellow curry" in body
+
+
+@pytest.mark.parametrize(
+    ("model", "allowlist"),
+    [
+        ("gpt-4.1-nano-2025-04-14", ["gpt-4.1-mini-2025-04-14"]),
+        ("gpt-4.1-mini", ["gpt-4.1-mini"]),
+        ("gpt-4.1-mini-2025-04-14", []),
+        ("gpt-4.1-mini-2025-04-14", ["gpt-4.1-mini-2025-04-14", "*"]),
+    ],
+)
+def test_rejects_unapproved_or_unpinned_model_on_startup(monkeypatch, model, allowlist):
+    monkeypatch.setenv("OPENAI_MODEL", model)
+    monkeypatch.setenv("OPENAI_MODEL_ALLOWLIST", json.dumps(allowlist))
+    with pytest.raises(ValidationError):
+        config(**EXTERNAL)
+
+
+def test_registry_provider_request_and_result_share_the_selected_snapshot(monkeypatch):
+    net = FakeNetwork()
+    net.response_model = "gpt-4.1-nano-2025-04-14"
+    monkeypatch.setenv("OPENAI_MODEL", net.response_model)
+    monkeypatch.setenv("OPENAI_MODEL_ALLOWLIST", json.dumps([net.response_model]))
+    with net.client(**EXTERNAL) as client:
+        assert client.get("/internal/v1/agents").json()["model"] == net.response_model
+        result = events(client.post(STREAM, json=APPROVED))[1][1]
+    assert result["model"] == net.response_model
+    assert json.loads(net.requests[1].content)["model"] == net.response_model
+    assert json.loads(net.requests[1].content)["max_completion_tokens"] == 1000
+    assert len(net.requests) == 3
+    assert config().model == "deterministic-v1"
+
+
+def test_unexpected_provider_model_is_rejected_but_charged_once():
+    net = FakeNetwork()
+    net.response_model = "gpt-4.1-nano-2025-04-14"
+    with net.client(**EXTERNAL) as client:
+        sse = events(client.post(STREAM, json=APPROVED))
+    assert sse[1][1]["code"] == "INVALID_MODEL_OUTPUT"
+    assert len(net.requests) == 3
+    assert json.loads(net.requests[2].content) == {"inputTokens": 215, "outputTokens": 34}
+
+
+def test_no_implicit_local_profile(monkeypatch):
+    monkeypatch.delenv("APP_ENV", raising=False)
+    settings = Settings(java_to_ai_token=INBOUND, ai_to_java_token=OUTBOUND)
+    assert settings.app_env == "prod"
+    with TestClient(create_app(settings), headers=AUTH) as client:
+        assert client.get("/internal/v1/openapi.json").status_code == 404
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"java_to_ai_token": "local-" + INBOUND},
+        {"ai_to_java_token": "CHANGE_ME" + OUTBOUND},
+        {**EXTERNAL, "openai_api_key": "   "},
+        {**EXTERNAL, "openai_api_key": "abc\ndef"},
+    ],
+)
+def test_production_configuration_rejects_placeholder_secrets(options):
+    with pytest.raises(ValidationError):
+        config(app_env="prod", **options)
+
+
+@pytest.mark.parametrize(
+    ("status", "code"),
+    [(409, "DATA_CHANGED"), (401, "SESSION_REVOKED"), (403, "SOURCE_NOT_PERMITTED")],
+)
+def test_claim_codes_are_preserved_without_forwarding_sensitive_details(status, code):
+    class Rejected(FakeNetwork):
+        def __call__(self, request):
+            assert request.url.path == BASE + "/claim"
+            return httpx.Response(status, json={"code": code, "message": "private"})
+
+    with Rejected().client(**EXTERNAL) as client:
+        response = client.post(STREAM, json=APPROVED)
+    assert response.status_code == status
+    assert response.json() == {"code": code}
+
+
+class ProviderResponse(FakeNetwork):
+    def __init__(self, status, body):
+        super().__init__()
+        self.status = status
+        self.body = body
+
+    def __call__(self, request):
+        if request.url.host == "api.openai.com":
+            self.requests.append(request)
+            return httpx.Response(self.status, json=self.body)
+        return super().__call__(request)
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 429, 500, 503])
+def test_provider_errors_report_zero_only_on_explicit_rejection(status):
+    net = ProviderResponse(status, {"error": {"message": "private"}})
+    with net.client(**EXTERNAL) as client:
+        response = client.post(STREAM, json=APPROVED)
+    assert "private" not in response.text
+    assert events(response)[1][1]["code"] == "AI_TEMPORARILY_UNAVAILABLE"
+    if status < 500:
+        assert len(net.requests) == 3 and net.requests[2].url.path == BASE + "/usage"
+        assert json.loads(net.requests[2].content) == {"inputTokens": 0, "outputTokens": 0}
+    else:
+        assert len(net.requests) == 2
+
+
+@pytest.mark.parametrize("failure", [httpx.ConnectError, httpx.ConnectTimeout])
+def test_unreachable_provider_has_no_token_charge(failure):
+    net = FakeNetwork(failure=failure("private"))
+    with net.client(**EXTERNAL) as client:
+        response = client.post(STREAM, json=APPROVED)
+    assert events(response)[1][0] == "error" and "private" not in response.text
+    assert json.loads(net.requests[2].content) == {"inputTokens": 0, "outputTokens": 0}
+
+
+@pytest.mark.parametrize("tokens", [6150, 2147483647, -1, 2147483648, 1.5, True, "60", None])
+def test_report_actual_receipt_even_when_over_reservation(tokens):
+    net = ProviderResponse(
+        200, {"usage": {"prompt_tokens": tokens, "completion_tokens": 1150}, "choices": []}
+    )
+    with net.client(**EXTERNAL) as client:
+        response = client.post(STREAM, json=APPROVED)
+    assert events(response)[1][1]["code"] == "INVALID_MODEL_OUTPUT"
+    if type(tokens) is int and 0 <= tokens <= 2147483647:
+        assert json.loads(net.requests[2].content) == {"inputTokens": tokens, "outputTokens": 1150}
+    else:
+        assert len(net.requests) == 2
+
+
+@pytest.mark.parametrize(
+    "message", ["中" * 1333 + "a", '"' * 1000, "\\" * 1000, "\t" * 1333 + "a", "a@b." * 500]
+)
+def test_budget_accepts_boundary_messages_even_when_candidate_is_large(message):
+    net = FakeNetwork()
+    with net.client(**EXTERNAL) as client:
+        response = client.post(
+            STREAM,
+            json={
+                **APPROVED,
+                "message": message,
+                "candidates": [dict(APPROVED["candidates"][0], name="中" * 512)],
+            },
+        )
+    assert events(response)[1][0] == "result"
+    assert len(net.requests[1].content) + 256 <= 6000
+
+
+@pytest.mark.parametrize(
+    "message", ["中" * 1334, '"' * 1001, "\\" * 1001, "\n" * 1334, "\x01" * 572]
+)
+def test_message_budget_rejected_before_claim(message):
+    net = FakeNetwork()
+    with net.client() as client:
+        assert client.post(STREAM, json={**TURN, "message": message}).status_code == 422
+    assert not net.requests
+
+
+@pytest.mark.parametrize("before_inference", [True, False])
+def test_asgi_cancel_before_inference_or_disconnect_after_heartbeat(monkeypatch, before_inference):
+    from app import server
+
+    assert server.HEARTBEAT_SECONDS == 15
+    monkeypatch.setattr(server, "HEARTBEAT_SECONDS", 0.01)
+    net = FakeNetwork()
+    app = create_app(
+        config(ai_mock_barrier=True, ai_max_active_per_provider=1), httpx.MockTransport(net)
+    )
+
+    async def exercise():
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), headers=AUTH, base_url="http://api"
+            ) as client,
+        ):
+            disconnected = asyncio.Event()
+            sent = False
+
+            async def receive():
+                nonlocal sent
+                if not sent:
+                    sent = True
+                    return {"type": "http.request", "body": json.dumps(TURN).encode()}
+                await disconnected.wait()
+                return {"type": "http.disconnect"}
+
+            async def send(frame):
+                chunk = frame.get("body", b"")
+                if before_inference and chunk.startswith(b"event: status"):
+                    assert (await client.post(BASE + "/cancel")).json()["accepted"]
+                if chunk.startswith(b": heartbeat"):
+                    disconnected.set()
+
+            await app(
+                {
+                    "type": "http",
+                    "asgi": {"version": "3.0", "spec_version": "2.3"},
+                    "http_version": "1.1",
+                    "method": "POST",
+                    "scheme": "http",
+                    "path": STREAM,
+                    "query_string": b"",
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"authorization", AUTH["Authorization"].encode()),
+                    ],
+                },
+                receive,
+                send,
+            )
+            stats = (await client.get(MOCK)).json()
+            assert stats["active"] == 0
+            assert (await client.post(MOCK + "/reset")).is_success
+            if before_inference:
+                assert stats["started"] == 0
+                assert json.loads(net.requests[1].content) == {"inputTokens": 0, "outputTokens": 0}
+            else:
+                assert stats["started"] == 1 and disconnected.is_set()
+                assert len(net.requests) == 1
+
+    async def bounded():
+        async with asyncio.timeout(3):
+            await exercise()
+
+    asyncio.run(bounded())
+
+
+@pytest.mark.parametrize("status", [429, 500])
+def test_provider_error_with_actual_usage_preserves_receipt(status):
+    net = ProviderResponse(
+        status,
+        {"error": {"message": "private"}, "usage": {"prompt_tokens": 60, "completion_tokens": 3}},
+    )
+    with net.client(**EXTERNAL) as client:
+        assert events(client.post(STREAM, json=APPROVED))[1][0] == "error"
+    assert json.loads(net.requests[2].content) == {"inputTokens": 60, "outputTokens": 3}

@@ -23,7 +23,7 @@ from services.enrichment.tier1 import parse_day_intervals  # noqa: E402
 DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 FISH_MASK = re.compile(
     r"\b(?:avocado|inari|kappa|cucumber)\s+nigiri\b|鱼香|魚香|\byu\s*xiang\b|"
-    r"\bfish[- ]?flavou?r(?:ed)?\b|\bfish\s+fragrant\b|\bfish[- ]?free\b|\bno\s+fish\b|"
+    r"\bfish[- ]?flavou?r(?:ed)?\b|\bfish[-\s]+fragrant\b|\bfish[- ]?free\b|\bno\s+fish\b|"
     r"\b(?:vegan|vegetarian)\s+fish\b",
     re.I,
 )
@@ -103,10 +103,11 @@ def restaurants(conn):
         )
 
 
-def guard(facets, name):
-    """Legacy snapshots lack the fish fallback. Respect anti-pattern masks and never overwrite verified absences."""
-    masked_name = FISH_MASK.sub(" ", name or "")
-    if FISH.search(masked_name) and facets["allergen_fish"] not in POSITIVE:
+def guard(facets, name, *other_labels):
+    """Guard imported auto-facets. Apply masks per field so one label cannot negate another."""
+    if facets["allergen_fish"] not in POSITIVE and any(
+        FISH.search(FISH_MASK.sub(" ", label or "")) for label in (name, *other_labels)
+    ):
         facets["allergen_fish"] = "LIKELY_PRESENT"
     marine = ("allergen_fish", "allergen_crustacea", "allergen_mollusc")
     if facets["protein_seafood"] in {"PRESENT", "LIKELY_PRESENT"} and not any(facets[k] in POSITIVE for k in marine):
@@ -169,7 +170,7 @@ def offers(conn):
             check(row["tax_status"] == "INCLUSIVE" and cents and cents > 0, "Invalid all-inclusive price")
             check(Decimal(money(row["base_price"])) * 100 == cents, "Price and cents mirror disagree")
         facets = {k: row[k] for k in row.keys() if k.startswith(("allergen_", "protein_", "cert_"))}
-        guard(facets, row["name_original"] + " " + row["variant_key"])
+        guard(facets, row["name_original"], row["name_zh"], row["name_en"], row["variant_key"], row["variant_label"])
         condition = normalize_condition(
             row["price_condition"],
             row["variant_key"],

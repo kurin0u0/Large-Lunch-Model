@@ -1,0 +1,858 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>百模百味 · 前端原型（Opus）</title>
+<meta name="claude:search" content="选餐网站百模百味的可点击前端原型。可以在首页、搜索、门店详情、菜品详情、问小午聊天和注册页之间切换，并在桌面与手机视图间切换。暖白底、港湾蓝主色加樱粉点缀的漫画分格风格，底部有淡淡的悉尼线稿天际线，带一位原创看板娘角色。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&family=Noto+Serif+SC:wght@600;800&display=swap" rel="stylesheet">
+<style>
+:root{
+  --paper:#FFFAF4; --paper-2:#EEF5FB; --ink:#26324F; --ink-2:#4E5A75;
+  --primary:#3577BD; --primary-soft:#DCEAF8; --pink:#EF8FA6; --pink-soft:#FDE6EC; --sun:#F7C95C; --shadow:#BCD3EC; --matcha:#4F7A55; --matcha-soft:#DDEBDB;
+  --mustard:#8A6411; --mustard-soft:#F5E6BF; --line:#D5DFEA; --hair:#34466E;
+  --serif:"Noto Serif SC","Songti SC","STSong",serif;
+  --sans:"Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:#E4ECF4;color:var(--ink);font-family:var(--sans);font-size:15px;line-height:1.55}
+a{color:inherit}
+button,input,select,textarea{font:inherit;color:inherit}
+.num{font-variant-numeric:tabular-nums}
+
+/* ---------- 原型工具条（不属于产品 UI） ---------- */
+.proto{position:sticky;top:0;z-index:50;background:#2A2F3B;color:#F1EDE4;font-size:13px;padding:8px 16px;display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center}
+.proto b{font-weight:700;color:#F6DCCB;margin-right:4px}
+.proto a{color:#F1EDE4;text-decoration:none;padding:4px 8px;border-radius:4px;border:1px solid #4B5263}
+.proto a[aria-current="page"]{background:#F1EDE4;color:#2A2F3B}
+.proto select,.proto button{background:#3A4050;border:1px solid #5A6274;border-radius:4px;padding:3px 6px;color:#F1EDE4}
+.proto .sep{width:1px;height:20px;background:#4B5263}
+
+/* ---------- 设备外框 ---------- */
+.stage{padding:24px 16px 64px;display:flex;justify-content:center}
+.device{position:relative;width:100%;max-width:1280px;background:var(--paper);border:2px solid var(--ink);border-radius:16px;overflow:hidden;box-shadow:6px 6px 0 var(--shadow);transition:max-width .2s}
+body.phone .device{max-width:390px;border-radius:28px}
+
+/* ---------- 全局框架 ---------- */
+.topbar{display:flex;align-items:center;gap:20px;padding:12px 28px;border-bottom:2px solid var(--ink);background:var(--paper)}
+.logo{display:flex;align-items:center;gap:10px;text-decoration:none}
+.logo-mark{width:34px;height:34px;border:2px solid var(--ink);border-radius:6px;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;overflow:hidden;background:var(--paper)}
+.logo-mark i{border:1px solid var(--ink)}
+.logo-mark i:nth-child(1){background:var(--primary)}
+.logo-mark i:nth-child(4){background:var(--pink)}
+.logo-mark i:nth-child(2){background:var(--sun)}
+.logo-text{font-family:var(--serif);font-weight:800;font-size:20px;letter-spacing:.04em}
+.logo-sub{font-size:11px;color:var(--ink-2);letter-spacing:.08em;display:block;line-height:1}
+.nav{display:flex;gap:4px;margin-left:auto;align-items:center}
+.nav a{text-decoration:none;padding:8px 12px;border-radius:6px;font-weight:500;min-height:40px;display:inline-flex;align-items:center;gap:6px}
+.nav a:hover{background:var(--paper-2)}
+.nav a.on{background:var(--primary-soft);color:var(--ink)}
+.acct{width:40px;height:40px;border-radius:50%;border:2px solid var(--ink);display:grid;place-items:center;background:var(--paper-2);font-weight:700;text-decoration:none}
+
+.mode{display:inline-flex;border:2px solid var(--ink);border-radius:999px;padding:3px;background:var(--paper)}
+.mode label{position:relative}
+.mode input{position:absolute;opacity:0;inset:0;cursor:pointer}
+.mode span{display:inline-flex;align-items:center;gap:6px;padding:6px 16px;border-radius:999px;font-weight:700;min-height:34px;cursor:pointer}
+.mode input:checked + span{background:var(--primary);color:#fff}
+.mode input:focus-visible + span{outline:3px solid var(--ink);outline-offset:2px}
+
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 20px;border:2px solid var(--ink);border-radius:999px;background:var(--paper);font-weight:700;text-decoration:none;cursor:pointer;box-shadow:3px 3px 0 var(--shadow);transition:transform .08s,box-shadow .08s}
+.btn:active{transform:translate(3px,3px);box-shadow:0 0 0 var(--ink)}
+.btn.primary{background:var(--primary);color:#fff}
+.btn.ghost{box-shadow:none;border-color:var(--line)}
+.btn.sm{min-height:36px;padding:0 14px;font-size:14px;box-shadow:2px 2px 0 var(--shadow)}
+.card{background:#fff;border:2px solid var(--ink);border-radius:14px;box-shadow:4px 4px 0 var(--shadow)}
+.chip{display:inline-flex;align-items:center;gap:6px;border:1.5px solid var(--ink);border-radius:999px;padding:3px 12px;font-size:13px;background:#fff;font-weight:500}
+.chip.on{background:var(--primary-soft);border-color:var(--primary)}
+.chip button{border:0;background:none;padding:0 0 0 2px;cursor:pointer;font-size:15px;line-height:1}
+.tag{display:inline-block;font-size:12px;padding:1px 8px;border-radius:4px;background:var(--paper-2);color:var(--ink-2);border:1px solid var(--line)}
+.st{display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:700;padding:1px 8px;border-radius:4px}
+.st.ok{background:var(--matcha-soft);color:#2F5535}
+.st.maybe{background:var(--mustard-soft);color:#6B4D0A}
+.st.unk{background:#ECE8E1;color:var(--ink-2)}
+.st.ai{background:var(--pink-soft);color:#9A2F4F}
+.src{font-size:12px;color:var(--ink-2)}
+.price{font-weight:700;color:var(--primary);font-variant-numeric:tabular-nums}
+.muted{color:var(--ink-2)}
+.h-serif{font-family:var(--serif);font-weight:800;letter-spacing:.02em}
+.tone{background-color:var(--paper-2);background-image:radial-gradient(rgba(53,119,189,.13) 1px,transparent 1.2px);background-size:8px 8px}
+.ico{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}
+
+.screen{display:none}
+.screen.on{display:block}
+.wrap{max-width:1180px;margin:0 auto;padding:28px}
+.foot{border-top:2px solid var(--ink);padding:16px 28px;font-size:12px;color:var(--ink-2);display:flex;gap:16px;flex-wrap:wrap;justify-content:space-between;background:var(--paper-2)}
+.tabbar{display:none}
+.sample{font-size:12px;color:var(--ink-2);background:var(--mustard-soft);border-bottom:1px solid var(--line);padding:4px 28px}
+
+/* ---------- 首页 ---------- */
+.hero{display:grid;grid-template-columns:1.25fr 1fr;gap:24px;align-items:center;padding:36px 28px 12px;max-width:1180px;margin:0 auto}
+.hero h1{font-size:44px;line-height:1.2;margin:14px 0 10px}
+.hero h1 em{font-style:normal;color:var(--primary)}
+.search{display:flex;gap:0;border:2px solid var(--ink);border-radius:999px;background:#fff;box-shadow:3px 3px 0 var(--shadow);overflow:hidden;margin-top:18px}
+.search select{border:0;border-right:2px solid var(--ink);background:var(--paper-2);padding:0 10px 0 16px;font-weight:700}
+.search input{flex:1;border:0;padding:12px 14px;min-width:0;outline:none}
+.search button{border:0;border-left:2px solid var(--ink);background:var(--primary);color:#fff;padding:0 20px;font-weight:700;cursor:pointer}
+.quick{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.mascot-box{position:relative;border:2px solid var(--ink);border-radius:20px;background:var(--paper-2);aspect-ratio:5/5.2;max-height:440px;overflow:hidden}
+.mascot-box .mascot{position:absolute;bottom:0;left:50%;transform:translateX(-50%);height:96%;width:auto}
+.bubble{position:absolute;background:#fff;border:2px solid var(--ink);border-radius:14px;padding:10px 14px;font-size:14px;font-weight:500;box-shadow:2px 2px 0 var(--shadow);max-width:62%}
+.bubble::after{content:"";position:absolute;width:14px;height:14px;background:#fff;border-right:2px solid var(--ink);border-bottom:2px solid var(--ink)}
+.hero .bubble{top:18px;left:16px}
+.hero .bubble::after{bottom:-9px;right:36px;transform:rotate(45deg)}
+.entries{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;max-width:1180px;margin:0 auto;padding:20px 28px 36px}
+.entry{padding:18px;text-decoration:none;display:flex;flex-direction:column;gap:6px}
+.entry h3{margin:0;font-size:18px}
+.entry .k{align-self:flex-start;font-size:12px;font-weight:700;color:#9A2F4F;background:var(--pink-soft);border-radius:999px;padding:1px 10px}
+.coverage{max-width:1180px;margin:0 auto;padding:0 28px 32px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:13px;color:var(--ink-2)}
+
+/* ---------- 搜索 ---------- */
+.search-layout{display:grid;grid-template-columns:260px minmax(0,1fr);gap:24px}
+.filters{padding:18px;align-self:start}
+.filters h4{margin:16px 0 8px;font-size:13px;letter-spacing:.08em;color:var(--ink-2)}
+.filters h4:first-child{margin-top:0}
+.filters label{display:flex;gap:8px;align-items:center;min-height:32px;font-size:14px}
+.filters input[type=checkbox]{width:18px;height:18px;accent-color:var(--primary)}
+.filters input[type=range]{width:100%;accent-color:var(--primary)}
+.tabs{display:flex;gap:0;border-bottom:2px solid var(--ink);margin-bottom:14px}
+.tabs a{padding:10px 18px;text-decoration:none;font-weight:700;border:2px solid transparent;border-bottom:0;border-radius:6px 6px 0 0;margin-bottom:-2px}
+.tabs a.on{border-color:var(--ink);background:var(--paper)}
+.result{padding:16px 18px;display:grid;grid-template-columns:72px minmax(0,1fr) auto;gap:16px;align-items:start;margin-bottom:14px;text-decoration:none}
+.thumb{width:72px;height:72px;border:2px solid var(--ink);border-radius:14px;display:grid;place-items:center;font-family:var(--serif);font-weight:800;font-size:24px}
+.result h3{margin:0 0 2px;font-size:17px}
+.meta{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;font-size:13px;color:var(--ink-2)}
+.match{margin-top:8px;font-size:13px;background:var(--paper-2);border-radius:4px;padding:6px 10px;border:1px dashed var(--line)}
+
+/* ---------- 门店详情 ---------- */
+.crumb{font-size:13px;color:var(--ink-2);margin-bottom:10px}
+.crumb a{text-decoration:none;border-bottom:1px solid var(--line)}
+.store-head{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px;align-items:end;padding-bottom:18px;border-bottom:2px solid var(--ink);margin-bottom:22px}
+.store-head h1{margin:0;font-size:34px;line-height:1.2}
+.two{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:24px}
+.ai-card{padding:18px;position:relative;background:var(--paper)}
+.ai-card .avatar{position:absolute;top:-22px;right:14px;width:56px;height:56px;border-radius:50%;border:2px solid var(--ink);background:var(--paper-2);overflow:hidden}
+.ai-card .avatar svg{width:120%;height:auto;margin:-2px 0 0 -10%}
+.menu-item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;padding:12px 0;border-bottom:1px solid var(--line);text-decoration:none}
+.menu-item:last-child{border-bottom:0}
+.menu-item b{font-size:15px}
+.cats{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}
+.facts dt{font-size:12px;color:var(--ink-2);margin-top:10px}
+.facts dd{margin:2px 0 0;font-weight:500}
+
+/* ---------- 菜品详情 ---------- */
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:12px;letter-spacing:.06em;color:var(--ink-2);font-weight:700;background:var(--paper-2)}
+.tbl{overflow-x:auto}
+.allergen{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.allergen > div{padding:12px;border:1.5px solid var(--line);border-radius:12px;background:#fff}
+.allergen h4{margin:0 0 8px;font-size:14px}
+.allergen ul{margin:0;padding-left:18px;font-size:14px}
+.warn{display:flex;gap:10px;align-items:flex-start;padding:10px 14px;border:2px solid var(--ink);border-radius:12px;background:var(--mustard-soft);font-size:14px;margin:14px 0}
+
+/* ---------- 聊天 ---------- */
+.chat{display:grid;grid-template-columns:300px minmax(0,1fr);min-height:720px}
+.side{border-right:2px solid var(--ink);background:var(--paper-2);display:flex;flex-direction:column}
+.side .stagebox{position:relative;height:360px;border-bottom:2px solid var(--ink);overflow:hidden}
+.side .stagebox .mascot{position:absolute;bottom:0;left:50%;transform:translateX(-50%);height:100%;width:auto}
+.side .who{padding:14px 18px}
+.side .who h3{margin:0;font-size:20px}
+.side .state-line{font-size:13px;color:var(--ink-2);margin-top:4px}
+.hist{padding:0 18px 18px;font-size:14px}
+.hist a{display:block;padding:8px 10px;border-radius:6px;text-decoration:none}
+.hist a.on{background:#fff;border:1.5px solid var(--ink)}
+.main{display:flex;flex-direction:column;min-width:0}
+.conds{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 22px;border-bottom:2px solid var(--ink);background:#fff}
+.conds .lbl{font-size:12px;font-weight:700;letter-spacing:.08em;color:var(--ink-2);margin-right:2px}
+.msgs{flex:1;padding:22px;display:flex;flex-direction:column;gap:16px}
+.msg{max-width:78%;padding:10px 14px;border:2px solid var(--ink);border-radius:16px;background:#fff;font-size:15px}
+.msg.me{align-self:flex-end;background:var(--primary);color:#fff;border-radius:16px 16px 4px 16px}
+.msg.ai{align-self:flex-start;border-radius:16px 16px 16px 4px}
+.msg .by{font-size:12px;font-weight:700;color:#B23A62;margin-bottom:2px}
+.delta{color:var(--ink-2)}
+.typing i{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--ink-2);margin-right:4px;animation:blink 1.2s infinite}
+.typing i:nth-child(2){animation-delay:.2s}.typing i:nth-child(3){animation-delay:.4s}
+@keyframes blink{0%,80%,100%{opacity:.25}40%{opacity:1}}
+.recs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-self:stretch}
+.rec{padding:14px 16px;display:flex;flex-direction:column;gap:6px}
+.rec .top{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.rec h4{margin:0;font-size:16px}
+.rec .why{font-size:14px;background:var(--paper-2);border-radius:4px;padding:6px 10px}
+.rec .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:4px}
+.notice{align-self:stretch;display:flex;gap:14px;align-items:flex-start;padding:14px 16px;border:2px solid var(--ink);border-radius:14px;background:#fff;box-shadow:4px 4px 0 var(--shadow)}
+.notice.err{background:var(--pink-soft)}
+.notice h4{margin:0 0 4px;font-size:16px}
+.notice p{margin:0 0 10px;font-size:14px}
+.notice .acts{display:flex;gap:8px;flex-wrap:wrap}
+.composer{border-top:2px solid var(--ink);padding:14px 22px;background:#fff}
+.composer .row{display:flex;gap:10px;align-items:flex-end}
+.composer textarea{flex:1;resize:none;border:2px solid var(--ink);border-radius:16px;padding:10px 12px;min-height:48px;background:var(--paper)}
+.composer .hint{display:flex;justify-content:space-between;font-size:12px;color:var(--ink-2);margin-top:6px;gap:12px;flex-wrap:wrap}
+.turnstile{display:flex;align-items:center;gap:10px;border:1.5px solid var(--line);border-radius:10px;padding:8px 12px;font-size:13px;background:var(--paper);margin-bottom:10px}
+.turnstile .box{width:22px;height:22px;border:2px solid var(--ink-2);border-radius:4px;background:#fff}
+
+/* ---------- 登录 ---------- */
+.auth{display:grid;grid-template-columns:1fr 1fr;min-height:640px}
+.auth .art{border-right:2px solid var(--ink);position:relative;overflow:hidden}
+.auth .art .mascot{position:absolute;bottom:0;left:50%;transform:translateX(-50%);height:88%;width:auto}
+.auth .art .bubble{top:28px;left:28px}
+.auth .art .bubble::after{bottom:-9px;right:40px;transform:rotate(45deg)}
+.auth form{padding:48px;max-width:460px;width:100%;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+.auth h1{margin:0 0 4px;font-size:30px}
+.field label{display:block;font-size:13px;font-weight:700;margin-bottom:4px}
+.field input{width:100%;border:2px solid var(--ink);border-radius:10px;padding:10px 12px;background:#fff;min-height:44px}
+.otp{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
+.otp input{text-align:center;font-size:20px;font-weight:700;padding:8px 0}
+.steps{display:flex;gap:8px;font-size:12px;color:var(--ink-2)}
+.steps span{padding:2px 10px;border-radius:999px;border:1.5px solid var(--line)}
+.steps span.on{border-color:var(--ink);color:var(--ink);font-weight:700;background:var(--primary-soft)}
+
+/* ---------- 看板娘 SVG 状态 ---------- */
+.mascot .st{display:none}
+.mascot[data-state="idle"] .st-idle,
+.mascot[data-state="thinking"] .st-thinking,
+.mascot[data-state="speaking"] .st-speaking,
+.mascot[data-state="error"] .st-error{display:inline}
+.mascot[data-state="idle"] .eyes-open{animation:wink 4.2s infinite}
+.mascot[data-state="speaking"] .mouth-talk{animation:talk .36s infinite alternate}
+@keyframes wink{0%,94%,100%{transform:scaleY(1)}97%{transform:scaleY(.1)}}
+@keyframes talk{from{transform:scaleY(.45)}to{transform:scaleY(1)}}
+.eyes-open{transform-origin:150px 152px;transform-box:view-box}
+.mouth-talk{transform-origin:150px 190px;transform-box:view-box}
+@media (prefers-reduced-motion: reduce){
+  .mascot .eyes-open,.mascot .mouth-talk,.typing i{animation:none}
+}
+
+
+/* ---------- 悉尼背景线稿 ---------- */
+.sydney{display:block;width:100%;height:140px;opacity:.28;pointer-events:none}
+.sydney-strip{padding:0 28px;margin-top:8px}
+.mascot-box .sydney,.stagebox .sydney,.auth .art .sydney{position:absolute;left:0;right:0;bottom:6px;width:100%;height:auto;opacity:.32;transform:none}
+body.phone .sydney-strip{padding:0 8px}
+#s-chat.on ~ .sydney-strip,#s-login.on ~ .sydney-strip{display:none}
+body.phone .sydney-strip .sydney{height:64px}
+
+/* ---------- 手机 ---------- */
+body.phone .topbar{padding:10px 14px;gap:10px}
+body.phone .logo-sub,body.phone .nav a.txt{display:none}
+body.phone .nav{gap:2px}
+body.phone .mode span{padding:5px 10px;font-size:14px}
+body.phone .logo-text{font-size:17px}
+body.phone .sample{padding:4px 14px}
+body.phone .hero{grid-template-columns:1fr;padding:18px 14px 4px}
+body.phone .hero h1{font-size:30px}
+body.phone .hero .mascot-box{order:-1;aspect-ratio:auto;height:230px}
+body.phone .hero .bubble{max-width:52%;font-size:13px;top:auto;bottom:16px;left:12px}
+body.phone .hero .bubble::after{bottom:auto;top:18px;right:-9px;transform:rotate(-45deg)}
+body.phone .hero .mascot-box .mascot{left:70%}
+body.phone .entries{grid-template-columns:1fr;padding:14px}
+body.phone .coverage{padding:0 14px 20px}
+body.phone .wrap{padding:16px 14px}
+body.phone .search-layout,body.phone .two{grid-template-columns:1fr}
+body.phone .filters{display:none}
+body.phone .mobile-filter{display:flex}
+body.phone .result{grid-template-columns:52px minmax(0,1fr);gap:12px}
+body.phone .result .thumb{width:52px;height:52px;font-size:18px}
+body.phone .result .go{grid-column:2}
+body.phone .store-head{grid-template-columns:1fr}
+body.phone .store-head h1{font-size:26px}
+body.phone .allergen{grid-template-columns:1fr}
+body.phone .chat{grid-template-columns:1fr;min-height:0}
+body.phone .side{display:none}
+body.phone .mini-who{display:flex}
+body.phone .msgs{padding:14px}
+body.phone .msg{max-width:90%}
+body.phone .recs{grid-template-columns:1fr}
+body.phone .conds{padding:10px 14px}
+body.phone .composer{padding:10px 14px}
+body.phone .auth{grid-template-columns:1fr}
+body.phone .auth .art{display:none}
+body.phone .auth form{padding:24px 16px}
+body.phone .tabbar{display:grid;grid-template-columns:repeat(4,1fr);border-top:2px solid var(--ink);background:var(--paper)}
+body.phone .tabbar a{display:flex;flex-direction:column;align-items:center;gap:2px;padding:8px 0;font-size:11px;font-weight:700;text-decoration:none;min-height:52px}
+body.phone .tabbar a.on{color:var(--primary)}
+body.phone .foot{display:none}
+body.phone .nav .hide-phone{display:none}
+.mobile-filter{display:none;gap:8px;overflow-x:auto;padding-bottom:6px;margin-bottom:10px}
+.mini-who{display:none;align-items:center;gap:10px;padding:10px 14px;border-bottom:2px solid var(--ink);background:var(--paper-2)}
+.mini-who .av{width:48px;height:48px;border-radius:50%;border:2px solid var(--ink);overflow:hidden;background:#fff;flex:none}
+.mini-who .av svg{width:120%;height:auto;margin:-2px 0 0 -10%}
+</style>
+</head>
+<body>
+
+<!-- 原型导航：只用于演示，不属于产品 -->
+<nav class="proto" aria-label="原型导航">
+  <b>原型导航</b>
+  <a href="#home">首页</a>
+  <a href="#search">搜索</a>
+  <a href="#store">门店详情</a>
+  <a href="#dish">菜品详情</a>
+  <a href="#chat">问小午</a>
+  <a href="#login">登录 / 注册</a>
+  <span class="sep"></span>
+  <label>聊天状态
+    <select id="chatState" aria-label="聊天状态">
+      <option value="result">result：推荐卡片</option>
+      <option value="thinking">thinking：正在查目录</option>
+      <option value="speaking">speaking：逐字说明</option>
+      <option value="empty">empty：没有候选</option>
+      <option value="cancelled">cancelled：已停止</option>
+      <option value="changed">data-changed：菜单已变</option>
+      <option value="login">login-required：需要登录</option>
+      <option value="verify">verification-required：人机验证</option>
+      <option value="challenge">challenge-failed：验证失败</option>
+      <option value="quota">quota-exceeded：额度用完</option>
+      <option value="busy">busy：系统繁忙</option>
+    </select>
+  </label>
+  <span class="sep"></span>
+  <button id="devBtn" type="button">切到手机 390px</button>
+</nav>
+
+<!-- 悉尼线稿：歌剧院、海港大桥、悉尼塔、蓝花楹（装饰，低透明度） -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="sydney" viewBox="0 0 1200 160">
+    <g fill="none" stroke="#3577BD" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <!-- 城市与悉尼塔 -->
+      <path d="M30 150 V112 H62 V150 M70 150 V96 H100 V150 M108 150 V120 H134 V150 M190 150 V104 H222 V150 M230 150 V126 H254 V150"/>
+      <path d="M162 150 V40 M156 40 h12 M150 34 h24 l-4 -12 h-16 z M162 22 V8"/>
+      <!-- 歌剧院 -->
+      <path d="M300 136 H540 L530 150 H310 Z"/>
+      <path d="M318 136 C330 96 360 70 398 62 C384 88 380 112 384 136"/>
+      <path d="M372 136 C386 104 412 84 446 78 C432 100 428 118 432 136"/>
+      <path d="M424 136 C436 112 458 96 486 92 C474 108 472 122 476 136"/>
+      <path d="M468 136 C478 118 494 108 514 106 C506 118 506 128 508 136"/>
+      <!-- 海港大桥 -->
+      <path d="M600 104 H1050"/>
+      <path d="M648 104 C720 18 930 18 1002 104"/>
+      <path d="M662 104 C730 40 920 40 988 104"/>
+      <path d="M700 104 V66 M740 104 V48 M780 104 V38 M825 104 V34 M870 104 V38 M910 104 V48 M950 104 V66"/>
+      <path d="M622 150 V80 H648 V150 M1002 150 V80 H1028 V150"/>
+      <!-- 海鸥 -->
+      <path d="M560 40 q7 -7 14 0 q7 -7 14 0 M1080 26 q5 -5 10 0 q5 -5 10 0"/>
+      <!-- 海面 -->
+      <path d="M0 154 q15 -6 30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0"/>
+      <!-- 蓝花楹树干 -->
+      <path d="M1130 150 V112 M1130 124 l-14 -12 M1130 120 l14 -14"/>
+    </g>
+    <g fill="#A98BDA" opacity=".55">
+      <circle cx="1112" cy="104" r="12"/><circle cx="1130" cy="94" r="15"/><circle cx="1150" cy="104" r="12"/><circle cx="1122" cy="112" r="9"/><circle cx="1142" cy="114" r="9"/>
+    </g>
+  </symbol>
+</svg>
+
+<!-- 看板娘「小午」SVG 模板（原创占位稿） -->
+<template id="mascotTpl">
+<svg class="mascot" data-state="idle" viewBox="0 0 300 360" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <g stroke="#1E2638" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round">
+    <!-- 后发 -->
+    <path d="M78 140 C70 80 110 48 152 48 C200 48 234 84 226 146 C224 176 230 206 236 222 C214 230 196 222 190 214 L112 214 C104 224 84 230 66 222 C74 202 80 176 78 140Z" fill="#34466E"/>
+    <!-- 身体：衬衫 -->
+    <path d="M60 360 C62 300 88 262 126 250 L174 250 C212 262 238 300 240 360Z" fill="#FFFFFF"/>
+    <!-- 围裙 -->
+    <path d="M96 360 L104 286 C118 280 132 278 150 278 C168 278 182 280 196 286 L204 360Z" fill="#4A78B0"/>
+    <path d="M104 286 L122 254 M196 286 L178 254" fill="none" stroke-width="5" stroke="#4A78B0"/>
+    <!-- 口袋与小票 -->
+    <rect x="160" y="316" width="34" height="30" rx="3" fill="#3D6699"/>
+    <path d="M166 318 L166 294 L190 296 L188 318" fill="#FBF7EF"/>
+    <path d="M170 302 H184 M170 308 H182" stroke-width="1.4"/>
+    <!-- 名牌 -->
+    <rect x="112" y="300" width="36" height="18" rx="3" fill="#FBF7EF"/>
+    <text x="130" y="313.5" text-anchor="middle" font-family="Georgia,serif" font-size="11" font-weight="700" fill="#1E2638" stroke="none">LLM</text>
+    <!-- 脖子 -->
+    <path d="M134 222 L134 252 C140 258 160 258 166 252 L166 222Z" fill="#F7D9C6"/>
+    <path d="M134 238 C142 244 158 244 166 238" fill="none" stroke-width="1.4" stroke="#D8A88E"/>
+    <!-- 领子与领结 -->
+    <path d="M126 250 L150 266 L174 250 L168 244 L150 256 L132 244Z" fill="#FFFFFF"/>
+    <path d="M138 262 L150 268 L138 276Z M162 262 L150 268 L162 276Z" fill="#EF8FA6"/>
+    <circle cx="150" cy="268" r="3.4" fill="#EF8FA6"/>
+    <!-- 脸 -->
+    <path d="M96 140 C96 100 120 80 150 80 C180 80 204 100 204 140 C204 178 182 214 150 220 C118 214 96 178 96 140Z" fill="#FCE6D6"/>
+    <!-- 耳 -->
+    <path d="M98 150 C90 148 88 166 100 172" fill="#F7D9C6"/>
+    <path d="M202 150 C210 148 212 166 200 172" fill="#F7D9C6"/>
+    <!-- 刘海 -->
+    <path d="M90 146 C86 92 118 60 154 62 C192 64 218 96 210 148 C204 128 196 112 186 104 C184 118 176 128 166 132 C168 120 164 108 158 102 C150 118 134 128 118 130 C124 122 126 112 126 104 C116 114 104 128 90 146Z" fill="#34466E"/>
+    <!-- 柿色挑染 -->
+    <path d="M158 102 C162 112 166 122 166 132 C172 124 176 116 176 106 C170 100 164 98 158 102Z" fill="#8CC0EC" stroke-width="1.6"/>
+    <!-- 便当盒发夹 -->
+    <g transform="rotate(-14 104 108)">
+      <rect x="88" y="98" width="30" height="18" rx="3" fill="#FBF7EF"/>
+      <path d="M103 98 V116 M88 107 H103" stroke-width="1.6"/>
+      <rect x="104" y="100" width="12" height="14" rx="1" fill="#EF8FA6" stroke-width="1.2"/>
+    </g>
+    <!-- 筷子发簪 -->
+    <path d="M206 92 L240 58" stroke="#B88A55" stroke-width="5"/>
+    <path d="M212 98 L246 66" stroke="#B88A55" stroke-width="5"/>
+    <path d="M238 60 L244 54 M244 68 L250 62" stroke="#EF8FA6" stroke-width="5"/>
+    <!-- 腮红 -->
+    <ellipse cx="120" cy="178" rx="10" ry="4.5" fill="#F6B3C2" stroke="none" opacity=".7"/>
+    <ellipse cx="180" cy="178" rx="10" ry="4.5" fill="#F6B3C2" stroke="none" opacity=".7"/>
+    <!-- 眉 -->
+    <g class="st st-idle st-speaking"><path d="M114 136 C120 132 130 132 136 135 M164 135 C170 132 180 132 186 136" fill="none" stroke-width="2.2"/></g>
+    <g class="st st-thinking"><path d="M114 132 C120 128 130 129 136 133 M164 131 C170 127 180 127 186 131" fill="none" stroke-width="2.2"/></g>
+    <g class="st st-error"><path d="M114 132 C122 136 130 138 136 138 M164 138 C170 138 178 136 186 132" fill="none" stroke-width="2.2"/></g>
+  </g>
+
+  <!-- 眼：idle / speaking -->
+  <g class="st st-idle st-speaking">
+    <g class="eyes-open">
+      <g stroke="#1E2638" stroke-width="2.4" stroke-linecap="round">
+        <ellipse cx="126" cy="156" rx="11" ry="13.5" fill="#FFFFFF"/>
+        <ellipse cx="174" cy="156" rx="11" ry="13.5" fill="#FFFFFF"/>
+      </g>
+      <ellipse cx="127" cy="158" rx="8" ry="10.5" fill="#3F70AE"/>
+      <ellipse cx="173" cy="158" rx="8" ry="10.5" fill="#3F70AE"/>
+      <ellipse cx="127" cy="160" rx="4.2" ry="5.8" fill="#1E2638"/>
+      <ellipse cx="173" cy="160" rx="4.2" ry="5.8" fill="#1E2638"/>
+      <circle cx="123.5" cy="153" r="2.8" fill="#FFFFFF"/>
+      <circle cx="169.5" cy="153" r="2.8" fill="#FFFFFF"/>
+      <path d="M113 146 C120 140 132 140 139 146 M161 146 C168 140 180 140 187 146" fill="none" stroke="#1E2638" stroke-width="3.6" stroke-linecap="round"/>
+    </g>
+  </g>
+  <!-- 眼：thinking（视线上移） -->
+  <g class="st st-thinking">
+    <g stroke="#1E2638" stroke-width="2.4"><ellipse cx="126" cy="156" rx="11" ry="12.5" fill="#FFFFFF"/><ellipse cx="174" cy="156" rx="11" ry="12.5" fill="#FFFFFF"/></g>
+    <ellipse cx="130" cy="151" rx="7.5" ry="9" fill="#3F70AE"/><ellipse cx="178" cy="151" rx="7.5" ry="9" fill="#3F70AE"/>
+    <ellipse cx="131" cy="150" rx="3.8" ry="5" fill="#1E2638"/><ellipse cx="179" cy="150" rx="3.8" ry="5" fill="#1E2638"/>
+    <circle cx="127.5" cy="147" r="2.4" fill="#FFF"/><circle cx="175.5" cy="147" r="2.4" fill="#FFF"/>
+    <path d="M113 147 C120 141 132 141 139 147 M161 147 C168 141 180 141 187 147" fill="none" stroke="#1E2638" stroke-width="3.6" stroke-linecap="round"/>
+    <g fill="#FFFFFF" stroke="#1E2638" stroke-width="2">
+      <rect x="214" y="70" width="58" height="30" rx="15"/>
+      <circle cx="208" cy="108" r="5"/>
+    </g>
+    <g fill="#1E2638"><circle cx="230" cy="85" r="3"/><circle cx="243" cy="85" r="3"/><circle cx="256" cy="85" r="3"/></g>
+  </g>
+  <!-- 眼：error（> < 冒汗） -->
+  <g class="st st-error" fill="none" stroke="#1E2638" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M116 150 L132 157 L116 164"/>
+    <path d="M184 150 L168 157 L184 164"/>
+    <path d="M214 112 C206 124 206 132 214 134 C222 132 222 124 214 112Z" fill="#CFE3F2" stroke-width="2"/>
+  </g>
+
+  <!-- 嘴 -->
+  <g class="st st-idle" fill="none" stroke="#1E2638" stroke-width="2.4" stroke-linecap="round"><path d="M142 190 C147 194 153 194 158 190"/></g>
+  <g class="st st-thinking" fill="none" stroke="#1E2638" stroke-width="2.4" stroke-linecap="round"><path d="M144 192 H156"/></g>
+  <g class="st st-speaking"><path class="mouth-talk" d="M141 186 C145 198 155 198 159 186 Z" fill="#D9677F" stroke="#1E2638" stroke-width="2.2" stroke-linejoin="round"/></g>
+  <g class="st st-error" fill="#FFFFFF" stroke="#1E2638" stroke-width="2.2" stroke-linejoin="round"><path d="M140 194 L145 189 L150 194 L155 189 L160 194"/></g>
+</svg>
+</template>
+
+<div class="stage">
+<div class="device" id="device">
+
+  <!-- 顶栏 -->
+  <header class="topbar">
+    <a class="logo" href="#home" aria-label="百模百味 首页">
+      <span class="logo-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      <span><span class="logo-text">百模百味</span><span class="logo-sub">LARGE LUNCH MODEL</span></span>
+    </a>
+    <div class="mode" role="radiogroup" aria-label="就餐方式">
+      <label><input type="radio" name="mode" value="dine_in" checked><span>堂食</span></label>
+      <label><input type="radio" name="mode" value="delivery"><span>外卖</span></label>
+    </div>
+    <nav class="nav" aria-label="主导航">
+      <a class="txt hide-phone" href="#search" data-nav="search">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>搜索</a>
+      <a class="txt hide-phone" href="#chat" data-nav="chat">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v10H10l-4 4v-4H5z"/></svg>问小午</a>
+      <a class="acct" href="#login" aria-label="账号：文">文</a>
+    </nav>
+  </header>
+  <div class="sample">原型示例数据：门店、菜品、价格均为虚构，仅用于演示布局。</div>
+
+  <!-- ==================== 首页 ==================== -->
+  <section class="screen" id="s-home" aria-label="首页">
+    <div class="hero">
+      <div>
+        <span class="tag">Kingsford · Kensington · 已收录 47 家门店</span>
+        <h1 class="h-serif">今天中午吃什么？<br><em>先说预算。</em></h1>
+        <p class="muted" style="margin:0;max-width:34em">每个价格都带来源和更新时间。不确定的，我们写“未知”，不替你猜。</p>
+        <form class="search" role="search" onsubmit="location.hash='search';return false">
+          <label class="sr" for="qType" style="position:absolute;left:-9999px">搜索类型</label>
+          <select id="qType"><option>菜品</option><option>门店</option></select>
+          <label for="q" style="position:absolute;left:-9999px">关键词</label>
+          <input id="q" placeholder="拉面、bánh mì、咖喱……" value="">
+          <button type="submit">搜索</button>
+        </form>
+        <div class="quick">
+          <span class="chip on">区域：Kingsford <button type="button" aria-label="移除区域">×</button></span>
+          <span class="chip">菜品小计 ≤ AUD 18</span>
+          <span class="chip">不含花生</span>
+          <a class="btn sm" href="#chat" style="margin-left:auto">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v10H10l-4 4v-4H5z"/></svg>让小午帮我挑</a>
+        </div>
+      </div>
+      <div class="mascot-box tone">
+        <svg class="sydney" viewBox="0 0 1200 160" preserveAspectRatio="xMidYMax meet" aria-hidden="true"><use href="#sydney"/></svg>
+        <div class="mascot-slot" data-state="idle"></div>
+        <div class="bubble">我是小午。资料里没有的价格，我编不出来。</div>
+      </div>
+    </div>
+    <div class="entries">
+      <a class="card entry" href="#search"><span class="k">堂食</span><h3>走路 10 分钟内</h3><span class="muted">按直线距离排序，需要你主动开启定位或选一个参考点。</span></a>
+      <a class="card entry" href="#search"><span class="k">外卖</span><h3>平台上能点的</h3><span class="muted">只列有已核验平台链接的门店，配送费另计。</span></a>
+      <a class="card entry" href="#search"><span class="k">预算</span><h3>AUD 15 以内的菜</h3><span class="muted">按菜品小计计算，会员价和未知价不算进去。</span></a>
+    </div>
+    <div class="coverage">
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6-5.4-6-11a6 6 0 0112 0c0 5.6-6 11-6 11z"/><circle cx="12" cy="10" r="2.2"/></svg>
+      数据覆盖：Kingsford、Kensington、Randwick（部分）。目录最近发布：2026-12-18。
+    </div>
+  </section>
+
+  <!-- ==================== 搜索 ==================== -->
+  <section class="screen" id="s-search" aria-label="搜索结果">
+    <div class="wrap">
+      <div class="tabs" role="tablist">
+        <a class="on" href="#search" role="tab" aria-selected="true">门店 · 12</a>
+        <a href="#search" role="tab" aria-selected="false">菜品 · 38</a>
+      </div>
+      <div class="mobile-filter">
+        <span class="chip">筛选 · 3</span><span class="chip on">Kingsford</span><span class="chip on">≤ AUD 18</span><span class="chip on">不含花生</span>
+      </div>
+      <div class="search-layout">
+        <aside class="card filters" aria-label="筛选">
+          <h4>区域</h4>
+          <label><input type="checkbox" checked> Kingsford</label>
+          <label><input type="checkbox"> Kensington</label>
+          <label><input type="checkbox"> Randwick（部分）</label>
+          <h4>门店类型</h4>
+          <label><input type="checkbox"> 餐厅</label>
+          <label><input type="checkbox"> 咖啡馆</label>
+          <label><input type="checkbox"> 面包店</label>
+          <h4>菜系</h4>
+          <label><input type="checkbox" checked> 日式</label>
+          <label><input type="checkbox"> 中式</label>
+          <label><input type="checkbox"> 越南</label>
+          <h4>菜品小计上限</h4>
+          <input type="range" min="8" max="40" value="18" aria-label="菜品小计上限">
+          <div class="num" style="font-size:13px">AUD 18.00 · 配送费另计</div>
+          <h4>排除食材（有资料的才筛）</h4>
+          <label><input type="checkbox" checked> 花生</label>
+          <label><input type="checkbox"> 甲壳类</label>
+          <label><input type="checkbox"> 麸质</label>
+        </aside>
+        <div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:14px">
+            <span class="chip on">Kingsford <button type="button" aria-label="移除">×</button></span>
+            <span class="chip on">日式 <button type="button" aria-label="移除">×</button></span>
+            <span class="chip on">菜品小计 ≤ AUD 18 <button type="button" aria-label="移除">×</button></span>
+            <span class="chip on">不含花生 <button type="button" aria-label="移除">×</button></span>
+            <span class="src" style="margin-left:auto">排序：距离（参考点：UNSW 正门，直线）</span>
+          </div>
+
+          <a class="card result" href="#store">
+            <div class="thumb" style="background:var(--primary-soft)">風</div>
+            <div>
+              <h3>Menya Kaze <span class="muted" style="font-weight:400">風麺屋</span></h3>
+              <div class="meta"><span>Kingsford · 0.4 km</span><span class="tag">餐厅</span><span class="tag">日式</span><span class="st ok">✓ 堂食</span><span class="st ok">✓ 外卖</span></div>
+              <div class="match">3 道菜符合条件，例如 <b>Shoyu Ramen</b> 常规 <span class="price">AUD 16.90</span></div>
+              <div class="src" style="margin-top:6px">来源：门店菜单照片 · 更新于 2026-11-28</div>
+            </div>
+            <span class="btn sm go">查看</span>
+          </a>
+          <a class="card result" href="#store">
+            <div class="thumb" style="background:var(--matcha-soft)">丼</div>
+            <div>
+              <h3>Donburi Ya</h3>
+              <div class="meta"><span>Kingsford · 0.7 km</span><span class="tag">餐厅</span><span class="tag">日式</span><span class="st ok">✓ 堂食</span><span class="st unk">? 外卖未知</span></div>
+              <div class="match">2 道菜符合条件，例如 <b>Chicken Karaage Don</b> <span class="price">AUD 15.50</span></div>
+              <div class="src" style="margin-top:6px">来源：Uber Eats 页面 · 更新于 2026-12-10</div>
+            </div>
+            <span class="btn sm go">查看</span>
+          </a>
+          <a class="card result" href="#store">
+            <div class="thumb" style="background:var(--paper-2)">寿</div>
+            <div>
+              <h3>Little Sushi Bar</h3>
+              <div class="meta"><span>Kingsford · 距离未知</span><span class="tag">餐厅</span><span class="tag">日式</span><span class="st ok">✓ 堂食</span><span class="st ok">✓ 外卖</span></div>
+              <div class="match">1 道菜符合条件：<b>Avocado Roll (6 pcs)</b> <span class="price">AUD 9.80</span></div>
+              <div class="src" style="margin-top:6px">来源：门店官网菜单 · 更新于 2026-12-02 · 门店缺坐标，排在已知距离之后</div>
+            </div>
+            <span class="btn sm go">查看</span>
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 门店详情 ==================== -->
+  <section class="screen" id="s-store" aria-label="门店详情">
+    <div class="wrap">
+      <div class="crumb"><a href="#search">← 返回搜索结果</a>（条件已保留）</div>
+      <div class="store-head">
+        <div>
+          <h1 class="h-serif">Menya Kaze <span style="font-weight:600;font-size:22px" class="muted">風麺屋</span></h1>
+          <div class="meta" style="margin-top:8px"><span>Anzac Pde, Kingsford NSW（示例地址）</span><span class="tag">餐厅</span><span class="tag">日式</span><span class="tag">拉面</span><span class="st ok">✓ 堂食</span><span class="st ok">✓ 外卖</span></div>
+        </div>
+        <a class="btn primary" href="#store">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6-5.4-6-11a6 6 0 0112 0c0 5.6-6 11-6 11z"/><circle cx="12" cy="10" r="2.2"/></svg>打开地图导航</a>
+      </div>
+      <div class="two">
+        <div>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+            <h2 class="h-serif" style="margin:0;font-size:22px">堂食菜单</h2>
+            <span class="src">来源：门店菜单照片 · 拍摄 2026-11-28 · 目录版本 r-1218</span>
+          </div>
+          <div class="search" style="margin-top:12px;box-shadow:none">
+            <label for="mq" style="position:absolute;left:-9999px">在本店菜单中搜索</label>
+            <input id="mq" placeholder="在本店菜单中搜索" value="ramen">
+            <button type="button">搜索</button>
+          </div>
+          <div class="cats"><span class="chip on">拉面 · 6</span><span class="chip">丼饭 · 4</span><span class="chip">小食 · 7</span><span class="chip">饮品 · 5</span></div>
+          <div class="card" style="padding:4px 16px">
+            <a class="menu-item" href="#dish">
+              <div><b>Shoyu Ramen</b><div class="src">酱油拉面 · 常规 / 大份 · <span class="st maybe">! 可能含麸质</span></div></div>
+              <div class="price">AUD 16.90 起</div>
+            </a>
+            <a class="menu-item" href="#dish">
+              <div><b>Tonkotsu Ramen</b><div class="src">豚骨拉面 · 常规 / 大份 · <span class="st maybe">! 可能含麸质</span></div></div>
+              <div class="price">AUD 17.90 起</div>
+            </a>
+            <a class="menu-item" href="#dish">
+              <div><b>Spicy Miso Ramen</b><div class="src">辣味噌拉面 · 常规 · <span class="st ok">✓ 含芝麻（已核实）</span></div></div>
+              <div class="price">AUD 18.50</div>
+            </a>
+            <a class="menu-item" href="#dish">
+              <div><b>Vegetable Ramen</b><div class="src">蔬菜拉面 · 常规 · <span class="st unk">? 过敏原未知</span></div></div>
+              <div class="muted" style="font-weight:700">价格未知</div>
+            </a>
+          </div>
+        </div>
+        <aside style="display:flex;flex-direction:column;gap:22px;padding-top:22px">
+          <div class="card ai-card">
+            <div class="avatar mascot-slot" data-state="idle"></div>
+            <div style="display:flex;gap:8px;align-items:center"><span class="st ai">AI 门店概览</span><span class="src">由小午整理</span></div>
+            <p style="margin:12px 0 8px">以拉面为主，酱油和豚骨两种汤底都有大份可选。本店菜单里 <b>AUD 18 以内</b> 的主食有 9 道。</p>
+            <ul style="margin:0 0 10px;padding-left:18px;font-size:14px">
+              <li>可以看看：Shoyu Ramen（常规 AUD 16.90）</li>
+              <li>素食选项只有 1 道，过敏原资料未知</li>
+              <li>口味、服务和环境：资料里没有，我不评价</li>
+            </ul>
+            <div class="src">生成于 2026-12-18 14:02 · 依据目录版本 r-1218 · <a href="#store">查看来源（3）</a></div>
+          </div>
+          <div class="card" style="padding:16px">
+            <dl class="facts" style="margin:0">
+              <dt>堂食</dt><dd><span class="st ok">✓ 支持</span> 营业时间以门店为准</dd>
+              <dt>外卖平台</dt><dd>Uber Eats（已核验门店页）</dd>
+              <dt>距离</dt><dd class="num">0.4 km（直线，参考点 UNSW 正门）</dd>
+              <dt>菜单来源</dt><dd>门店照片 2026-11-28；Uber Eats 2026-12-10</dd>
+            </dl>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 菜品详情 ==================== -->
+  <section class="screen" id="s-dish" aria-label="菜品详情">
+    <div class="wrap" style="max-width:900px">
+      <div class="crumb"><a href="#store">← 返回 Menya Kaze</a>（恢复搜索 “ramen”）</div>
+      <h1 class="h-serif" style="margin:0;font-size:34px">Shoyu Ramen</h1>
+      <div class="muted" style="margin:2px 0 10px">酱油拉面 · 中文说明不替代原名</div>
+      <div class="meta"><span class="tag">拉面</span><span class="st ok">✓ 堂食可点</span><span>所属门店：<a href="#store">Menya Kaze</a></span></div>
+
+      <div class="warn" role="note">
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l9 16H3z"/><path d="M12 10v4M12 17v.5"/></svg>
+        <div>过敏信息来自菜单文字和规则推断，不等于门店保证。有过敏请直接向门店确认。</div>
+      </div>
+
+      <h2 class="h-serif" style="font-size:20px;margin:18px 0 8px">规格与价格</h2>
+      <div class="card tbl" style="padding:0">
+        <table>
+          <thead><tr><th>规格</th><th>渠道</th><th>价格</th><th>价格条件</th><th>观测于</th></tr></thead>
+          <tbody>
+            <tr><td>常规 Regular</td><td>堂食</td><td class="price">AUD 16.90</td><td><span class="st ok">标准价</span></td><td class="num">2026-11-28</td></tr>
+            <tr><td>大份 Large</td><td>堂食</td><td class="price">AUD 19.90</td><td><span class="st ok">标准价</span></td><td class="num">2026-11-28</td></tr>
+            <tr><td>常规 Regular</td><td>Uber Eats</td><td class="price">AUD 19.40</td><td><span class="st ok">标准价</span> <span class="src">配送费另计</span></td><td class="num">2026-12-10</td></tr>
+            <tr><td>加溏心蛋</td><td>堂食</td><td class="price">+ AUD 2.50</td><td><span class="st unk">可选加料</span></td><td class="num">2026-11-28</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="src">预算按“菜品小计”计算：所选规格 + 已选加料 × 数量。会员价、限时价和未知价不计入预算筛选。</p>
+
+      <h2 class="h-serif" style="font-size:20px;margin:22px 0 8px">过敏原与食材</h2>
+      <div class="allergen">
+        <div><h4><span class="st ok">✓ 已核实</span></h4><ul><li>含小麦 / 麸质（面）</li><li>含大豆（酱油）</li><li>不含花生（菜单注明）</li></ul><div class="src">来源：门店菜单文字</div></div>
+        <div><h4><span class="st maybe">! 可能含</span></h4><ul><li>鸡蛋（溏心蛋加料）</li><li>鱼类（高汤，未注明）</li></ul><div class="src">来源：规则推断 allergens:1.7.0</div></div>
+        <div><h4><span class="st unk">? 未知</span></h4><ul><li>树坚果</li><li>芝麻</li></ul><div class="src">资料里没有提到</div></div>
+      </div>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;margin-top:22px">
+        <a class="btn" href="#store">← 返回门店</a>
+        <a class="btn primary" href="#dish">打开地图导航</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 聊天 ==================== -->
+  <section class="screen" id="s-chat" aria-label="与小午聊天">
+    <div class="chat">
+      <aside class="side">
+        <div class="stagebox tone"><svg class="sydney" viewBox="0 0 1200 160" preserveAspectRatio="xMidYMax meet" aria-hidden="true"><use href="#sydney"/></svg><div class="mascot-slot" data-state="idle" data-role="chat"></div></div>
+        <div class="who">
+          <h3 class="h-serif">小午</h3>
+          <div class="state-line" id="stateLine" aria-live="polite">在听。</div>
+        </div>
+        <div class="hist">
+          <div class="src" style="margin:6px 0">最近会话（保留 30 天）</div>
+          <a class="on" href="#chat">今天午餐 · 12-19</a>
+          <a href="#chat">不想吃辣 · 12-18</a>
+          <a href="#chat">外卖，便宜点 · 12-16</a>
+        </div>
+      </aside>
+      <div class="main">
+        <div class="mini-who"><div class="av mascot-slot" data-state="idle" data-role="chat"></div><div><b>小午</b><div class="src" id="stateLineMini">在听。</div></div></div>
+        <div class="conds">
+          <span class="lbl">本次条件</span>
+          <span class="chip on">堂食</span>
+          <span class="chip on">Kingsford</span>
+          <span class="chip on">菜品小计 ≤ AUD 18</span>
+          <span class="chip on">不含花生</span>
+          <a class="btn sm ghost" href="#chat" style="margin-left:auto">修改条件</a>
+        </div>
+        <div class="msgs" id="msgs">
+          <div class="msg me">想吃热的汤面，不要太辣。</div>
+          <div id="turn"></div>
+        </div>
+        <div class="composer">
+          <div id="tsSlot"></div>
+          <div class="row">
+            <label for="ta" style="position:absolute;left:-9999px">给小午发消息</label>
+            <textarea id="ta" rows="1" placeholder="想吃什么？也可以说“换一家”"></textarea>
+            <button class="btn primary" id="sendBtn" type="button">发送</button>
+          </div>
+          <div class="hint"><span>Enter 发送 · Shift+Enter 换行 · 预算按菜品小计，配送费另计</span><span class="num">今日 7 / 20 · 0 / 2000 字</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== 登录 ==================== -->
+  <section class="screen" id="s-login" aria-label="注册">
+    <div class="auth">
+      <div class="art tone">
+        <svg class="sydney" viewBox="0 0 1200 160" preserveAspectRatio="xMidYMax meet" aria-hidden="true"><use href="#sydney"/></svg>
+        <div class="mascot-slot" data-state="idle"></div>
+        <div class="bubble">注册之后我才能帮你算。草稿我先替你拿着。</div>
+      </div>
+      <form onsubmit="location.hash='chat';return false">
+        <div class="steps"><span>1 邮箱</span><span class="on">2 验证码</span><span>3 设置密码</span></div>
+        <h1 class="h-serif">注册百模百味</h1>
+        <p class="muted" style="margin:0">验证码已发到 w***@example.com，10 分钟内有效。</p>
+        <div class="field">
+          <label for="otp1">6 位验证码（可整段粘贴）</label>
+          <div class="otp">
+            <input id="otp1" inputmode="numeric" maxlength="1" value="4" aria-label="第 1 位">
+            <input inputmode="numeric" maxlength="1" value="8" aria-label="第 2 位">
+            <input inputmode="numeric" maxlength="1" value="2" aria-label="第 3 位">
+            <input inputmode="numeric" maxlength="1" aria-label="第 4 位">
+            <input inputmode="numeric" maxlength="1" aria-label="第 5 位">
+            <input inputmode="numeric" maxlength="1" aria-label="第 6 位">
+          </div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:14px">
+          <span class="muted num">没收到？<b>52 秒</b>后可重新发送</span>
+          <a href="#login">换个邮箱</a>
+        </div>
+        <div class="turnstile"><span class="st ok">✓</span> 人机验证已完成（Cloudflare Turnstile）</div>
+        <button class="btn primary" type="submit">下一步</button>
+        <p class="src" style="margin:0">已有账号？<a href="#login">登录</a> · <a href="#login">忘记密码</a></p>
+        <p class="src" style="margin:0">登录后回到聊天，草稿会恢复，但需要你自己再点一次发送。</p>
+      </form>
+    </div>
+  </section>
+
+  <div class="sydney-strip"><svg class="sydney" viewBox="0 0 1200 160" preserveAspectRatio="xMidYMax meet" aria-hidden="true"><use href="#sydney"/></svg></div>
+  <footer class="foot">
+    <span>价格、营业与配送以门店或平台为准 · 菜品小计不含配送费与平台费</span>
+    <span>百模百味 · 原型 v0.2（Opus）</span>
+  </footer>
+  <nav class="tabbar" aria-label="底部导航">
+    <a href="#home" data-tab="home"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7v9H4z"/></svg>首页</a>
+    <a href="#search" data-tab="search"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>搜索</a>
+    <a href="#chat" data-tab="chat"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v10H10l-4 4v-4H5z"/></svg>小午</a>
+    <a href="#login" data-tab="login"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4.5 4.5-6.5 8-6.5s7 2 8 6.5"/></svg>我的</a>
+  </nav>
+</div>
+</div>
+
+<script>
+(function(){
+  var tpl = document.getElementById('mascotTpl');
+  document.querySelectorAll('.mascot-slot').forEach(function(slot){
+    var svg = tpl.content.firstElementChild.cloneNode(true);
+    svg.setAttribute('data-state', slot.getAttribute('data-state') || 'idle');
+    slot.appendChild(svg);
+  });
+
+  var recs =
+    '<div class="msg ai"><div class="by">小午</div>按你的条件，Kingsford 有 2 家能做到。两份都是汤面、标注不辣，小计都在 AUD 18 以内。</div>' +
+    '<div class="recs">' +
+      '<article class="card rec"><div class="top"><h4>Shoyu Ramen</h4><span class="price">AUD 16.90</span></div>' +
+        '<div class="meta">Menya Kaze · 常规 · 堂食 · 0.4 km</div>' +
+        '<div class="why">酱油汤底，菜单未标辣；门店菜单注明<b>不含花生</b>。资料不全的菜我没有放进来。</div>' +
+        '<div class="src">来源：门店菜单照片 2026-11-28</div>' +
+        '<div class="acts"><a class="btn sm primary" href="#dish">查看菜品</a><a class="btn sm" href="#store">查看门店</a></div></article>' +
+      '<article class="card rec"><div class="top"><h4>Beef Brisket Noodle Soup</h4><span class="price">AUD 15.80</span></div>' +
+        '<div class="meta">Lan Zhou Noodle House · 常规 · 堂食 · 0.9 km</div>' +
+        '<div class="why">清汤牛腩面，辣油另放；比第一家便宜 AUD 1.10。</div>' +
+        '<div class="src">来源：Uber Eats 页面 2026-12-10</div>' +
+        '<div class="acts"><a class="btn sm primary" href="#dish">查看菜品</a><a class="btn sm" href="#store">查看门店</a></div></article>' +
+    '</div>' +
+    '<div class="src" style="align-self:flex-start">不满意可以说“换一家”或“再便宜点”，每次发送计 1 次额度。</div>';
+
+  function notice(cls, title, body, acts){
+    return '<div class="notice ' + cls + '"><div><h4>' + title + '</h4><p>' + body + '</p><div class="acts">' + acts + '</div></div></div>';
+  }
+  var S = {
+    result:   {m:'idle',     line:'找到了 2 个。', html: recs},
+    thinking: {m:'thinking', line:'在查目录……', html:'<div class="msg ai"><div class="by">小午</div><span class="delta typing" aria-label="正在整理"><i></i><i></i><i></i></span><span class="delta">正在按条件查 Kingsford 的堂食菜单</span></div>', send:'停止'},
+    speaking: {m:'speaking', line:'在说明。', html:'<div class="msg ai"><div class="by">小午</div><span class="delta">按你的条件，Kingsford 有 2 家能做到。两份都是汤面，标注不辣……</span></div><div class="src" style="align-self:flex-start">推荐卡片会在核对价格和来源后出现。</div>', send:'停止'},
+    empty:    {m:'idle', line:'这次没找到。', html: notice('', '这些条件下没有找到合适的菜', '当前条件：堂食 · Kingsford · 菜品小计 ≤ AUD 18 · 不含花生 · 日式。我不会自己放宽条件。去掉“日式”后有 6 个候选。', '<a class="btn sm primary" href="#chat">去掉“日式”再查</a><a class="btn sm" href="#chat">修改条件</a>')},
+    cancelled:{m:'idle', line:'已停止。', html: notice('', '已停止', '这次请求已停止。如果服务商那边已经开始计算，仍会计入今日额度。', '<a class="btn sm" href="#chat">重新发送</a>')},
+    changed:  {m:'error', line:'菜单刚变了。', html: notice('err', '菜单刚更新过，这条推荐不再准确', '“Shoyu Ramen”的价格在你提问之后更新了。要用新数据重新推荐吗？这会计 1 次额度。', '<a class="btn sm primary" href="#chat">重新推荐</a><a class="btn sm" href="#store">先看门店</a>')},
+    login:    {m:'idle', line:'等你登录。', html: notice('', '登录后才能问小午', '你的草稿已经存在这个标签页里。登录后会回到这里，需要你再点一次发送。浏览和搜索不需要登录。', '<a class="btn sm primary" href="#login">登录 / 注册</a><a class="btn sm" href="#search">先去搜索</a>'), send:'登录后发送'},
+    verify:   {m:'idle', line:'需要验证一下。', html:'', ts:true},
+    challenge:{m:'error', line:'验证没通过。', html: notice('err', '人机验证没通过', '输入还在。重新验证一次就可以发送。', '<a class="btn sm primary" href="#chat">重新验证</a>'), ts:true},
+    quota:    {m:'error', line:'今天的额度用完了。', html: notice('err', '今天的 20 次已经用完', '额度在 <b>11:00</b>（悉尼时间）重置。普通搜索和门店详情不受影响。', '<a class="btn sm primary" href="#search">去搜索</a>'), send:'11:00 后可发送'},
+    busy:     {m:'error', line:'现在太忙了。', html: notice('err', '现在问的人太多了', '这次没有发出去，输入已保留，也没有扣额度。过一会儿再手动发送；搜索不受影响。', '<a class="btn sm" href="#chat">稍后重试</a><a class="btn sm" href="#search">去搜索</a>')}
+  };
+  var sel = document.getElementById('chatState');
+  function setChat(k){
+    var s = S[k] || S.result;
+    document.getElementById('turn').outerHTML = '<div id="turn" style="display:contents">' + s.html + '</div>';
+    document.querySelectorAll('[data-role="chat"] .mascot').forEach(function(m){ m.setAttribute('data-state', s.m); });
+    document.getElementById('stateLine').textContent = s.line;
+    document.getElementById('stateLineMini').textContent = s.line;
+    document.getElementById('sendBtn').textContent = s.send || '发送';
+    document.getElementById('tsSlot').innerHTML = s.ts ? '<div class="turnstile"><span class="box" aria-hidden="true"></span>请确认你不是机器人（Cloudflare Turnstile）<span class="src" style="margin-left:auto">每条新消息需要一次新验证，通常无感完成</span></div>' : '';
+    document.getElementById('ta').value = (k==='login'||k==='verify'||k==='challenge'||k==='busy') ? '想吃热的汤面，不要太辣。换一家试试？' : '';
+  }
+  sel.addEventListener('change', function(){ setChat(sel.value); });
+
+  var screens = ['home','search','store','dish','chat','login'];
+  function route(){
+    var h = (location.hash || '#home').slice(1).split('?')[0];
+    var p = new URLSearchParams((location.hash.split('?')[1]) || '');
+    if (screens.indexOf(h) < 0) h = 'home';
+    screens.forEach(function(s){ document.getElementById('s-' + s).classList.toggle('on', s === h); });
+    document.querySelectorAll('.proto a').forEach(function(a){ a.toggleAttribute('aria-current', a.getAttribute('href') === '#' + h); if (a.getAttribute('href') === '#' + h) a.setAttribute('aria-current','page'); });
+    document.querySelectorAll('[data-nav]').forEach(function(a){ a.classList.toggle('on', a.dataset.nav === h); });
+    document.querySelectorAll('[data-tab]').forEach(function(a){ a.classList.toggle('on', a.dataset.tab === h || (h==='store'||h==='dish') && a.dataset.tab==='search'); });
+    if (p.get('state')) { sel.value = p.get('state'); setChat(p.get('state')); }
+    if (p.get('device') === 'phone') setPhone(true);
+    window.scrollTo(0,0);
+  }
+  var devBtn = document.getElementById('devBtn');
+  function setPhone(on){ document.body.classList.toggle('phone', on); devBtn.textContent = on ? '切到桌面' : '切到手机 390px'; }
+  devBtn.addEventListener('click', function(){ setPhone(!document.body.classList.contains('phone')); });
+  window.addEventListener('hashchange', route);
+  setChat('result');
+  route();
+})();
+</script>
+</body>
+</html>

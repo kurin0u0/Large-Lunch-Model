@@ -1,4 +1,4 @@
-"""Thin CLI wrapper under tools/ingestion/ per docs/local-development.md §4."""
+"""Thin CLI wrapper under tools/ingestion/ per docs/05-delivery/local-development.md §4."""
 from __future__ import annotations
 
 from pathlib import Path

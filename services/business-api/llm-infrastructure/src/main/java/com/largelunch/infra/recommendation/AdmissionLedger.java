@@ -56,7 +56,7 @@ public class AdmissionLedger {
         return db.sql(sql).params(args).query(Long.class).single();
     }
 
-    private void lockIdentity(Actor actor) {
+    private void lockIdentity(Actor actor, boolean inFlight) {
         boolean verified =
                 db.sql("SELECT email_verified FROM users WHERE id=? AND status='ACTIVE' FOR UPDATE")
                         .param(actor.userId())
@@ -70,10 +70,14 @@ public class AdmissionLedger {
             throw new BizException(403, "EMAIL_VERIFICATION_REQUIRED", "Verify your email first");
         if (db.sql(
                         """
-            SELECT session_id FROM auth_session WHERE user_id=? AND session_id=?
-            AND revoked_at IS NULL AND expires_at>UTC_TIMESTAMP(6) FOR SHARE
+            SELECT live.session_id FROM auth_session original JOIN auth_session live
+              ON original.user_id=live.user_id AND original.token_family_id=live.token_family_id
+            WHERE original.user_id=? AND original.session_id=?
+              AND (original.session_id=live.session_id OR (? AND original.replaced_by_session_id IS NOT NULL))
+              AND live.revoked_at IS NULL AND live.expires_at>UTC_TIMESTAMP(6)
+            LIMIT 1 FOR SHARE
             """)
-                .params(actor.userId(), actor.sessionId())
+                .params(actor.userId(), actor.sessionId(), inFlight)
                 .query(String.class)
                 .optional()
                 .isEmpty())
@@ -96,7 +100,7 @@ public class AdmissionLedger {
 
     public Ticket begin(Actor actor, String key, Turn turn, String provider) {
         if (key == null || !key.matches("[A-Za-z0-9._:-]{1,128}")) throw Turn.invalid();
-        lockIdentity(actor);
+        lockIdentity(actor, false);
         var existing =
                 db.sql(
                                 "SELECT id,payload_hash,provider FROM ai_request WHERE user_id=? AND idempotency_key=?")
@@ -135,8 +139,9 @@ public class AdmissionLedger {
         return new Ticket(id, false);
     }
 
-    public void admit(Actor actor, String id, Turn turn, String provider, List<Candidate> choices) {
-        lockIdentity(actor);
+    public void admit(Actor actor, String id, Turn turn, String provider, Candidate.Pool pool) {
+        var choices = pool.items();
+        lockIdentity(actor, true);
         long version =
                 db.sql(
                                 """
@@ -152,10 +157,6 @@ public class AdmissionLedger {
                 != 0) throw new BizException(409, "CONVERSATION_BUSY", "Turn in progress");
         if (turn.expectedConversationVersion() != version)
             throw new BizException(409, "VERSION_CONFLICT", "Reload conversation");
-        var update =
-                db.sql("UPDATE conversation SET version=version+1 WHERE id=?")
-                        .param(turn.conversationId());
-        update.update();
         int changed;
         if (choices.isEmpty()) {
             changed =
@@ -167,7 +168,12 @@ public class AdmissionLedger {
                             .params(
                                     turn.message(),
                                     version + 1,
-                                    "{\"items\":[],\"emptyReason\":\"NO_CANDIDATES\"}",
+                                    conversations.encode(
+                                            Map.of(
+                                                    "items",
+                                                    List.of(),
+                                                    "emptyReason",
+                                                    pool.emptyReason())),
                                     id,
                                     actor.userId())
                             .update();
@@ -195,12 +201,18 @@ public class AdmissionLedger {
                             .update();
         }
         if (changed != 1) throw expired();
+        db.sql("UPDATE conversation SET version=version+1 WHERE id=?")
+                .param(turn.conversationId())
+                .update();
     }
 
     private void checkLimits(long user, String provider, LocalDate day) {
-        String active =
-                "SELECT COUNT(*) FROM ai_request WHERE (state IN ('ADMITTED','RUNNING') OR reconcile=1)";
-        if (count(active + " AND user_id=?", user) >= userSlots)
+        String active = "SELECT COUNT(*) FROM ai_request WHERE state IN ('ADMITTED','RUNNING')";
+        // An uncertain charge holds the owner's slot and token reserve, not a live provider worker.
+        if (count(
+                        "SELECT COUNT(*) FROM ai_request WHERE user_id=? AND (state IN ('ADMITTED','RUNNING') OR reconcile=1)",
+                        user)
+                >= userSlots)
             throw new BizException(429, "USER_CONCURRENCY_LIMITED", "Another request is active");
         if (count(active) >= globalSlots
                 || count(active + " AND provider=?", provider) >= providerSlots)
@@ -256,7 +268,7 @@ public class AdmissionLedger {
                                                 rs.getLong(4)))
                         .optional()
                         .orElseThrow(AdmissionLedger::expired);
-        lockIdentity(scope.actor());
+        lockIdentity(scope.actor(), true);
         long revision =
                 count("SELECT catalog_revision FROM catalog_state WHERE state_id=1 FOR SHARE");
         // Permission expiry alone does not increment catalog_revision.
@@ -289,7 +301,7 @@ public class AdmissionLedger {
     }
 
     public void settle(String id, int input, int output) {
-        if (input < 0 || input > 6000 || output < 0 || output > 1000) throw Turn.invalid();
+        if (input < 0 || output < 0) throw Turn.invalid();
         // An exact retry is safe. A conflicting receipt cannot overwrite a previous settlement.
         int rows =
                 db.sql(
@@ -299,6 +311,10 @@ public class AdmissionLedger {
             """)
                         .params(input, output, id)
                         .update();
+        if (rows == 1 && (input > 6000 || output > 1000)) {
+            org.slf4j.LoggerFactory.getLogger(AdmissionLedger.class)
+                    .warn("Provider usage above estimate input={} output={}", input, output);
+        }
         if (rows == 0
                 && count(
                                 "SELECT COUNT(*) FROM ai_request WHERE id=? AND input_tokens=? AND output_tokens=?",
@@ -316,7 +332,7 @@ public class AdmissionLedger {
             Candidate candidate,
             BooleanSupplier valid,
             Map<String, Object> result) {
-        lockIdentity(actor);
+        lockIdentity(actor, true);
         long revision =
                 count("SELECT catalog_revision FROM catalog_state WHERE state_id=1 FOR SHARE");
         if (revision != candidate.catalogRevision() || !valid.getAsBoolean())
@@ -334,11 +350,17 @@ public class AdmissionLedger {
     public boolean close(long user, String id, String code) {
         return db.sql(
                                 """
-            UPDATE ai_request SET state=?,error_code=?,reconcile=(claimed_at IS NOT NULL AND input_tokens IS NULL),
+            UPDATE ai_request SET idempotency_key=IF(state='PENDING' AND turn_version IS NULL AND claimed_at IS NULL AND ?<>'CANCELLED',NULL,idempotency_key),
+                state=?,error_code=?,reconcile=(claimed_at IS NOT NULL AND input_tokens IS NULL),
                 bucket_date=IF(claimed_at IS NULL,NULL,bucket_date),reserved_tokens=IF(claimed_at IS NULL,NULL,reserved_tokens)
             WHERE user_id=? AND id=? AND state IN ('PENDING','ADMITTED','RUNNING')
             """)
-                        .params("CANCELLED".equals(code) ? "CANCELLED" : "FAILED", code, user, id)
+                        .params(
+                                code,
+                                "CANCELLED".equals(code) ? "CANCELLED" : "FAILED",
+                                code,
+                                user,
+                                id)
                         .update()
                 == 1;
     }
@@ -346,7 +368,11 @@ public class AdmissionLedger {
     public List<String> outstanding(long user, String session) {
         return db.sql(
                         """
-            SELECT id FROM ai_request WHERE user_id=? AND (?='' OR session_id=?) AND state IN ('PENDING','ADMITTED','RUNNING')
+            SELECT a.id FROM ai_request a WHERE a.user_id=? AND a.state IN ('PENDING','ADMITTED','RUNNING')
+              AND (?='' OR EXISTS (
+                SELECT 1 FROM auth_session original JOIN auth_session revoked
+                  ON original.user_id=revoked.user_id AND original.token_family_id=revoked.token_family_id
+                WHERE original.user_id=a.user_id AND original.session_id=a.session_id AND revoked.session_id=?))
             """)
                 .params(user, session, session)
                 .query(String.class)
@@ -354,24 +380,42 @@ public class AdmissionLedger {
     }
 
     public void expire() {
+        // A separate transaction-scoped row lock lets busy replicas skip this tick safely.
+        if (db.sql("SELECT gate_id FROM ai_cleanup_gate WHERE gate_id=1 FOR UPDATE SKIP LOCKED")
+                .query(Integer.class)
+                .optional()
+                .isEmpty()) return;
         db.sql(
                         """
-            UPDATE ai_request SET state='FAILED',error_code='PROVIDER_TIMEOUT',
+            UPDATE ai_request SET idempotency_key=IF(state='PENDING' AND turn_version IS NULL AND claimed_at IS NULL,NULL,idempotency_key),
+                state='FAILED',error_code='PROVIDER_TIMEOUT',
                 reconcile=(claimed_at IS NOT NULL AND input_tokens IS NULL),
                 bucket_date=IF(claimed_at IS NULL,NULL,bucket_date),reserved_tokens=IF(claimed_at IS NULL,NULL,reserved_tokens)
             WHERE deadline<=UTC_TIMESTAMP(6) AND state IN ('PENDING','ADMITTED','RUNNING')
+            ORDER BY deadline,id LIMIT 1000
             """)
                 .update();
         db.sql(
                         """
-            UPDATE ai_request a JOIN conversation c ON a.conversation_id=c.id
-            SET a.message_text=NULL,a.result_json=NULL,a.candidate_snapshot=NULL
-            WHERE c.expires_at<=UTC_TIMESTAMP(6) AND a.message_text IS NOT NULL
+            UPDATE ai_request SET message_text=NULL,result_json=NULL,candidate_snapshot=NULL
+            WHERE message_text IS NOT NULL AND conversation_id IN
+                (SELECT id FROM conversation WHERE expires_at<=UTC_TIMESTAMP(6))
+            LIMIT 1000
             """)
                 .update();
-        db.sql("DELETE FROM conversation WHERE expires_at<=UTC_TIMESTAMP(6)").update();
+        // Do not drop a parent before every turn in an unusually long conversation is scrubbed.
         db.sql(
-                        "DELETE FROM ai_request WHERE created_at<UTC_TIMESTAMP(6)-INTERVAL 90 DAY AND reconcile=0")
+                        """
+            DELETE FROM conversation WHERE expires_at<=UTC_TIMESTAMP(6)
+              AND NOT EXISTS (SELECT 1 FROM ai_request a WHERE a.conversation_id=conversation.id AND a.message_text IS NOT NULL)
+            ORDER BY expires_at,id LIMIT 1000
+            """)
+                .update();
+        db.sql(
+                        """
+            DELETE FROM ai_request WHERE created_at<UTC_TIMESTAMP(6)-INTERVAL 90 DAY AND reconcile=0
+            ORDER BY created_at,id LIMIT 1000
+            """)
                 .update();
     }
 

@@ -1,0 +1,121 @@
+# 文档目录
+
+文档按开发流程环节分文件夹，编号即阅读顺序。每个环节先读“规范 / 定稿”，再按需看提案与评审。
+
+| 文件夹 | 环节 | 放什么 |
+| --- | --- | --- |
+| [00-workflow](00-workflow/) | 协作流程 | Agent 分支、提交、PR 规则 |
+| [01-requirements](01-requirements/) | 需求与规划 | 产品范围、User Stories、数据要求、交付模式 |
+| [02-design](02-design/) | 方案设计 | 各方向的设计提案、对照方案与最终设计；按 `frontend/`、`backend/`、`data-mining/` 分 |
+| [03-specs](03-specs/) | 规范与契约 | 已定稿、可据以实现和验收的规范；按 `frontend/`、`api/`、`data/` 分 |
+| [04-reviews](04-reviews/) | 评审 | 代码与方案的同行评审记录 |
+| [05-delivery](05-delivery/) | 开发、交付与部署 | 本地开发、CI/CD、部署要求 |
+
+全局技术约束在仓库根目录的 [tech-stack-requirements.md](../tech-stack-requirements.md)，OpenAPI 契约在 [contracts/openapi/](../contracts/openapi/)。
+
+## 00 协作流程
+
+- [Agent 分支和提交规则](00-workflow/agent-workflow.md)
+
+## 01 需求与规划
+
+- [开发计划与里程碑（Opus）](01-requirements/development-plan-opus.md)
+
+- [Sprint 1 MVP、用户流程与 User Stories](01-requirements/sprint-1-mvp-and-user-stories.md)
+- [数据要求](01-requirements/data-requirements.md)
+- [澳洲、美国、中国交付实践与团队组织对比](01-requirements/delivery-model-comparison-au-us-cn.md)
+
+## 02 方案设计
+
+**前端**
+
+- [前端 UI/UX 设计说明（Opus）](02-design/frontend/frontend-ui-ux-design-opus.md)：视觉方向、看板娘设定理由、参考调研
+- [可点击原型（Opus）](02-design/frontend/prototype-opus/index.html)：浏览器直接打开；截图在 [screenshots/](02-design/frontend/prototype-opus/screenshots/)
+
+**后端**
+
+- [后端最终设计与交付边界（Astra）](02-design/backend/backend-final-astra.md)：当前实现基线
+- [后端开发提案（Opus）](02-design/backend/backend-development-proposal-opus.md)、[后端开发提案（Neon）](02-design/backend/backend-development-proposal-neon.md)：被最终设计合并的两份草稿
+
+**数据挖掘**
+
+- [数据挖掘设计草案（Neon）](02-design/data-mining/data-mining-enrichment-design-neon.md) → [Opus 评审版](02-design/data-mining/data-mining-enrichment-design-opus.md)
+
+## 03 规范与契约
+
+**前端**
+
+- [前端 UI/UX 设计规范 v0.2（Opus）](03-specs/frontend/frontend-ui-ux-spec-opus.md)
+
+**接口**
+
+- [认证与角色管理](03-specs/api/auth-api.md)
+- [目录查询、导入与发布](03-specs/api/catalog-api.md)
+- [会话、推荐与结算](03-specs/api/recommendation-api.md)
+
+**数据**
+
+- [已采集数据格式规范](03-specs/data/collected-data-spec.md)
+- [已标注数据与 CV 识别规范](03-specs/data/annotated-data-spec.md)
+- [数据挖掘 V5 规范（Neon）](03-specs/data/data-mining-v5-spec-neon.md)（当前）
+- [数据挖掘 V4 规范](03-specs/data/data-mining-enrichment-spec.md)（历史归档）
+
+## 04 评审
+
+- [Claude Code 后端 CR（Opus）](04-reviews/backend-code-review-opus.md)、[Antigravity 后端 CR（Gemini Neon）](04-reviews/backend-code-review-neon.md)
+- [逐项验收结论（Astra）](backend-review/ac-astra.md)
+
+- [数据挖掘 V5 审阅（Astra）](04-reviews/data-mining-v5-review-astra.md)
+- [数据挖掘 V5 评审（Opus）](04-reviews/data-mining-v5-review-opus.md)
+
+## 05 开发、交付与部署
+
+- [本地开发要求](05-delivery/local-development.md)
+- [后端 CI/CD 与部署手册](05-delivery/backend-delivery.md)
+- [VPS 与 Cloudflare 部署要求](05-delivery/deployment-requirements.md)
+
+## 开发节点与技术决策
+
+- [后端双评审修复](backend-review/spec-astra.md) · [AC](backend-review/ac-astra.md) · [TDD](backend-review/tdd-astra.md) · [HLD](backend-review/hld-astra.md) · [LLD](backend-review/lld-astra.md) · [API](backend-review/api-astra.md)
+- [ADR](adr/) · [CHANGELOG](../CHANGELOG.md) · [项目入口](../README.md)
+
+## 新文档放哪里
+
+合并节点按[规则 4](00-workflow/agent-workflow.md) 放在 `docs/<node>/`，技术决策统一放在 `docs/adr/`。其他材料按下列步骤归档。
+
+1. 先判断环节：提案或对照方案放 `02-design/<方向>/`；定稿、可验收的放 `03-specs/<方向>/`；评审记录放 `04-reviews/`。
+2. 文件名保留模型后缀（`-opus`、`-neon`、`-astra`），见 [Agent 规则](00-workflow/agent-workflow.md)。
+3. 新增或移动文档时同步更新本页和根 [README](../README.md) 的文档表，并检查相对链接。
+
+## 旧路径对照（2026-12-19 重组）
+
+此次只移动文件、更新了相对链接，未改动正文。评审等历史记录里以纯文本写的旧路径（如 `docs/data-mining-v5-spec-neon.md:123`）保留原样，按下表查找新位置。Flyway 迁移 SQL 注释中的旧路径也保留原样，以免改变迁移校验和。
+
+| 旧路径 | 新路径 |
+| --- | --- |
+| `docs/agent-workflow.md` | `docs/00-workflow/agent-workflow.md` |
+| `docs/sprint-1-mvp-and-user-stories.md` | `docs/01-requirements/sprint-1-mvp-and-user-stories.md` |
+| `docs/data-requirements.md` | `docs/01-requirements/data-requirements.md` |
+| `docs/delivery-model-comparison-au-us-cn.md` | `docs/01-requirements/delivery-model-comparison-au-us-cn.md` |
+| `docs/frontend-ui-ux-design-opus.md` | `docs/02-design/frontend/frontend-ui-ux-design-opus.md` |
+| `design/prototype-opus/` | `docs/02-design/frontend/prototype-opus/` |
+| `docs/backend-final-astra.md` | `docs/02-design/backend/backend-final-astra.md` |
+| `docs/backend-development-proposal-opus.md` | `docs/02-design/backend/backend-development-proposal-opus.md` |
+| `docs/backend-development-proposal-neon.md` | `docs/02-design/backend/backend-development-proposal-neon.md` |
+| `docs/data-mining-enrichment-design-neon.md` | `docs/02-design/data-mining/data-mining-enrichment-design-neon.md` |
+| `docs/data-mining-enrichment-design-opus.md` | `docs/02-design/data-mining/data-mining-enrichment-design-opus.md` |
+| `docs/auth-api.md` | `docs/03-specs/api/auth-api.md` |
+| `docs/catalog-api.md` | `docs/03-specs/api/catalog-api.md` |
+| `docs/recommendation-api.md` | `docs/03-specs/api/recommendation-api.md` |
+| `docs/collected-data-spec.md` | `docs/03-specs/data/collected-data-spec.md` |
+| `docs/annotated-data-spec.md` | `docs/03-specs/data/annotated-data-spec.md` |
+| `docs/data-mining-enrichment-spec.md` | `docs/03-specs/data/data-mining-enrichment-spec.md` |
+| `docs/data-mining-v5-spec-neon.md` | `docs/03-specs/data/data-mining-v5-spec-neon.md` |
+| `docs/data-mining-v5-review-astra.md` | `docs/04-reviews/data-mining-v5-review-astra.md` |
+| `docs/data-mining-v5-review-opus.md` | `docs/04-reviews/data-mining-v5-review-opus.md` |
+| `docs/local-development.md` | `docs/05-delivery/local-development.md` |
+| `docs/backend-delivery.md` | `docs/05-delivery/backend-delivery.md` |
+| `docs/deployment-requirements.md` | `docs/05-delivery/deployment-requirements.md` |
+| `docs/backend-code-review-neon.md` | `docs/04-reviews/backend-code-review-neon.md` |
+| `docs/backend-code-review-opus.md` | `docs/04-reviews/backend-code-review-opus.md` |
+| `docs/development-plan-opus.md` | `docs/01-requirements/development-plan-opus.md` |

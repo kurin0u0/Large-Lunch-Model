@@ -3,6 +3,7 @@ name = "large-lunch-ai"
 version = "1.0.0"
 requires-python = ">=3.12,<3.14"
 dependencies = [
+    "anyio>=4,<5",
     "fastapi>=0.116,<1",
     "httpx>=0.28,<1",
     "langchain-core>=1.2,<2",

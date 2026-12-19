@@ -8,17 +8,19 @@ from dataclasses import dataclass
 from typing import Annotated, Any
 
 import httpx
+from anyio import CancelScope
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from .contracts import PROVIDER_DEADLINE, RequestId, Settings, Turn
+from .contracts import PROVIDER_DEADLINE, RequestId, Settings, Turn, Usage
 from .providers import (
     REGISTRY,
     MockProvider,
     OpenAIProvider,
     Prompt,
+    ProviderRejected,
     Reply,
     compact,
     prepare,
@@ -27,6 +29,7 @@ from .providers import (
 
 # Java has already applied the public 32 KiB limit. This envelope adds the candidate snapshot.
 SNAPSHOT_LIMIT = 256 * 1024
+HEARTBEAT_SECONDS = 15
 
 
 class ServiceBoundary:
@@ -61,6 +64,7 @@ class Dispatch:
     turn: Turn
     prompt: Prompt
     cancelled: bool = False
+    started: bool = False
     task: asyncio.Task[Reply] | None = None
 
 
@@ -94,6 +98,10 @@ def create_app(settings: Settings, transport: httpx.AsyncBaseTransport | None = 
     )
     api.add_middleware(ServiceBoundary, token=settings.java_to_ai_token.get_secret_value())
 
+    @api.exception_handler(HTTPException)
+    async def domain_error(_: Request, exc: HTTPException) -> JSONResponse:
+        return JSONResponse({"code": exc.detail}, status_code=exc.status_code)
+
     @api.exception_handler(RequestValidationError)
     async def validation_error(_: Request, __: RequestValidationError) -> JSONResponse:
         # FastAPI's default error includes invalid field values, potentially conversation text.
@@ -124,9 +132,28 @@ def create_app(settings: Settings, transport: httpx.AsyncBaseTransport | None = 
                         "Authorization": f"Bearer {settings.ai_to_java_token.get_secret_value()}",
                     },
                 )
+                if action == "claim" and response.status_code in (401, 403, 409):
+                    try:
+                        problem = response.json()
+                    except ValueError:
+                        problem = None
+                    code = problem.get("code") if isinstance(problem, dict) else None
+                    if isinstance(code, str) and (response.status_code, code) in {
+                        (409, "DATA_CHANGED"),
+                        (401, "SESSION_REVOKED"),
+                        (403, "SOURCE_NOT_PERMITTED"),
+                    }:
+                        raise HTTPException(response.status_code, code)
                 return response.status_code
         except (TimeoutError, httpx.HTTPError):
             return 503
+
+    async def report(turn: Turn, usage: Usage) -> bool:
+        # A client disconnect should not interrupt an already known receipt.
+        status = 503
+        with CancelScope(shield=True):
+            status = await callback(turn.requestId, "usage", usage.model_dump())
+        return 200 <= status < 300
 
     async def admit(turn: Turn) -> AsyncIterator[Dispatch]:
         if turn.provider != settings.ai_provider:
@@ -143,17 +170,22 @@ def create_app(settings: Settings, transport: httpx.AsyncBaseTransport | None = 
         except ValueError:
             raise HTTPException(422, "INPUT_LIMIT_EXCEEDED") from None
         active[turn.requestId] = dispatch
+        claimed = False
         try:
             status = await callback(turn.requestId, "claim", {})
             if not 200 <= status < 300:
                 raise HTTPException(409 if status < 500 else 503, "DISPATCH_REJECTED")
+            claimed = True
             yield dispatch
         finally:
             if dispatch.task is not None and not dispatch.task.done():
                 dispatch.task.cancel()
             active.pop(turn.requestId, None)
+            if claimed and not dispatch.started:
+                await report(turn, Usage(inputTokens=0, outputTokens=0))
 
     async def infer(dispatch: Dispatch) -> Reply:
+        dispatch.started = True
         async with asyncio.timeout(PROVIDER_DEADLINE):
             return await provider.infer(dispatch.prompt, dispatch.turn)
 
@@ -173,18 +205,30 @@ def create_app(settings: Settings, transport: httpx.AsyncBaseTransport | None = 
                 raise asyncio.CancelledError
             dispatch.task = asyncio.create_task(infer(dispatch))
             while not dispatch.task.done():
-                done, _ = await asyncio.wait({dispatch.task}, timeout=15)
+                done, _ = await asyncio.wait({dispatch.task}, timeout=HEARTBEAT_SECONDS)
                 if not done:
                     yield ": heartbeat\n\n"
             reply = dispatch.task.result()
             # Report known usage even when the reply fails schema or candidate validation.
-            status = await callback(turn.requestId, "usage", reply.usage.model_dump())
+            reported = await report(turn, reply.usage)
             result = validate_reply(dispatch.prompt, turn, reply)
-            yield event("result", **result, model=settings.model, usageReported=200 <= status < 300)
+            yield event("result", **result, model=settings.model, usageReported=reported)
         except asyncio.CancelledError:
             if not dispatch.cancelled:
                 raise
             yield event("error", code="CANCELLED")
+        except ProviderRejected as rejection:
+            if rejection.usage is not None:
+                await report(turn, rejection.usage)
+            yield event("error", code="AI_TEMPORARILY_UNAVAILABLE")
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+            await report(turn, Usage(inputTokens=0, outputTokens=0))
+            yield event(
+                "error",
+                code="PROVIDER_TIMEOUT"
+                if isinstance(exc, httpx.TimeoutException)
+                else "AI_TEMPORARILY_UNAVAILABLE",
+            )
         except (httpx.TimeoutException, TimeoutError):
             yield event("error", code="PROVIDER_TIMEOUT")
         except httpx.HTTPError:
@@ -201,6 +245,7 @@ def create_app(settings: Settings, transport: httpx.AsyncBaseTransport | None = 
         response_class=StreamingResponse,
         responses={
             200: {"content": {"text/event-stream": {"schema": {"type": "string"}}}},
+            401: {"description": "Invalid service credentials or revoked session"},
             403: {"description": "Candidate not approved for external processing"},
             409: {"description": "Claim denied or provider mismatch"},
             503: {"description": "Capacity exhausted or claim unavailable"},

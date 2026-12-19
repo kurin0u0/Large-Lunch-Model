@@ -45,9 +45,9 @@ public class RecommendationService {
         try {
             challenges.verify(
                     challenge, "overview".equals(turn.task()) ? "ai_overview" : "ai_chat");
-            var candidates = catalog.candidates(turn.filters(), gateway.external());
-            ledger.admit(actor, ticket.id(), turn, gateway.provider(), candidates);
-            return new Dispatch(actor, ticket.id(), turn, candidates, false);
+            var pool = catalog.recommendationPool(turn.filters(), gateway.external());
+            ledger.admit(actor, ticket.id(), turn, gateway.provider(), pool);
+            return new Dispatch(actor, ticket.id(), turn, pool.items(), false);
         } catch (RuntimeException failure) {
             ledger.close(actor.userId(), ticket.id(), errorCode(failure));
             throw failure;
@@ -65,7 +65,17 @@ public class RecommendationService {
                                 turn,
                                 job.candidates(),
                                 conversations.context(user, turn.conversationId()),
-                                progress);
+                                text -> {
+                                    try {
+                                        progress.accept(text);
+                                    } catch (RuntimeException disconnected) {
+                                        // Claim cancellation exactly once before generic stream
+                                        // error handling.
+                                        if (ledger.close(user, job.id(), "CANCELLED"))
+                                            gateway.cancel(job.id());
+                                        throw disconnected;
+                                    }
+                                });
                 ledger.settle(job.id(), choice.input(), choice.output());
                 var c = turn.select(job.candidates(), choice.id(), choice.quantity());
                 Map<String, Object> result = new LinkedHashMap<>();
@@ -79,6 +89,8 @@ public class RecommendationService {
                 result.put("channel", c.channel());
                 result.put("catalogRevision", c.catalogRevision());
                 result.put("quantity", 1);
+                result.put("warnings", c.warnings());
+                result.put("verificationRevision", c.verificationRevision());
                 result.put(
                         "subtotal",
                         new Turn.Budget(

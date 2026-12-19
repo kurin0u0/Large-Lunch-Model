@@ -7,13 +7,9 @@ import jakarta.servlet.http.*;
 import java.io.*;
 import java.util.UUID;
 import org.slf4j.MDC;
-import org.springframework.core.Ordered;
-import org.springframework.core.annotation.Order;
-import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
-@Component
-@Order(Ordered.HIGHEST_PRECEDENCE + 5)
+/** Registered only in the security chain, after CORS and before JWT validation. */
 public class RequestTraceFilter extends OncePerRequestFilter {
     private final ObjectMapper json;
 
@@ -31,7 +27,9 @@ public class RequestTraceFilter extends OncePerRequestFilter {
         response.setHeader("Cache-Control", "private, no-store");
         try (var ignored = MDC.putCloseable("request_id", id)) {
             if (request.getMethod().equals("POST")
-                    && request.getRequestURI().endsWith("/recommendations/stream")) {
+                    && org.springframework.web.util.UrlPathHelper.defaultInstance
+                            .getPathWithinApplication(request)
+                            .equals("/api/v1/recommendations/stream")) {
                 // Limit even chunked requests before Jackson buffers user text.
                 byte[] body = request.getInputStream().readNBytes(32769);
                 if (body.length > 32768) {

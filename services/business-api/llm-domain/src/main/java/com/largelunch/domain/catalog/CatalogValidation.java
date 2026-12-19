@@ -13,7 +13,7 @@ public final class CatalogValidation {
     private static final Pattern FISH_MASK =
             Pattern.compile(
                     "\\b(?:avocado|inari|kappa|cucumber)\\s+nigiri\\b|鱼香|魚香|\\byu\\s*xiang\\b|"
-                            + "\\bfish[- ]?flavou?r(?:ed)?\\b|\\bfish\\s+fragrant\\b|\\bfish[- ]?free\\b|"
+                            + "\\bfish[- ]?flavou?r(?:ed)?\\b|\\bfish[-\\s]+fragrant\\b|\\bfish[- ]?free\\b|"
                             + "\\bno\\s+fish\\b|\\b(?:vegan|vegetarian)\\s+fish\\b",
                     Pattern.CASE_INSENSITIVE);
     private static final Pattern FISH =
@@ -168,9 +168,12 @@ public final class CatalogValidation {
         if ("VALID".equals(o.priceStatus())) check(o.priceCents() != null && o.priceCents() > 0);
         else check(o.priceCents() == null);
         o.facets().forEach((key, value) -> facet(key, value, false));
-        String fishCheckText =
-                FISH_MASK.matcher(o.dishName() + " " + o.variantKey()).replaceAll(" ");
-        if (FISH.matcher(fishCheckText).find()) {
+        // Apply masks per field so a negation cannot span a name/variant boundary.
+        if (java.util.stream.Stream.of(
+                        o.dishName(), o.nameZh(), o.nameEn(), o.variantKey(), o.variantLabel())
+                .filter(java.util.Objects::nonNull)
+                .map(field -> FISH_MASK.matcher(field).replaceAll(" "))
+                .anyMatch(field -> FISH.matcher(field).find())) {
             check(
                     Set.of("CONFIRMED_PRESENT", "LIKELY_PRESENT")
                             .contains(o.facets().getOrDefault("allergen_fish", "UNKNOWN")));

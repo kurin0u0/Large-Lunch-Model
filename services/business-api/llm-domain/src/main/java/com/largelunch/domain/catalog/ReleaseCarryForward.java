@@ -5,8 +5,9 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Pure domain policy for safely carrying human facet verifications forward across catalog releases.
@@ -15,13 +16,16 @@ import java.util.Objects;
  * ONLY when:
  *
  * <ol>
+ *   <li>Both variants belong to the same restaurant.
  *   <li>The variant's canonical food-content fingerprint ({@code dishName}, {@code nameZh}, {@code
  *       nameEn}, {@code description}, {@code dishType}, {@code variantLabel}) is identical.
  *   <li>The new release does not introduce a newly flagged {@code conflict=true} state on the
  *       variant.
  *   <li>The new release's auto-mined risk for {@code attrKey} does not escalate strictly above the
  *       previous release's auto-mined risk when the verification claims safety ({@code
- *       CONFIRMED_ABSENT} for allergens/proteins or {@code CONFIRMED_PRESENT} for dietary certs).
+ *       CONFIRMED_ABSENT} for allergens/proteins or {@code CONFIRMED_PRESENT} and {@code
+ *       OPTION_AVAILABLE} for dietary certs). New contradictory evidence counts separately for each
+ *       ingredient, even when another ingredient already carried a higher risk.
  * </ol>
  *
  * <p>Otherwise, the verification is NOT carried forward and is enqueued in {@code
@@ -40,13 +44,19 @@ public final class ReleaseCarryForward {
         if (offers == null || offers.isEmpty()) {
             return "";
         }
+        return fingerprint(offers, true);
+    }
+
+    private static String fingerprint(List<CatalogData.Offer> offers, boolean includeRestaurant) {
         String joined =
                 offers.stream()
-                        .map(ReleaseCarryForward::canonicalOfferContent)
+                        .map(
+                                o ->
+                                        (includeRestaurant ? frame(o.restaurantId()) + "|" : "")
+                                                + canonicalOfferContent(o))
                         .distinct()
                         .sorted()
-                        .reduce((a, b) -> a + "\n" + b)
-                        .orElse("");
+                        .collect(Collectors.joining("\n"));
         return sha256Hex(joined.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -56,20 +66,28 @@ public final class ReleaseCarryForward {
             String storedPrevFingerprint,
             List<CatalogData.Offer> prevOffers,
             List<CatalogData.Offer> nextOffers) {
-        if (nextOffers == null || nextOffers.isEmpty()) {
+        // Dish IDs can be reused. Evidence for another kitchen must not follow the ID.
+        if (prevOffers == null
+                || prevOffers.isEmpty()
+                || nextOffers == null
+                || nextOffers.isEmpty()
+                || !Objects.equals(
+                        prevOffers.getFirst().restaurantId(),
+                        nextOffers.getFirst().restaurantId())) {
             return new Decision(false, REASON_CONTENT_CHANGED);
         }
-        String nextFp = contentFingerprint(nextOffers);
-        String prevFp =
-                storedPrevFingerprint != null && !storedPrevFingerprint.isBlank()
-                        ? storedPrevFingerprint
-                        : contentFingerprint(prevOffers);
-        if (prevFp.isEmpty() || !Objects.equals(prevFp, nextFp)) {
+        String prevFp = contentFingerprint(prevOffers);
+        // V10 stored fingerprints omitted restaurantId. Match that legacy encoding only
+        // against the actual previous release, then compare the full identities and upgrade.
+        if (!prevFp.equals(contentFingerprint(nextOffers))
+                || (storedPrevFingerprint != null
+                        && !storedPrevFingerprint.isBlank()
+                        && !storedPrevFingerprint.equals(prevFp)
+                        && !storedPrevFingerprint.equals(fingerprint(prevOffers, false)))) {
             return new Decision(false, REASON_CONTENT_CHANGED);
         }
 
-        boolean prevConflict =
-                prevOffers != null && prevOffers.stream().anyMatch(CatalogData.Offer::conflict);
+        boolean prevConflict = prevOffers.stream().anyMatch(CatalogData.Offer::conflict);
         boolean nextConflict = nextOffers.stream().anyMatch(CatalogData.Offer::conflict);
         if (!prevConflict && nextConflict) {
             return new Decision(false, REASON_NEW_CONFLICT);
@@ -86,50 +104,49 @@ public final class ReleaseCarryForward {
             String verifiedValue,
             List<CatalogData.Offer> prevOffers,
             List<CatalogData.Offer> nextOffers) {
-        int prevMax = maxRiskRank(attrKey, verifiedValue, prevOffers);
-        int nextMax = maxRiskRank(attrKey, verifiedValue, nextOffers);
-        return nextMax > prevMax;
+        if ("CONFIRMED_ABSENT".equals(verifiedValue)
+                && (attrKey.startsWith("allergen_") || attrKey.startsWith("protein_"))) {
+            return increased(attrKey, prevOffers, nextOffers);
+        }
+        if (!attrKey.startsWith("cert_")
+                || !Set.of("CONFIRMED_PRESENT", "OPTION_AVAILABLE").contains(verifiedValue))
+            return false;
+        if (increased(attrKey, prevOffers, nextOffers)) return true;
+        return switch (attrKey) {
+            case "cert_halal" -> increased("protein_pork", prevOffers, nextOffers);
+            case "cert_gluten_free" ->
+                    increased("allergen_gluten", prevOffers, nextOffers)
+                            || increased("allergen_wheat", prevOffers, nextOffers);
+            case "cert_vegan", "cert_vegetarian" ->
+                    CatalogData.PROTEINS.stream()
+                                    .anyMatch(
+                                            k -> increased("protein_" + k, prevOffers, nextOffers))
+                            || List.of("fish", "crustacea", "mollusc").stream()
+                                    .anyMatch(
+                                            k -> increased("allergen_" + k, prevOffers, nextOffers))
+                            || ("cert_vegan".equals(attrKey)
+                                    && (increased("allergen_egg", prevOffers, nextOffers)
+                                            || increased("allergen_milk", prevOffers, nextOffers)));
+            default -> false;
+        };
     }
 
-    private static int maxRiskRank(
-            String attrKey, String verifiedValue, List<CatalogData.Offer> offers) {
-        if (offers == null || offers.isEmpty()) {
-            return 0;
-        }
+    private static boolean increased(
+            String key, List<CatalogData.Offer> previous, List<CatalogData.Offer> next) {
+        return maxRisk(key, next) > maxRisk(key, previous);
+    }
+
+    private static int maxRisk(String key, List<CatalogData.Offer> offers) {
         int max = 0;
-        for (CatalogData.Offer o : offers) {
-            Map<String, String> facets = o.facets();
-            String autoVal = facets == null ? "UNKNOWN" : facets.getOrDefault(attrKey, "UNKNOWN");
-            int rank = riskRank(attrKey, verifiedValue, autoVal);
-            if (rank > max) {
-                max = rank;
-            }
+        for (var offer : offers) {
+            String value = offer.facets().getOrDefault(key, "UNKNOWN");
+            if (key.startsWith("cert_")) {
+                if ("CONFIRMED_ABSENT".equals(value)) return 2;
+            } else if ("PRESENT".equals(value) || "CONFIRMED_PRESENT".equals(value)) {
+                return 2;
+            } else if ("LIKELY_PRESENT".equals(value)) max = 1;
         }
         return max;
-    }
-
-    private static int riskRank(String attrKey, String verifiedValue, String autoVal) {
-        if (attrKey == null || autoVal == null) {
-            return 0;
-        }
-        if (attrKey.startsWith("allergen_") && "CONFIRMED_ABSENT".equals(verifiedValue)) {
-            return switch (autoVal) {
-                case "CONFIRMED_PRESENT" -> 2;
-                case "LIKELY_PRESENT" -> 1;
-                default -> 0;
-            };
-        }
-        if (attrKey.startsWith("protein_") && "CONFIRMED_ABSENT".equals(verifiedValue)) {
-            return switch (autoVal) {
-                case "PRESENT" -> 2;
-                case "LIKELY_PRESENT" -> 1;
-                default -> 0;
-            };
-        }
-        if (attrKey.startsWith("cert_") && "CONFIRMED_PRESENT".equals(verifiedValue)) {
-            return "CONFIRMED_ABSENT".equals(autoVal) ? 1 : 0;
-        }
-        return 0;
     }
 
     private static String canonicalOfferContent(CatalogData.Offer o) {

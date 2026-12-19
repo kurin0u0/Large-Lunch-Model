@@ -25,6 +25,7 @@ import org.springframework.stereotype.Component;
 public class AuthRedisManager {
     private static final Logger LOG = LoggerFactory.getLogger(AuthRedisManager.class);
     private static final DefaultRedisScript<Long> ISSUE = script("email_code_issue");
+    private static final DefaultRedisScript<Long> REFUND = script("email_code_refund");
     private static final DefaultRedisScript<Long> VERIFY = script("email_code_verify");
     private static final DefaultRedisScript<Long> LOGIN = script("login_window");
     private final StringRedisTemplate redis;
@@ -58,16 +59,25 @@ public class AuthRedisManager {
         }
     }
 
-    public void issue(String email, Purpose purpose, String ip, String code) {
-        String id = digest(email);
-        String key = prefix + "code:" + purpose + ":" + id;
-        var keys =
-                List.of(
-                        prefix + "cooldown:" + id,
-                        prefix + "daily:" + id,
-                        key,
-                        prefix + "send:" + digest(ip));
-        if (run(ISSUE, keys, hash(key, code), UUID.randomUUID().toString()) != 1) throw limited();
+    public record Reservation(String cooldown, String daily, String codeKey, String id) {}
+
+    public Reservation issue(String email, Purpose purpose, String ip, String code) {
+        String scope = purpose + ":" + digest(email);
+        String cooldown = prefix + "cooldown:" + scope;
+        String daily = prefix + "daily:" + scope;
+        String codeKey = prefix + "code:" + scope;
+        String id = UUID.randomUUID().toString();
+        var keys = List.of(cooldown, daily, codeKey, prefix + "send:" + digest(ip));
+        long day = run(ISSUE, keys, hash(codeKey, code), id);
+        if (day < 0) throw limited(-day);
+        return new Reservation(cooldown, daily + ":" + day, codeKey, id);
+    }
+
+    public void refund(Reservation reservation) {
+        run(
+                REFUND,
+                List.of(reservation.cooldown(), reservation.daily(), reservation.codeKey()),
+                reservation.id());
     }
 
     public void consume(String email, Purpose purpose, String code) {
@@ -80,20 +90,21 @@ public class AuthRedisManager {
             throw new BizException(400, "INVALID_VERIFICATION_CODE", "Invalid verification code");
     }
 
-    public record Attempt(String emailKey, String ipKey, String id, boolean challenge) {}
+    public record Attempt(
+            String emailKey, String ipKey, String id, boolean challenge, boolean auditEmailLimit) {}
 
     public Attempt attempt(String email, String ip) {
         String emailKey = prefix + "login:email:" + digest(email);
         String ipKey = prefix + "login:ip:" + digest(ip);
         String id = UUID.randomUUID().toString();
-        long previous = run(LOGIN, List.of(emailKey, ipKey), id);
-        if (previous < 0) throw limited();
-        return new Attempt(emailKey, ipKey, id, previous >= 5);
+        long decision = run(LOGIN, List.of(emailKey, ipKey), id);
+        if (decision < 0) throw limited(-decision);
+        return new Attempt(emailKey, ipKey, id, decision >= 1, decision == 2);
     }
 
     public void success(Attempt attempt) {
         try {
-            redis.delete(attempt.emailKey());
+            redis.opsForZSet().remove(attempt.emailKey(), attempt.id());
             redis.opsForZSet().remove(attempt.ipKey(), attempt.id());
         } catch (DataAccessException e) {
             LOG.warn("Login window cleanup deferred to TTL");
@@ -111,8 +122,9 @@ public class AuthRedisManager {
                 503, "SERVICE_UNAVAILABLE", "Authentication temporarily unavailable");
     }
 
-    private BizException limited() {
-        return new BizException(429, "AUTH_RATE_LIMITED", "Too many attempts, retry later");
+    private BizException limited(long seconds) {
+        return new BizException(
+                429, "AUTH_RATE_LIMITED", "Too many attempts, retry later", seconds);
     }
 
     public boolean revoked(AccessTokenManager.Identity token) {

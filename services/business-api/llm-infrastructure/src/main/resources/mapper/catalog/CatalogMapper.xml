@@ -18,9 +18,13 @@
      WHERE v.release_id=o.release_id AND v.dish_id=o.dish_id AND v.variant_key=o.variant_key
        AND v.attr_key=CONCAT('${prefix}',#{key}))
   </sql>
-  <sql id="facet">
-    COALESCE(<include refid="verifiedValue"/>,
-      JSON_UNQUOTE(JSON_EXTRACT(o.payload, CONCAT('$.facets.${prefix}',#{key}))), 'UNKNOWN')
+  <sql id="autoValue">
+    JSON_UNQUOTE(JSON_EXTRACT(o.payload, CONCAT('$.facets.${prefix}',#{key})))
+  </sql>
+  <!-- An inconclusive review cannot override a positive source signal. -->
+  <sql id="ingredientAllowed">
+    COALESCE(NULLIF(<include refid="verifiedValue"/>, 'UNKNOWN'),
+      <include refid="autoValue"/>, 'UNKNOWN') NOT IN ('PRESENT','CONFIRMED_PRESENT','LIKELY_PRESENT')
   </sql>
   <sql id="match">
     FROM catalog_offer o
@@ -53,25 +57,31 @@
     </if>
     <foreach collection="filter.allergens" item="key">
       <choose>
-        <when test="filter.strict or filter.recommendation">
+        <when test="filter.strict">
           AND <include refid="verifiedValue"><property name="prefix" value="allergen_"/></include> = 'CONFIRMED_ABSENT'
         </when>
         <otherwise>
-          AND <include refid="facet"><property name="prefix" value="allergen_"/></include> NOT IN ('CONFIRMED_PRESENT','LIKELY_PRESENT')
+          AND <include refid="ingredientAllowed"><property name="prefix" value="allergen_"/></include>
         </otherwise>
       </choose>
     </foreach>
     <foreach collection="filter.proteins" item="key">
-      AND <include refid="facet"><property name="prefix" value="protein_"/></include>
       <choose>
-        <when test="filter.recommendation">= 'CONFIRMED_ABSENT'</when>
-        <otherwise>NOT IN ('PRESENT','LIKELY_PRESENT')</otherwise>
+        <when test="filter.strict">
+          AND <include refid="verifiedValue"><property name="prefix" value="protein_"/></include> = 'CONFIRMED_ABSENT'
+        </when>
+        <otherwise>
+          AND <include refid="ingredientAllowed"><property name="prefix" value="protein_"/></include>
+        </otherwise>
       </choose>
     </foreach>
     <foreach collection="filter.diet" item="key">
       AND <choose>
-        <when test="filter.strict"><include refid="verifiedValue"><property name="prefix" value="cert_"/></include></when>
-        <otherwise><include refid="facet"><property name="prefix" value="cert_"/></include></otherwise>
+        <when test="filter.strict or filter.recommendation"><include refid="verifiedValue"><property name="prefix" value="cert_"/></include></when>
+        <otherwise>
+          COALESCE(<include refid="verifiedValue"><property name="prefix" value="cert_"/></include>,
+            <include refid="autoValue"><property name="prefix" value="cert_"/></include>)
+        </otherwise>
       </choose> = 'CONFIRMED_PRESENT'
     </foreach>
   </sql>
@@ -99,8 +109,11 @@
   </select>
   <select id="offers" resultType="com.largelunch.infra.catalog.CatalogMapper$Row">
     SELECT o.payload AS document, (SELECT JSON_OBJECTAGG(attr_key,verified_value) FROM facet_verification v
-      WHERE v.release_id=o.release_id AND v.dish_id=o.dish_id AND v.variant_key=o.variant_key) AS verified
+      WHERE v.release_id=o.release_id AND v.dish_id=o.dish_id AND v.variant_key=o.variant_key) AS verified,
+      COALESCE((SELECT MAX(v.verification_revision) FROM facet_verification v
+        WHERE v.release_id=o.release_id AND v.dish_id=o.dish_id AND v.variant_key=o.variant_key),0) AS verificationRevision
     <include refid="match"/> <include refid="price"/> <include refid="keyword"/>
+    <if test="priceId != null">AND o.price_id=#{priceId}</if>
     <if test="filter.cursor != null">
       <choose>
         <when test="filter.sort == 'price'">

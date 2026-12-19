@@ -10,8 +10,11 @@ import com.largelunch.domain.catalog.ReleaseCarryForward;
 import java.io.IOException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
@@ -71,6 +74,26 @@ public class ReleaseRepository {
                 data.expectedOffers());
     }
 
+    public boolean hasCreator(String id) {
+        return Boolean.TRUE.equals(
+                jdbc.queryForObject(
+                        "SELECT EXISTS(SELECT 1 FROM catalog_audit WHERE target_id=? AND action_type='CREATE')",
+                        Boolean.class,
+                        id));
+    }
+
+    public boolean importedBy(String id, String actor) {
+        return Boolean.TRUE.equals(
+                jdbc.queryForObject(
+                        """
+            SELECT EXISTS(SELECT 1 FROM catalog_audit WHERE target_id=? AND actor=?
+                AND action_type IN ('CREATE','UPLOAD','VALIDATED'))
+            """,
+                        Boolean.class,
+                        id,
+                        actor));
+    }
+
     public void audit(String actor, String action, String target, String detail) {
         jdbc.update(
                 "INSERT INTO catalog_audit(actor,action_type,target_id,detail) VALUES(?,?,?,?)",
@@ -88,6 +111,11 @@ public class ReleaseRepository {
                 id);
     }
 
+    public String activeReleaseId() {
+        return jdbc.queryForObject(
+                "SELECT active_release_id FROM catalog_state WHERE state_id=1", String.class);
+    }
+
     public String lockPointer() {
         return jdbc.queryForObject(
                 "SELECT active_release_id FROM catalog_state WHERE state_id=1 FOR UPDATE",
@@ -103,6 +131,13 @@ public class ReleaseRepository {
     public void bumpRevision() {
         jdbc.update(
                 "UPDATE catalog_state SET catalog_revision=catalog_revision+1 WHERE state_id=1");
+    }
+
+    public long bumpVerificationRevision() {
+        jdbc.update(
+                "UPDATE catalog_state SET verification_revision=verification_revision+1 WHERE state_id=1");
+        return jdbc.queryForObject(
+                "SELECT verification_revision FROM catalog_state WHERE state_id=1", Long.class);
     }
 
     public List<String> chunkHashes(String id) {
@@ -174,12 +209,13 @@ public class ReleaseRepository {
                         release.releaseId()));
     }
 
-    public boolean permitted(boolean display) {
+    public boolean permitted(boolean display, boolean lock) {
         return jdbc.queryForList(
                                 """
             SELECT channel FROM source_policy WHERE channel IN ('GOOGLE_MAPS','UBER_EATS') AND storage_allowed='ALLOWED'
-                AND (NOT ? OR display_allowed='ALLOWED') AND expires_at > UTC_TIMESTAMP(6) FOR SHARE
-            """,
+                AND (NOT ? OR display_allowed='ALLOWED') AND expires_at > UTC_TIMESTAMP(6)
+            """
+                                        + (lock ? " FOR SHARE" : ""),
                                 String.class,
                                 display)
                         .size()
@@ -223,9 +259,10 @@ public class ReleaseRepository {
             String verifiedBy,
             String evidenceRef,
             String sourceReleaseId,
-            String contentFingerprint) {}
+            String contentFingerprint,
+            Instant verifiedAt) {}
 
-    public List<Map<String, Object>> reviewQueue(String active) {
+    public List<Map<String, Object>> reviewQueue(String active, int offset, int limit) {
         if (active == null) {
             return List.of();
         }
@@ -246,20 +283,28 @@ public class ReleaseRepository {
                 WHERE q.release_id = ? AND q.status = 'PENDING'
                 GROUP BY q.dish_id, q.variant_key, q.attr_key, q.invalidation_reason, q.previous_verified_value
                 UNION ALL
-                SELECT DISTINCT o.dish_id, o.variant_key, o.restaurant_id,
-                       o.payload->>'$.dishName' AS name,
+                SELECT o.dish_id, o.variant_key, MIN(o.restaurant_id) AS restaurant_id,
+                       MIN(o.payload->>'$.dishName') AS name,
                        NULL AS attr_key,
                        'CONFLICT' AS reason,
                        NULL AS previous_verified_value,
                        1 AS priority
                 FROM catalog_offer o
                 WHERE o.release_id = ? AND o.payload->'$.conflict' = TRUE
+                  AND NOT EXISTS (
+                    SELECT 1 FROM facet_verification v WHERE v.release_id=o.release_id
+                      AND v.dish_id=o.dish_id AND v.variant_key=o.variant_key
+                      AND v.source_release_id IS NULL AND v.verified_value <> 'UNKNOWN'
+                  )
+                GROUP BY o.dish_id, o.variant_key
             ) queue_rows
             ORDER BY priority, dish_id, variant_key, attr_key
-            LIMIT 100
+            LIMIT ? OFFSET ?
             """,
                 active,
-                active);
+                active,
+                limit,
+                offset);
     }
 
     public List<CatalogData.Offer> offersForVariant(
@@ -276,15 +321,47 @@ public class ReleaseRepository {
                 variantKey);
     }
 
-    public List<StoredVerification> verificationsForRelease(String releaseId) {
+    public record VariantKey(String dishId, String variantKey) {}
+
+    public Map<VariantKey, List<CatalogData.Offer>> offersForVariants(
+            String releaseId, List<VariantKey> keys) {
+        if (keys.isEmpty()) return Map.of();
+        var parameters = new ArrayList<String>();
+        parameters.add(releaseId);
+        for (VariantKey key : keys) {
+            parameters.add(key.dishId());
+            parameters.add(key.variantKey());
+        }
+        String tuples = String.join(",", Collections.nCopies(keys.size(), "(?,?)"));
+        return jdbc
+                .query(
+                        "SELECT payload FROM catalog_offer WHERE release_id=? AND (dish_id,variant_key) IN ("
+                                + tuples
+                                + ")",
+                        (rs, n) -> parseOffer(rs.getString(1)),
+                        parameters.toArray())
+                .stream()
+                .collect(Collectors.groupingBy(o -> new VariantKey(o.dishId(), o.variantKey())));
+    }
+
+    public List<StoredVerification> verificationsForRelease(
+            String releaseId, StoredVerification after, int size) {
+        String seek = after == null ? "" : " AND (dish_id,variant_key,attr_key)>(?,?,?)";
+        Object[] params =
+                after == null
+                        ? new Object[] {releaseId, size}
+                        : new Object[] {
+                            releaseId, after.dishId(), after.variantKey(), after.attrKey(), size
+                        };
         return jdbc.query(
                 """
             SELECT dish_id, variant_key, attr_key, verified_value, verified_by, evidence_ref,
-                   source_release_id, content_fingerprint
+                   source_release_id, content_fingerprint, verified_at
             FROM facet_verification
             WHERE release_id=?
-            ORDER BY dish_id, variant_key, attr_key
-            """,
+            """
+                        + seek
+                        + " ORDER BY dish_id, variant_key, attr_key LIMIT ?",
                 (rs, num) ->
                         new StoredVerification(
                                 rs.getString(1),
@@ -294,62 +371,75 @@ public class ReleaseRepository {
                                 rs.getString(5),
                                 rs.getString(6),
                                 rs.getString(7),
-                                rs.getString(8)),
-                releaseId);
+                                rs.getString(8),
+                                rs.getTimestamp(9).toInstant()),
+                params);
     }
 
-    public int carryForwardVerification(
-            String targetReleaseId,
-            StoredVerification sv,
-            String originReleaseId,
-            String contentFingerprint) {
-        return jdbc.update(
+    public record Carried(StoredVerification verification, String fingerprint) {}
+
+    public record Invalidated(StoredVerification verification, String reason) {}
+
+    // Multi-row statements avoid a round trip per facet even on drivers without batch rewriting.
+    public void carryForward(String target, String previous, List<Carried> rows) {
+        if (rows.isEmpty()) return;
+        String values = String.join(",", Collections.nCopies(rows.size(), "(?,?,?,?,?,?,?,?,?,?)"));
+        var parameters = new ArrayList<Object>();
+        for (Carried row : rows) {
+            var sv = row.verification();
+            Collections.addAll(
+                    parameters,
+                    target,
+                    sv.dishId(),
+                    sv.variantKey(),
+                    sv.attrKey(),
+                    sv.verifiedValue(),
+                    sv.verifiedBy(),
+                    sv.evidenceRef(),
+                    sv.sourceReleaseId() == null ? previous : sv.sourceReleaseId(),
+                    row.fingerprint(),
+                    time(sv.verifiedAt()));
+        }
+        jdbc.update(
                 """
-            INSERT IGNORE INTO facet_verification(
+            INSERT INTO facet_verification(
                 release_id, dish_id, variant_key, attr_key, verified_value, verified_by,
-                evidence_ref, source_release_id, content_fingerprint
-            ) VALUES (?,?,?,?,?,?,?,?,?)
-            """,
-                targetReleaseId,
-                sv.dishId(),
-                sv.variantKey(),
-                sv.attrKey(),
-                sv.verifiedValue(),
-                sv.verifiedBy(),
-                sv.evidenceRef(),
-                originReleaseId,
-                contentFingerprint);
+                evidence_ref, source_release_id, content_fingerprint, verified_at
+            ) VALUES
+            """
+                        + values,
+                parameters.toArray());
     }
 
-    public void enqueueReverification(
-            String targetReleaseId,
-            StoredVerification sv,
-            String previousReleaseId,
-            String reason) {
+    public void enqueueReverification(String target, String previous, List<Invalidated> rows) {
+        if (rows.isEmpty()) return;
+        String values =
+                String.join(",", Collections.nCopies(rows.size(), "(?,?,?,?,?,?,?,'PENDING')"));
+        var parameters = new ArrayList<Object>();
+        for (Invalidated row : rows) {
+            var sv = row.verification();
+            Collections.addAll(
+                    parameters,
+                    target,
+                    sv.dishId(),
+                    sv.variantKey(),
+                    sv.attrKey(),
+                    previous,
+                    sv.verifiedValue(),
+                    row.reason());
+        }
         jdbc.update(
                 """
             INSERT INTO facet_reverification_queue(
                 release_id, dish_id, variant_key, attr_key, previous_release_id,
                 previous_verified_value, invalidation_reason, status
-            ) VALUES (?,?,?,?,?,?,?,'PENDING')
-            ON DUPLICATE KEY UPDATE
-                previous_release_id = VALUES(previous_release_id),
-                previous_verified_value = VALUES(previous_verified_value),
-                invalidation_reason = VALUES(invalidation_reason),
-                status = 'PENDING',
-                resolved_at = NULL,
-                resolved_by = NULL
-            """,
-                targetReleaseId,
-                sv.dishId(),
-                sv.variantKey(),
-                sv.attrKey(),
-                previousReleaseId,
-                sv.verifiedValue(),
-                reason);
+            ) VALUES
+            """
+                        + values,
+                parameters.toArray());
     }
 
-    public void verify(String actor, Verification v) {
+    public void verify(String actor, Verification v, long revision) {
         List<CatalogData.Offer> offers =
                 offersForVariant(v.releaseId(), v.dishId(), v.variantKey());
         if (offers.isEmpty()) throw missing();
@@ -358,11 +448,11 @@ public class ReleaseRepository {
                 """
             INSERT INTO facet_verification(
                 release_id,dish_id,variant_key,attr_key,verified_value,verified_by,evidence_ref,
-                source_release_id,content_fingerprint
-            ) VALUES(?,?,?,?,?,?,?,NULL,?)
+                source_release_id,content_fingerprint,verification_revision
+            ) VALUES(?,?,?,?,?,?,?,NULL,?,?)
             ON DUPLICATE KEY UPDATE
                 verified_value=?,verified_by=?,evidence_ref=?,source_release_id=NULL,
-                content_fingerprint=?,verified_at=UTC_TIMESTAMP(6)
+                content_fingerprint=?,verification_revision=?,verified_at=UTC_TIMESTAMP(6)
             """,
                 v.releaseId(),
                 v.dishId(),
@@ -372,10 +462,13 @@ public class ReleaseRepository {
                 actor,
                 v.evidenceRef(),
                 fp,
+                revision,
                 v.verifiedValue(),
                 actor,
                 v.evidenceRef(),
-                fp);
+                fp,
+                revision);
+        if ("UNKNOWN".equals(v.verifiedValue())) return;
         jdbc.update(
                 """
             UPDATE facet_reverification_queue

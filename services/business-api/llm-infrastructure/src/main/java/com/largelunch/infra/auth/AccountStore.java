@@ -99,7 +99,7 @@ public class AccountStore {
             """)
                 .param(userId)
                 .update();
-        audit(actorId, userId, "ACCOUNT_DISABLED");
+        audit(userId, actorId, "ACCOUNT_DISABLED");
     }
 
     public void insert(
@@ -149,6 +149,24 @@ public class AccountStore {
                 .update();
     }
 
+    // Compare against the same MySQL clock that stamped revoked_at on rotation. The caller
+    // holds the user lock, so logout, reset and disable cannot change this result mid-rotation.
+    public boolean recentRotationWithActiveFamily(String oldSessionId, int graceSeconds) {
+        return db.sql(
+                        """
+            SELECT EXISTS (
+                SELECT 1 FROM auth_session retired JOIN auth_session live
+                  ON live.token_family_id=retired.token_family_id AND live.user_id=retired.user_id
+                WHERE retired.session_id=? AND retired.replaced_by_session_id IS NOT NULL
+                  AND retired.revoked_at>UTC_TIMESTAMP(6) - INTERVAL ? SECOND
+                  AND live.revoked_at IS NULL AND live.expires_at>UTC_TIMESTAMP(6)
+            )
+            """)
+                .params(oldSessionId, graceSeconds)
+                .query(Boolean.class)
+                .single();
+    }
+
     public List<String> revokeFamily(long userId, String family) {
         var active =
                 db.sql(
@@ -170,6 +188,16 @@ public class AccountStore {
         db.sql(
                         "UPDATE auth_session SET revoked_at=UTC_TIMESTAMP(6) WHERE user_id=? AND revoked_at IS NULL")
                 .param(userId)
+                .update();
+    }
+
+    public void auditLoginPressure(String email) {
+        db.sql(
+                        """
+            INSERT INTO security_audit (user_id,actor_id,event_type)
+            SELECT id,0,'LOGIN_EMAIL_LIMIT' FROM users WHERE email=?
+            """)
+                .param(email)
                 .update();
     }
 

@@ -14,7 +14,7 @@ final class SchemaMigration {
                         + System.getenv().getOrDefault("DB_PORT", "3306")
                         + "/"
                         + required("DB_NAME")
-                        + "?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true";
+                        + "?connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true&sslMode=REQUIRED";
         Flyway.configure()
                 .dataSource(url, required("DB_MIGRATION_USER"), required("DB_MIGRATION_PASSWORD"))
                 .cleanDisabled(true)
