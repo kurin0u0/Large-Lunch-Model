@@ -8,6 +8,14 @@
 - 节点文档：docs/<node>/
 ```
 
+## 2026-12-19 · 暗色主题与 AI 娘看板娘 · opus
+
+- 新增：暗色主题「夜港」。原型里写死的颜色全部改成语义 token，暗色只覆盖 token 的值，浅色效果不变。默认跟随系统设置，也可以在「我的 → 外观」里手动选，选择存在本机（[ADR 0012](docs/adr/0012-dark-theme-tokens-opus.md)）。
+- 变更：看板娘改用公开的 AI 娘形象（[lmy414/ai-chan-sheets](https://github.com/lmy414/ai-chan-sheets)，原作 ZipZipPipe，CC BY-NC-SA 4.0，只能非商业使用）。共有 GPT、Claude、Gemini、Grok、DeepSeek 五位可选，聊天时的表情会跟着状态变化，页脚和「我的」页面显示署名（[ADR 0013](docs/adr/0013-public-ai-chan-personas-opus.md)）。原创「小午」不再使用，[ADR 0008](docs/adr/0008-original-mascot-persona-opus.md) 已被取代。
+- 决定：选哪位 AI 娘只影响形象，不切换模型。界面不显示「模型：xxx」。按角色切换模型的事以后再定（[ADR 0014](docs/adr/0014-persona-not-model-switch-opus.md)）。
+- 变更：[规范升到 v0.4](docs/03-specs/frontend/frontend-ui-ux-spec-opus.md)，[原型升到 v0.4](docs/02-design/frontend/prototype-opus/index.html)。检查脚本增加了暗色对比度、两种主题下的全部页面、AI 娘立绘与表情、选择记忆等检查，共 257 项，全部通过。
+- 说明：本节点没有后端、迁移或 API 变更。节点文档见 [docs/frontend-theme-persona/](docs/frontend-theme-persona/spec-opus.md)。
+
 ## 2026-12-19 · 前端 UI/UX 设计 · opus
 
 - 新增：[前端 UI/UX 设计规范 v0.3](docs/03-specs/frontend/frontend-ui-ux-spec-opus.md)，在用户确认的 v0.2 视觉（港湾蓝主色、樱粉点缀、淡悉尼线稿、原创看板娘「小午」）基础上，补齐菜品搜索、登录、找回密码、“我的”4 个界面，以及 18 种聊天状态、8 种目录状态和账号错误的界面。

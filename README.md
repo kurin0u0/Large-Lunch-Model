@@ -4,6 +4,17 @@
 
 面向悉尼 CBD 及周边的门店和菜品目录，以可追溯的菜单事实支持预算内选餐，逐步扩展不同 Model、Persona 与 Skill。
 
+## 2026-12-19 · 暗色主题与 AI 娘看板娘（Opus）
+
+前端规范和原型升到 v0.4。前端应用代码还没有开始写。
+
+- **暗色主题「夜港」**：底色是深海军蓝，主色是港湾灯光蓝，樱粉和暖黄仍然只做点缀。默认跟随系统设置，也可以在「我的 → 外观」里手动切换。浅色效果和以前完全一样。
+- **AI 娘看板娘**：使用 [lmy414/ai-chan-sheets](https://github.com/lmy414/ai-chan-sheets) 的公开形象（原作 ZipZipPipe），有 GPT、Claude、Gemini、Grok、DeepSeek 五位可选。首页和登录页显示全身立绘，聊天页显示半身像，表情会跟着思考、说话、出错等状态变化。**选哪位只影响形象，不会切换模型**。
+- **授权**：素材许可是 CC BY-NC-SA 4.0，只能非商业使用。素材目录附有[署名说明](docs/02-design/frontend/prototype-opus/assets/ai-chan/README.md)。网站加广告、收费或正式公开上线之前，需要先取得原作者的授权。
+- **验证**：`node tools/prototype/check_prototype.mjs` 共 257 项检查，全部通过。检查覆盖两种主题下的 10 个界面、两种视图、全部状态、27 组对比度、五位 AI 娘的立绘与表情，以及主题和角色选择在刷新后是否保留。
+
+查看方法：用浏览器打开[原型](docs/02-design/frontend/prototype-opus/index.html)，顶部工具条可以切换主题和 AI 娘。本节点的文档有 [Spec](docs/frontend-theme-persona/spec-opus.md)、[AC](docs/frontend-theme-persona/ac-opus.md)、[TDD](docs/frontend-theme-persona/tdd-opus.md)、[HLD](docs/frontend-theme-persona/hld-opus.md)、[LLD](docs/frontend-theme-persona/lld-opus.md)、[ADR 0012–0014](docs/adr/)、[API 说明](docs/frontend-theme-persona/api-opus.md)（本节点没有 API 变更）和 [CHANGELOG](CHANGELOG.md)。
+
 ## 2026-12-19 · 前端 UI/UX 设计（Opus）
 
 前端的样子和每种情况下显示什么，现在都有了可以照着实现和验收的规范。前端应用代码还没有开始写。
@@ -213,7 +224,7 @@ powershell -ExecutionPolicy Bypass -File "..\..\scripts\open-login-chrome.ps1"
 | [已标注数据与 CV 识别规范](docs/03-specs/data/annotated-data-spec.md) | V3 餐馆/菜品/价格三表与外卖/堂食双表 Schema、722 图 CV 辨析结果、18 类菜品字典与跨团队对接规范 |
 | [数据挖掘与忌口过敏原增强规范（V4）](docs/03-specs/data/data-mining-enrichment-spec.md) | 采纳 Opus 修订后的 V4 规范：Phase 0 地基修复、FSANZ PEAL 12 过敏原、规格级筛选、时间衰减评论特征与 300 菜金标评估 |
 | [数据挖掘设计草案（Neon / Opus）](docs/02-design/data-mining/data-mining-enrichment-design-neon.md) | 先出 [Neon 草案](docs/02-design/data-mining/data-mining-enrichment-design-neon.md)，再经 [Opus 评审补充](docs/02-design/data-mining/data-mining-enrichment-design-opus.md) 的跨 Agent 设计演进存档 |
-| [前端 UI/UX 设计规范 v0.3](docs/03-specs/frontend/frontend-ui-ux-spec-opus.md) | 港湾蓝配色 Token、看板娘「小午」外形与状态、悉尼线稿背景、10 个界面、聊天 / 目录 / 账号全部状态、忌口模式、可访问性与验收清单；[原型](docs/02-design/frontend/prototype-opus/index.html) |
+| [前端 UI/UX 设计规范 v0.4](docs/03-specs/frontend/frontend-ui-ux-spec-opus.md) | 港湾蓝 / 夜港两套配色 Token、五位可选 AI 娘看板娘与状态、悉尼线稿背景、10 个界面、聊天 / 目录 / 账号全部状态、忌口模式、可访问性与验收清单；[原型](docs/02-design/frontend/prototype-opus/index.html) |
 | [VPS 与 Cloudflare 部署要求](docs/05-delivery/deployment-requirements.md) | Compose、Tunnel / WAF / Turnstile / R2、Nginx、发信、CI/CD、备份恢复与成本 |
 | [本地开发要求](docs/05-delivery/local-development.md) | Host + Docker Compose（MySQL / Redis / Mailpit）、Turnstile mock、fixture、多实例验收与排障 |
 | [交付实践与团队组织](docs/01-requirements/delivery-model-comparison-au-us-cn.md) | 团队 ownership、Discovery / Alpha / Beta、Sprint 与交付协作建议 |
