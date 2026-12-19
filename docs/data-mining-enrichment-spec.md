@@ -4,7 +4,7 @@
 - **更新日期**：2026-12-13
 - **设计演进路径**：本规范先由 Neon 产出初版方案（[Neon 草案](data-mining-enrichment-design-neon.md)），随后经 Opus 评审与修订补充（[Opus 评审版](data-mining-enrichment-design-opus.md)），最终**全面采纳 Opus 修订方案**并落地为 Flyway `V4` Schema、Phase 0 地基清洗、纯本地确定性/规则挖掘管线（Tier 1 + Tier 2 + Hard Guard + Reducer）及自动化测试与 300 规格历史自检。
 - **历史统计对应批次**：`run_v4_20261212_e46694cb`（`pipeline_version = v4.0.0-opus`，`rules_version = allergens:1.2.0|cuisines:1.0.0`，**0 次外部 LLM 调用**，严格遵守 `source.llm_processing_allowed = UNKNOWN` 合规门禁）
-- **当前最新代码（V5，含审阅闭环）**：已升级至 `v5.0.0-neon` 与 `allergens:1.5.0`，并补齐 MySQL Flyway `V9` 精确键排序规则、SQLite V5 原子迁移（`facet_verification` + `prices.price_condition DEFAULT 'UNKNOWN'` + `CHECK`）、盲标严格白名单拒收门禁与双端（Python + Java/MySQL 8.4）回归测试；完整 V5 变更、三版实库对照与跨团队契约见 [数据挖掘 V5 规范](data-mining-v5-spec-neon.md)。下列第 2–4 节保留 V4（`3733aa9`）历史实测分布以便对照追溯。
+- **当前最新代码（V5 含审阅闭环与三项后续决策）**：已升级至 `v5.0.0-neon` 与 `allergens:1.7.0`，补齐 MySQL Flyway `V9` 精确键排序规则与 `V10` 跨 release 内容指纹/风险门控 `facet_verification` 结转与 `facet_reverification_queue`、SQLite V5 原子迁移（`facet_verification` + `prices.price_condition DEFAULT 'UNKNOWN'` + `CHECK`）、`GUEST` 纳入门店 `budget_tier`（Sundeck `AUD 28.00` / `22_TO_30`）、盲标严格白名单拒收门禁与三轮 300 规格隔离盲标验证（零样本 Round 3 蛋白 P 95.31% / 过敏原 R 89.34%）；完整 V5 变更与跨团队契约见 [数据挖掘 V5 规范](data-mining-v5-spec-neon.md)。下列第 2–4 节保留 V4（`3733aa9`）历史实测分布以便对照追溯。
 - **目标读者**：数据审核与运营团队、后端工程师（Java / Spring Boot / MyBatis）、前端工程师（Next.js / TypeScript）、算法与 AI 工程师（Python / FastAPI）、运维与 DBA 工程师
 - **上位与同级规范**：[数据要求](data-requirements.md)、[Sprint 1 MVP 与 User Stories](sprint-1-mvp-and-user-stories.md)、[已采集数据格式规范](collected-data-spec.md)、[已标注数据与 CV 识别规范](annotated-data-spec.md)、[技术栈与架构要求](../tech-stack-requirements.md)
 
