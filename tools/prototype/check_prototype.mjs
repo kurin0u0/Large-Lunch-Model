@@ -30,6 +30,14 @@ const pairs = [
   ['white on primary', '#FFFFFF', '#3272B6', 4.5], ['primary on white', '#3272B6', '#FFFFFF', 4.5], ['primary on paper', '#3272B6', '#FFFAF4', 4.5], ['primary on paper-2', '#3272B6', '#EEF5FB', 4.5],
   ['pink text on pink-soft', '#9A2F4F', '#FDE6EC', 4.5], ['matcha text on matcha-soft', '#2F5535', '#DDEBDB', 4.5],
   ['mustard text on mustard-soft', '#6B4D0A', '#F5E6BF', 4.5], ['chat byline on white', '#B23A62', '#FFFFFF', 4.5],
+  // Dark theme 「夜港」 (v0.4). Text pairs need 4.5:1; component borders (input/card outline) need 3:1 (WCAG 1.4.11).
+  ['dark ink on paper', '#E8EEF7', '#121A2C', 4.5], ['dark ink on surface', '#E8EEF7', '#1D2944', 4.5],
+  ['dark ink-2 on paper', '#AEBBD2', '#121A2C', 4.5], ['dark ink-2 on paper-2', '#AEBBD2', '#18223A', 4.5], ['dark ink-2 on surface', '#AEBBD2', '#1D2944', 4.5],
+  ['dark on-primary on primary', '#0F1A2E', '#8CBDF0', 4.5], ['dark primary on paper', '#8CBDF0', '#121A2C', 4.5], ['dark primary on surface', '#8CBDF0', '#1D2944', 4.5],
+  ['dark ink on primary-soft', '#E8EEF7', '#24395C', 4.5], ['dark pink text on pink-soft', '#F7B8C8', '#3A2133', 4.5],
+  ['dark matcha text on matcha-soft', '#A6D9AE', '#1E3527', 4.5], ['dark mustard text on mustard-soft', '#EDCB7C', '#3A3020', 4.5],
+  ['dark ink-2 on unknown chip', '#AEBBD2', '#2A3349', 4.5], ['dark chat byline on surface', '#F49AB4', '#1D2944', 4.5],
+  ['dark border on surface', '#7487AD', '#1D2944', 3], ['dark border on paper', '#7487AD', '#121A2C', 3],
 ];
 
 const failures = [];
@@ -43,15 +51,19 @@ for (const [name, fg, bg, min] of pairs) {
 }
 
 const browser = await chromium.launch();
-for (const phone of [false, true]) {
+for (const [theme, phone] of [['light', false], ['light', true], ['dark', false], ['dark', true]]) {
   const ctx = await browser.newContext({ viewport: { width: phone ? 460 : 1360, height: 900 } });
   const p = await ctx.newPage();
   const errors = [];
   p.on('pageerror', (e) => errors.push(e.message));
   p.on('console', (m) => { if (m.type() === 'error' && !/fonts\.g/.test(m.text())) errors.push(m.text()); });
-  await p.goto(url + '#home' + (phone ? '?device=phone' : ''));
+  await p.goto(url + '#home?theme=' + theme + (phone ? '&device=phone' : ''));
   await p.waitForTimeout(400);
-  const dev = phone ? 'phone' : 'desktop';
+  const dev = `${theme} ${phone ? 'phone' : 'desktop'}`;
+  const pre = (theme === 'dark' ? 'dark-' : '') + (phone ? 'phone-' : '');
+  checks++;
+  const applied = await p.evaluate(() => document.documentElement.getAttribute('data-theme'));
+  if (applied !== theme) fail(`${dev}: data-theme is ${applied}`);
   for (const s of screens) {
     await p.evaluate((h) => { location.hash = h; }, s);
     await p.waitForTimeout(80);
@@ -73,7 +85,7 @@ for (const phone of [false, true]) {
     if (r.unnamed.length) fail(`${dev} ${s}: controls without accessible name ${JSON.stringify(r.unnamed)}`);
     if (shots && ['home', 'search', 'store', 'chat', 'login', 'account', 'dishes', 'dish'].includes(s)) {
       await p.addStyleTag({ content: '*{animation:none!important}.proto{display:none!important}' });
-      await (await p.$('#device')).screenshot({ path: `${shots}/${phone ? 'phone-' : ''}${s}.png` });
+      await (await p.$('#device')).screenshot({ path: `${shots}/${pre}${s}.png` });
     }
   }
   for (const st of pageStates) {
@@ -99,8 +111,22 @@ for (const phone of [false, true]) {
   await p.evaluate(() => { const r = document.querySelector('input[name="mode"][value="delivery"]'); r.checked = true; r.dispatchEvent(new Event('change')); location.hash = 'store'; });
   const deliv = await p.evaluate(() => [...document.querySelectorAll('#s-store .only-deliv')].some((e) => e.offsetParent !== null) && [...document.querySelectorAll('#s-store .only-dine')].every((e) => e.offsetParent === null));
   if (!deliv) fail(`${dev} delivery mode does not swap store actions`);
-  if (shots) { await p.addStyleTag({ content: '.proto{display:none!important}' }); await (await p.$('#device')).screenshot({ path: `${shots}/${phone ? 'phone-' : ''}store-delivery.png` }); }
+  if (shots) { await p.addStyleTag({ content: '.proto{display:none!important}' }); await (await p.$('#device')).screenshot({ path: `${shots}/${pre}store-delivery.png` }); }
   if (errors.length) fail(`${dev} script errors: ${errors.join(' | ')}`);
+  await ctx.close();
+}
+// Theme preference: follows the system until the user picks one, and the pick survives a reload.
+{
+  const ctx = await browser.newContext({ colorScheme: 'dark' });
+  const p = await ctx.newPage();
+  await p.goto(url + '#account');
+  checks++;
+  if (await p.evaluate(() => document.documentElement.getAttribute('data-theme')) !== 'dark') fail('system dark preference not followed');
+  await p.click('input[name="theme"][value="light"] + span');
+  await p.reload();
+  checks++;
+  const after = await p.evaluate(() => [document.documentElement.getAttribute('data-theme'), document.querySelector('input[name="theme"]:checked').value]);
+  if (after[0] !== 'light' || after[1] !== 'light') fail(`saved light preference not restored: ${after}`);
   await ctx.close();
 }
 await browser.close();
