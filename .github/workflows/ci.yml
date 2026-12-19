@@ -105,22 +105,18 @@ jobs:
               print(f"  - {name}")
           PY
 
-      - name: Check Python syntax across services and tools
+      - name: Check Python and shell syntax across services, tools and scripts
         run: |
+          bash -n scripts/verify-backend.sh
+          bash -n deploy/staging.sh
           python - <<'PY'
-          from pathlib import Path
           import py_compile
-          import sys
+          import subprocess
 
-          py_files = []
-          for root in (Path("services"), Path("tools")):
-              if not root.exists():
-                  continue
-              for path in sorted(root.rglob("*.py")):
-                  if any(part in {".venv", "venv", "__pycache__"} for part in path.parts):
-                      continue
-                  py_files.append(path)
-
+          tracked = subprocess.check_output(
+              ["git", "ls-files", "-z", "--", "services", "tools", "scripts"], text=True
+          )
+          py_files = [p for p in tracked.split("\0") if p.endswith(".py")]
           for path in py_files:
               py_compile.compile(str(path), doraise=True)
 
