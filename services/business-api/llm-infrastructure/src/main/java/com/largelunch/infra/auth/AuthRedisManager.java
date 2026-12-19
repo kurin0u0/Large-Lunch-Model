@@ -69,7 +69,7 @@ public class AuthRedisManager {
         String id = UUID.randomUUID().toString();
         var keys = List.of(cooldown, daily, codeKey, prefix + "send:" + digest(ip));
         long day = run(ISSUE, keys, hash(codeKey, code), id);
-        if (day == 0) throw limited();
+        if (day < 0) throw limited(-day);
         return new Reservation(cooldown, daily + ":" + day, codeKey, id);
     }
 
@@ -98,7 +98,7 @@ public class AuthRedisManager {
         String ipKey = prefix + "login:ip:" + digest(ip);
         String id = UUID.randomUUID().toString();
         long decision = run(LOGIN, List.of(emailKey, ipKey), id);
-        if (decision < 0) throw limited();
+        if (decision < 0) throw limited(-decision);
         return new Attempt(emailKey, ipKey, id, decision >= 1, decision == 2);
     }
 
@@ -122,8 +122,9 @@ public class AuthRedisManager {
                 503, "SERVICE_UNAVAILABLE", "Authentication temporarily unavailable");
     }
 
-    private BizException limited() {
-        return new BizException(429, "AUTH_RATE_LIMITED", "Too many attempts, retry later");
+    private BizException limited(long seconds) {
+        return new BizException(
+                429, "AUTH_RATE_LIMITED", "Too many attempts, retry later", seconds);
     }
 
     public boolean revoked(AccessTokenManager.Identity token) {

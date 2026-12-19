@@ -99,7 +99,7 @@ public class AccountStore {
             """)
                 .param(userId)
                 .update();
-        audit(actorId, userId, "ACCOUNT_DISABLED");
+        audit(userId, actorId, "ACCOUNT_DISABLED");
     }
 
     public void insert(

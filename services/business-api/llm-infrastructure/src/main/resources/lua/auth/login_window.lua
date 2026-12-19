@@ -1,11 +1,14 @@
--- -1 = IP hard limit, 0 = ordinary login, 1 = Turnstile, 2 = Turnstile + audit.
+-- Negative seconds = retry delay at IP hard limit, 0 = ordinary login, 1 = Turnstile, 2 = Turnstile + audit.
 -- Count in-flight attempts before BCrypt. Email pressure alone must never lock the owner out.
 local now = tonumber(redis.call('TIME')[1])
 for _, key in ipairs(KEYS) do
     redis.call('ZREMRANGEBYSCORE', key, '-inf', now - 900)
 end
 local ip = redis.call('ZCARD', KEYS[2])
-if ip >= 20 then return -1 end
+if ip >= 20 then
+    local oldest = tonumber(redis.call('ZRANGE', KEYS[2], 0, 0, 'WITHSCORES')[2])
+    return -(oldest + 900 - now)
+end
 local email = redis.call('ZCARD', KEYS[1])
 for _, key in ipairs(KEYS) do
     redis.call('ZADD', key, now, ARGV[1])

@@ -2,6 +2,7 @@ package com.largelunch.interfaces.auth;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.largelunch.app.auth.SessionManager;
+import com.largelunch.interfaces.common.RequestTraceFilter;
 import jakarta.servlet.DispatcherType;
 import java.util.List;
 import org.springframework.context.annotation.Bean;
@@ -46,7 +47,10 @@ public class SecurityConfig {
                 .logout(AbstractHttpConfigurer::disable)
                 .requestCache(AbstractHttpConfigurer::disable)
                 .cors(c -> c.configurationSource(corsSource))
-                .addFilterBefore(auth, CorsFilter.class)
+                // A trusted SPA must see rejection details even when the body or bearer token is
+                // invalid.
+                .addFilterAfter(new RequestTraceFilter(json), CorsFilter.class)
+                .addFilterAfter(auth, RequestTraceFilter.class)
                 .authorizeHttpRequests(
                         routes -> {
                             routes.dispatcherTypeMatchers(

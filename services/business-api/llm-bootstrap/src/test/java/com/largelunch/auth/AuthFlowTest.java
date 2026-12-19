@@ -8,11 +8,16 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.fasterxml.jackson.databind.JsonNode;
 import com.largelunch.IntegrationTest;
 import com.largelunch.app.auth.AuthService;
+import com.largelunch.app.auth.SessionManager;
 import com.largelunch.app.auth.TurnstileService;
+import com.largelunch.app.recommendation.RecommendationService;
 import com.largelunch.common.error.BizException;
 import com.largelunch.domain.auth.Credentials.Purpose;
+import com.largelunch.domain.recommendation.Actor;
+import com.largelunch.domain.recommendation.Turn;
 import com.largelunch.infra.auth.AccessTokenManager;
 import com.largelunch.infra.auth.AuthRedisManager;
+import com.largelunch.infra.recommendation.AiGateway;
 import jakarta.servlet.http.Cookie;
 import java.util.Map;
 import java.util.UUID;
@@ -20,6 +25,7 @@ import java.util.concurrent.*;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.MediaType;
@@ -29,6 +35,7 @@ import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.context.jdbc.Sql;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.web.client.RestClient;
 import org.testcontainers.containers.GenericContainer;
@@ -55,6 +62,9 @@ class AuthFlowTest extends IntegrationTest {
 
     @MockitoSpyBean StringRedisTemplate redis;
     @MockitoSpyBean JavaMailSender sender;
+    @MockitoSpyBean SessionManager sessions;
+    @MockitoSpyBean AiGateway gateway;
+    @Autowired RecommendationService recommendations;
     @Autowired AuthService auth;
     @Autowired AuthRedisManager codes;
     @Autowired TurnstileService challenge;
@@ -166,7 +176,13 @@ class AuthFlowTest extends IntegrationTest {
                                 "REGISTER",
                                 "turnstileToken",
                                 mockToken("auth_email_code")))
-                .andExpect(status().isTooManyRequests());
+                .andExpect(status().isTooManyRequests())
+                .andExpect(jsonPath("$.retryable").value(false))
+                .andExpect(
+                        header().string(
+                                        "Retry-After",
+                                        org.hamcrest.Matchers.matchesPattern(
+                                                "[1-9]|[1-5][0-9]|60")));
         mvc.perform(post(AUTH + "refresh").cookie(first.cookie()))
                 .andExpect(status().isForbidden());
         mvc.perform(
@@ -389,12 +405,18 @@ class AuthFlowTest extends IntegrationTest {
             assertThatThrownBy(() -> codes.issue(email, purpose, ip, "123456"))
                     .isInstanceOfSatisfying(
                             BizException.class,
-                            ex -> assertThat(ex.code()).isEqualTo("AUTH_RATE_LIMITED"));
+                            ex -> {
+                                assertThat(ex.code()).isEqualTo("AUTH_RATE_LIMITED");
+                                assertThat(ex.retryAfterSeconds()).isBetween(1L, 86400L);
+                            });
         }
         assertThatThrownBy(() -> codes.issue("other@example.test", Purpose.REGISTER, ip, "123456"))
                 .isInstanceOfSatisfying(
                         BizException.class,
-                        ex -> assertThat(ex.code()).isEqualTo("AUTH_RATE_LIMITED"));
+                        ex -> {
+                            assertThat(ex.code()).isEqualTo("AUTH_RATE_LIMITED");
+                            assertThat(ex.retryAfterSeconds()).isBetween(3500L, 3600L);
+                        });
     }
 
     @Test
@@ -448,5 +470,188 @@ class AuthFlowTest extends IntegrationTest {
                         BizException.class,
                         ex -> assertThat(ex.code()).isEqualTo("AUTH_RATE_LIMITED"));
         codes.consume(email, Purpose.REGISTER, "123456");
+    }
+
+    @Test
+    void trustedCorsAppliesBeforeAuthAndContentLimitWhileUnknownOriginsRemainBlocked()
+            throws Exception {
+        mvc.perform(
+                        options("/api/v1/me")
+                                .header("Origin", ORIGIN)
+                                .header("Access-Control-Request-Method", "GET")
+                                .header("Access-Control-Request-Headers", "Authorization"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Origin", ORIGIN));
+        mvc.perform(
+                        get("/api/v1/me")
+                                .header("Origin", ORIGIN)
+                                .header("Authorization", "Bearer invalid.jwt.token"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("AUTH_REQUIRED"))
+                .andExpect(header().string("Access-Control-Allow-Origin", ORIGIN))
+                .andExpect(header().string("Access-Control-Allow-Credentials", "true"));
+        mvc.perform(
+                        get("/api/v1/me")
+                                .header("Origin", "https://evil.test")
+                                .header("Authorization", "Bearer invalid.jwt.token"))
+                .andExpect(status().isForbidden())
+                .andExpect(header().doesNotExist("Access-Control-Allow-Origin"));
+        mvc.perform(
+                        post(AUTH + "logout")
+                                .header("Origin", "https://evil.test")
+                                .header("Referer", ORIGIN + "/login"))
+                .andExpect(status().isForbidden())
+                .andExpect(header().doesNotExist("Set-Cookie"));
+    }
+
+    @Test
+    void trustedCorsPreservesStreamSizeErrorsAndDatabaseFailures() throws Exception {
+        mvc.perform(
+                        post("/api/v1/recommendations/stream")
+                                .header("Origin", ORIGIN)
+                                .content(new byte[32769]))
+                .andExpect(status().isPayloadTooLarge())
+                .andExpect(jsonPath("$.code").value("REQUEST_TOO_LARGE"))
+                .andExpect(header().string("Access-Control-Allow-Origin", ORIGIN))
+                .andExpect(header().string("Access-Control-Allow-Credentials", "true"));
+        doThrow(new DataAccessResourceFailureException("simulated failure"))
+                .when(sessions)
+                .authenticate("unavailable");
+        mvc.perform(
+                        get("/api/v1/me")
+                                .header("Origin", ORIGIN)
+                                .header("Authorization", "Bearer unavailable"))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"))
+                .andExpect(header().string("Access-Control-Allow-Origin", ORIGIN))
+                .andExpect(header().string("Access-Control-Allow-Credentials", "true"));
+    }
+
+    @Test
+    void verifiedEmailRequiredBeforeAnyRecommendationAdmission() throws Exception {
+        var session = register();
+        jdbc.update("UPDATE users SET email_verified=false WHERE id=?", session.userId());
+        String id = recommendations.create(session.userId(), "Lunch").id();
+        var command =
+                Map.of(
+                        "conversationId",
+                        id,
+                        "expectedConversationVersion",
+                        0,
+                        "message",
+                        "Lunch",
+                        "budget",
+                        Map.of("amount", "12.00", "currency", "AUD", "scope", "MENU_SUBTOTAL"),
+                        "filters",
+                        Map.of("mode", "DINE_IN"),
+                        "turnstileToken",
+                        mockToken("ai_chat"));
+        mvc.perform(
+                        post("/api/v1/recommendations/stream")
+                                .header("Origin", ORIGIN)
+                                .header("Authorization", session.bearer())
+                                .header("Idempotency-Key", UUID.randomUUID().toString())
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(json.writeValueAsBytes(command)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("EMAIL_VERIFICATION_REQUIRED"))
+                .andExpect(header().string("Access-Control-Allow-Origin", ORIGIN));
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT COUNT(*) FROM ai_request WHERE user_id=?",
+                                Long.class,
+                                session.userId()))
+                .isZero();
+        codes.issue(email, Purpose.VERIFY_EMAIL, "192.0.2.18", "012345");
+        mvc.perform(
+                        post(AUTH + "email/verify")
+                                .header("Authorization", session.bearer())
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(json.writeValueAsBytes(Map.of("code", "012345"))))
+                .andExpect(status().isOk());
+        me(session).andExpect(jsonPath("$.data.emailVerified").value(true));
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT COUNT(*) FROM security_audit WHERE user_id=? AND event_type='EMAIL_VERIFIED'",
+                                Long.class,
+                                session.userId()))
+                .isOne();
+    }
+
+    @Test
+    @Sql("/catalog/demo.sql")
+    void adminCannotDisableSelfAndDisablingAnotherAccountRevokesSessionsAndCancelsOutstandingWork()
+            throws Exception {
+        var target = register();
+        var principal = sessions.authenticate(target.bearer().substring(7));
+        var turn =
+                new Turn(
+                        recommendations.create(target.userId(), "Lunch").id(),
+                        0,
+                        "Lunch",
+                        new Turn.Budget("12.00", "AUD", "MENU_SUBTOTAL"),
+                        Map.of("mode", "DINE_IN"),
+                        null);
+        var job =
+                recommendations.prepare(
+                        new Actor(target.userId(), principal.sessionId()),
+                        "auth-disable",
+                        turn,
+                        mockToken("ai_chat"));
+        assertThat(recommendations.status(target.userId(), job.id()).state()).isEqualTo("ADMITTED");
+        doNothing().when(gateway).cancel(job.id());
+        String actorEmail = UUID.randomUUID() + "@example.test";
+        codes.issue(actorEmail, Purpose.REGISTER, "192.0.2.17", "123456");
+        var actor = auth.register(actorEmail, PASSWORD, "123456", mockToken("auth_register"));
+        long admin = actor.token().user().id();
+        jdbc.update("INSERT INTO user_role(user_id,role_code) VALUES (?,'ROLE_ADMIN')", admin);
+        String bearer = "Bearer " + actor.token().accessToken();
+        mvc.perform(post("/api/v1/admin/users/{id}/disable", admin).header("Authorization", bearer))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"));
+        mvc.perform(
+                        post("/api/v1/admin/users/{id}/disable", target.userId())
+                                .header("Authorization", bearer))
+                .andExpect(status().isOk());
+        assertThat(recommendations.status(target.userId(), job.id()).state())
+                .isEqualTo("CANCELLED");
+        assertThat(recommendations.usage(target.userId())).containsEntry("active", 0L);
+        verify(gateway).cancel(job.id());
+        me(target).andExpect(status().isUnauthorized());
+        rotate(target.cookie()).andExpect(status().isUnauthorized());
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT COUNT(*) FROM security_audit WHERE actor_id=? AND user_id=? AND event_type='ACCOUNT_DISABLED'",
+                                Long.class,
+                                admin,
+                                target.userId()))
+                .isOne();
+    }
+
+    @Test
+    void loginRateLimitReflectsActualIpWindow() throws Exception {
+        String ip = "192.0.2.53";
+        for (int i = 0; i < 20; i++) codes.attempt(email, ip);
+        var response =
+                mvc.perform(
+                                post(AUTH + "login")
+                                        .with(
+                                                r -> {
+                                                    r.setRemoteAddr(ip);
+                                                    return r;
+                                                })
+                                        .contentType(MediaType.APPLICATION_JSON)
+                                        .content(
+                                                json.writeValueAsBytes(
+                                                        Map.of(
+                                                                "email",
+                                                                email,
+                                                                "password",
+                                                                PASSWORD))))
+                        .andExpect(status().isTooManyRequests())
+                        .andExpect(jsonPath("$.retryable").value(false))
+                        .andReturn()
+                        .getResponse();
+        assertThat(Integer.parseInt(response.getHeader("Retry-After"))).isBetween(880, 900);
     }
 }
