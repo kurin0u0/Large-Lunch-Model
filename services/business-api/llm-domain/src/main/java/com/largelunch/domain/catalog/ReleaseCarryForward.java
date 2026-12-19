@@ -7,6 +7,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.stream.Collectors;
 
 /**
  * Pure domain policy for safely carrying human facet verifications forward across catalog releases.
@@ -15,6 +16,7 @@ import java.util.Objects;
  * ONLY when:
  *
  * <ol>
+ *   <li>Both variants belong to the same restaurant.
  *   <li>The variant's canonical food-content fingerprint ({@code dishName}, {@code nameZh}, {@code
  *       nameEn}, {@code description}, {@code dishType}, {@code variantLabel}) is identical.
  *   <li>The new release does not introduce a newly flagged {@code conflict=true} state on the
@@ -45,8 +47,7 @@ public final class ReleaseCarryForward {
                         .map(ReleaseCarryForward::canonicalOfferContent)
                         .distinct()
                         .sorted()
-                        .reduce((a, b) -> a + "\n" + b)
-                        .orElse("");
+                        .collect(Collectors.joining("\n"));
         return sha256Hex(joined.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -56,7 +57,14 @@ public final class ReleaseCarryForward {
             String storedPrevFingerprint,
             List<CatalogData.Offer> prevOffers,
             List<CatalogData.Offer> nextOffers) {
-        if (nextOffers == null || nextOffers.isEmpty()) {
+        // Dish IDs can be reused. Evidence for another kitchen must not follow the ID.
+        if (prevOffers == null
+                || prevOffers.isEmpty()
+                || nextOffers == null
+                || nextOffers.isEmpty()
+                || !Objects.equals(
+                        prevOffers.getFirst().restaurantId(),
+                        nextOffers.getFirst().restaurantId())) {
             return new Decision(false, REASON_CONTENT_CHANGED);
         }
         String nextFp = contentFingerprint(nextOffers);
@@ -68,8 +76,7 @@ public final class ReleaseCarryForward {
             return new Decision(false, REASON_CONTENT_CHANGED);
         }
 
-        boolean prevConflict =
-                prevOffers != null && prevOffers.stream().anyMatch(CatalogData.Offer::conflict);
+        boolean prevConflict = prevOffers.stream().anyMatch(CatalogData.Offer::conflict);
         boolean nextConflict = nextOffers.stream().anyMatch(CatalogData.Offer::conflict);
         if (!prevConflict && nextConflict) {
             return new Decision(false, REASON_NEW_CONFLICT);

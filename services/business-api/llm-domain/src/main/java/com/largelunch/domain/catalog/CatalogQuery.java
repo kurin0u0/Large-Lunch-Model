@@ -199,6 +199,10 @@ public record CatalogQuery(
         }
     }
 
+    public boolean requiresVerification() {
+        return strict && (!allergens.isEmpty() || !proteins.isEmpty() || !diet.isEmpty());
+    }
+
     public boolean hasDishCondition() {
         return maxCents != null
                 || !dishType.isEmpty()

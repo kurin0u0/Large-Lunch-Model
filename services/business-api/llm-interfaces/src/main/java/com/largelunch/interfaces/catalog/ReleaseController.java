@@ -4,6 +4,9 @@ import static com.largelunch.domain.catalog.ReleaseData.*;
 
 import com.largelunch.app.catalog.ReleaseService;
 import com.largelunch.common.api.ApiResult;
+import io.swagger.v3.oas.annotations.media.ArraySchema;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 import java.security.Principal;
@@ -61,10 +64,12 @@ public class ReleaseController {
 
     @PostMapping(value = "/ingestion/batches/{id}/records", consumes = "application/json")
     @PreAuthorize(IMPORT)
-    public ApiResult<String> upload(@PathVariable String id, HttpServletRequest request)
+    public ApiResult<String> upload(
+            @PathVariable String id, HttpServletRequest request, Principal user)
             throws IOException {
         return ApiResult.ok(
-                service.append(id, request.getInputStream().readNBytes(512 * 1024 + 1)));
+                service.append(
+                        user.getName(), id, request.getInputStream().readNBytes(512 * 1024 + 1)));
     }
 
     @PostMapping("/ingestion/batches/{id}/complete")
@@ -109,6 +114,26 @@ public class ReleaseController {
     @PreAuthorize(REVIEW)
     public ApiResult<Boolean> verify(@RequestBody Verification verification, Principal user) {
         service.verify(user.getName(), verification);
+        return ApiResult.ok(true);
+    }
+
+    @PostMapping("/facet-verifications/batch")
+    @PreAuthorize(REVIEW)
+    @io.swagger.v3.oas.annotations.parameters.RequestBody(
+            required = true,
+            description =
+                    "Atomic updates for distinct (dishId, variantKey, attrKey) keys of the active release",
+            content =
+                    @Content(
+                            mediaType = "application/json",
+                            array =
+                                    @ArraySchema(
+                                            minItems = 1,
+                                            maxItems = 100,
+                                            schema = @Schema(implementation = Verification.class))))
+    public ApiResult<Boolean> verifyBatch(
+            @RequestBody List<Verification> verifications, Principal user) {
+        service.verifyBatch(user.getName(), verifications);
         return ApiResult.ok(true);
     }
 }

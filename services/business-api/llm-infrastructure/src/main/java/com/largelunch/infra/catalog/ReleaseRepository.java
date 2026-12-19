@@ -71,6 +71,26 @@ public class ReleaseRepository {
                 data.expectedOffers());
     }
 
+    public boolean hasCreator(String id) {
+        return Boolean.TRUE.equals(
+                jdbc.queryForObject(
+                        "SELECT EXISTS(SELECT 1 FROM catalog_audit WHERE target_id=? AND action_type='CREATE')",
+                        Boolean.class,
+                        id));
+    }
+
+    public boolean importedBy(String id, String actor) {
+        return Boolean.TRUE.equals(
+                jdbc.queryForObject(
+                        """
+            SELECT EXISTS(SELECT 1 FROM catalog_audit WHERE target_id=? AND actor=?
+                AND action_type IN ('CREATE','UPLOAD','VALIDATED'))
+            """,
+                        Boolean.class,
+                        id,
+                        actor));
+    }
+
     public void audit(String actor, String action, String target, String detail) {
         jdbc.update(
                 "INSERT INTO catalog_audit(actor,action_type,target_id,detail) VALUES(?,?,?,?)",
@@ -103,6 +123,13 @@ public class ReleaseRepository {
     public void bumpRevision() {
         jdbc.update(
                 "UPDATE catalog_state SET catalog_revision=catalog_revision+1 WHERE state_id=1");
+    }
+
+    public long bumpVerificationRevision() {
+        jdbc.update(
+                "UPDATE catalog_state SET verification_revision=verification_revision+1 WHERE state_id=1");
+        return jdbc.queryForObject(
+                "SELECT verification_revision FROM catalog_state WHERE state_id=1", Long.class);
     }
 
     public List<String> chunkHashes(String id) {
@@ -223,7 +250,8 @@ public class ReleaseRepository {
             String verifiedBy,
             String evidenceRef,
             String sourceReleaseId,
-            String contentFingerprint) {}
+            String contentFingerprint,
+            Instant verifiedAt) {}
 
     public List<Map<String, Object>> reviewQueue(String active) {
         if (active == null) {
@@ -280,7 +308,7 @@ public class ReleaseRepository {
         return jdbc.query(
                 """
             SELECT dish_id, variant_key, attr_key, verified_value, verified_by, evidence_ref,
-                   source_release_id, content_fingerprint
+                   source_release_id, content_fingerprint, verified_at
             FROM facet_verification
             WHERE release_id=?
             ORDER BY dish_id, variant_key, attr_key
@@ -294,7 +322,8 @@ public class ReleaseRepository {
                                 rs.getString(5),
                                 rs.getString(6),
                                 rs.getString(7),
-                                rs.getString(8)),
+                                rs.getString(8),
+                                rs.getTimestamp(9).toInstant()),
                 releaseId);
     }
 
@@ -307,8 +336,8 @@ public class ReleaseRepository {
                 """
             INSERT IGNORE INTO facet_verification(
                 release_id, dish_id, variant_key, attr_key, verified_value, verified_by,
-                evidence_ref, source_release_id, content_fingerprint
-            ) VALUES (?,?,?,?,?,?,?,?,?)
+                evidence_ref, source_release_id, content_fingerprint, verified_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?)
             """,
                 targetReleaseId,
                 sv.dishId(),
@@ -318,7 +347,8 @@ public class ReleaseRepository {
                 sv.verifiedBy(),
                 sv.evidenceRef(),
                 originReleaseId,
-                contentFingerprint);
+                contentFingerprint,
+                time(sv.verifiedAt()));
     }
 
     public void enqueueReverification(
@@ -349,7 +379,7 @@ public class ReleaseRepository {
                 reason);
     }
 
-    public void verify(String actor, Verification v) {
+    public void verify(String actor, Verification v, long revision) {
         List<CatalogData.Offer> offers =
                 offersForVariant(v.releaseId(), v.dishId(), v.variantKey());
         if (offers.isEmpty()) throw missing();
@@ -358,11 +388,11 @@ public class ReleaseRepository {
                 """
             INSERT INTO facet_verification(
                 release_id,dish_id,variant_key,attr_key,verified_value,verified_by,evidence_ref,
-                source_release_id,content_fingerprint
-            ) VALUES(?,?,?,?,?,?,?,NULL,?)
+                source_release_id,content_fingerprint,verification_revision
+            ) VALUES(?,?,?,?,?,?,?,NULL,?,?)
             ON DUPLICATE KEY UPDATE
                 verified_value=?,verified_by=?,evidence_ref=?,source_release_id=NULL,
-                content_fingerprint=?,verified_at=UTC_TIMESTAMP(6)
+                content_fingerprint=?,verification_revision=?,verified_at=UTC_TIMESTAMP(6)
             """,
                 v.releaseId(),
                 v.dishId(),
@@ -372,10 +402,12 @@ public class ReleaseRepository {
                 actor,
                 v.evidenceRef(),
                 fp,
+                revision,
                 v.verifiedValue(),
                 actor,
                 v.evidenceRef(),
-                fp);
+                fp,
+                revision);
         jdbc.update(
                 """
             UPDATE facet_reverification_queue

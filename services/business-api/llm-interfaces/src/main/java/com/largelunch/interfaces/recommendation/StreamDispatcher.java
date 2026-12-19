@@ -90,9 +90,9 @@ public class StreamDispatcher {
                                     seq,
                                     "status",
                                     Map.of("state", status.state(), "replay", true));
-                        else if (status.result() != null)
+                        if (status.result() != null)
                             send(emitter, job.id(), seq, "result", status.result());
-                        else
+                        else if (status.errorCode() != null)
                             send(
                                     emitter,
                                     job.id(),

@@ -34,9 +34,18 @@ public class CatalogService {
     private final VenueCacheManager cache;
     private final ObjectMapper json;
     private final Clock clock;
+    private final java.time.Duration hoursMaxAge;
 
     public CatalogService(
-            CatalogMapper mapper, VenueCacheManager cache, ObjectMapper json, Clock clock) {
+            CatalogMapper mapper,
+            VenueCacheManager cache,
+            ObjectMapper json,
+            Clock clock,
+            @org.springframework.beans.factory.annotation.Value("${CATALOG_HOURS_MAX_AGE_DAYS:90}")
+                    int hoursDays) {
+        if (hoursDays < 1 || hoursDays > 365)
+            throw new IllegalArgumentException("CATALOG_HOURS_MAX_AGE_DAYS must be 1..365");
+        this.hoursMaxAge = java.time.Duration.ofDays(hoursDays);
         this.mapper = mapper;
         this.cache = cache;
         this.json = json;
@@ -51,6 +60,7 @@ public class CatalogService {
             Venue profile,
             Integer distanceMeters,
             String openingStatus,
+            Instant hoursObservedAt,
             List<Fee> excludedFees,
             String overviewStatus,
             long catalogRevision) {}
@@ -92,33 +102,55 @@ public class CatalogService {
         }
     }
 
+    public Candidate.Pool recommendationPool(Map<String, String> filters, boolean external) {
+        var eligible = candidates(filters, external);
+        if (!eligible.isEmpty() || !"STRICT".equalsIgnoreCase(filters.get("allergenMode"))) {
+            return new Candidate.Pool(eligible, false);
+        }
+        // Diagnose an empty set only. No unverified choice can enter the frozen pool.
+        return new Candidate.Pool(List.of(), !candidates(ordinary(filters), external).isEmpty());
+    }
+
     public List<Candidate> candidates(Map<String, String> filters, boolean external) {
-        View view = view(filters, true, false, null, external);
+        return candidates(filters, external, null);
+    }
+
+    private List<Candidate> candidates(
+            Map<String, String> filters, boolean external, Candidate selected) {
+        View view =
+                view(
+                        filters,
+                        true,
+                        false,
+                        selected == null ? null : selected.dishId(),
+                        external,
+                        selected == null ? null : selected.priceId());
         if (view.empty()) return List.of();
         return mapper.offers(view.selection()).stream()
                 .limit(30)
-                .map(row -> read(row.document(), Offer.class))
                 .map(
-                        offer ->
-                                new Candidate(
-                                        view.revision(),
-                                        offer.priceId(),
-                                        offer.dishId(),
-                                        offer.variantKey(),
-                                        offer.restaurantId(),
-                                        offer.dishName(),
-                                        view.restaurants()
-                                                .get(offer.restaurantId())
-                                                .profile()
-                                                .name(),
-                                        offer.channel(),
-                                        offer.mode(),
-                                        offer.priceCents()))
+                        row -> {
+                            Offer offer = read(row.document(), Offer.class);
+                            return new Candidate(
+                                    view.revision(),
+                                    offer.priceId(),
+                                    offer.dishId(),
+                                    offer.variantKey(),
+                                    offer.restaurantId(),
+                                    offer.dishName(),
+                                    view.restaurants().get(offer.restaurantId()).profile().name(),
+                                    offer.channel(),
+                                    offer.mode(),
+                                    offer.priceCents(),
+                                    item(view, row, offer).warnings(),
+                                    row.verificationRevision());
+                        })
                 .toList();
     }
 
     public boolean revalidate(Candidate candidate, Map<String, String> filters, boolean external) {
-        return candidates(filters, external).contains(candidate);
+        // A different variant entering the top 30 must not invalidate a still eligible choice.
+        return candidates(filters, external, candidate).contains(candidate);
     }
 
     public Page<RestaurantVO> restaurants(Map<String, String> filters) {
@@ -153,7 +185,7 @@ public class CatalogService {
         venues.sort(sort.thenComparing(r -> r.profile().restaurantId()));
         if (f.cursor() != null) {
             RestaurantVO last = view.restaurants().get(f.cursor().lastId());
-            if (last == null || !venues.contains(last)) throw invalid();
+            if (last == null) throw invalid();
             venues.removeIf(
                     row ->
                             sort.thenComparing(r -> r.profile().restaurantId()).compare(row, last)
@@ -170,7 +202,9 @@ public class CatalogService {
         return new Page<>(
                 venues.stream().limit(f.limit()).toList(),
                 cursor,
-                venues.isEmpty() ? emptyReason(f) : null);
+                venues.isEmpty()
+                        ? emptyReason(f, () -> !restaurants(ordinary(filters)).items().isEmpty())
+                        : null);
     }
 
     public RestaurantVO restaurant(String id, Map<String, String> filters) {
@@ -186,7 +220,11 @@ public class CatalogService {
         View view = view(filters, false, false, dishId, false);
         CatalogQuery f = view.selection().filter();
         List<CatalogMapper.Row> rows = view.empty() ? List.of() : mapper.offers(view.selection());
-        List<ItemVO> result = rows.stream().limit(f.limit()).map(row -> item(view, row)).toList();
+        List<ItemVO> result =
+                rows.stream()
+                        .limit(f.limit())
+                        .map(row -> item(view, row, read(row.document(), Offer.class)))
+                        .toList();
         if (result.isEmpty() && dishId != null) throw notFound();
         String cursor = null;
         if (rows.size() > f.limit()) {
@@ -200,7 +238,10 @@ public class CatalogService {
                                             : last.priceCents())
                             .encode();
         }
-        String reason = result.isEmpty() ? emptyReason(f) : null;
+        String reason =
+                result.isEmpty()
+                        ? emptyReason(f, () -> !items(ordinary(filters), null).items().isEmpty())
+                        : null;
         if (result.isEmpty()
                 && !view.empty()
                 && f.maxCents() != null
@@ -210,8 +251,7 @@ public class CatalogService {
         return new Page<>(result, cursor, reason);
     }
 
-    private ItemVO item(View view, CatalogMapper.Row row) {
-        Offer offer = read(row.document(), Offer.class);
+    private ItemVO item(View view, CatalogMapper.Row row, Offer offer) {
         CatalogQuery f = view.selection().filter();
         RestaurantVO restaurant = view.restaurants().get(offer.restaurantId());
         Map<String, String> verified = Map.of();
@@ -222,7 +262,19 @@ public class CatalogService {
             throw new IllegalStateException("Invalid verification", e);
         }
         Map<String, String> facets = new HashMap<>(offer.facets());
-        facets.putAll(verified);
+        Set<String> verifiedAttributes = new java.util.HashSet<>();
+        // A human UNKNOWN never certifies a claim or suppresses an ingredient risk.
+        verified.forEach(
+                (key, value) -> {
+                    if ("UNKNOWN".equals(value)) {
+                        if ((key.startsWith("allergen_") || key.startsWith("protein_"))
+                                && Set.of("PRESENT", "CONFIRMED_PRESENT", "LIKELY_PRESENT")
+                                        .contains(facets.getOrDefault(key, "UNKNOWN"))) return;
+                    } else {
+                        verifiedAttributes.add(key);
+                    }
+                    facets.put(key, value);
+                });
         List<String> warnings = new ArrayList<>();
         if (offer.conflict()) warnings.add("FACET_CONFLICT");
         if ("GUEST".equals(offer.condition())) warnings.add("GUEST_ENTRY_CONDITIONS");
@@ -264,7 +316,7 @@ public class CatalogService {
                 offer.evidence(),
                 "DELIVERY".equals(offer.mode()) ? fees(restaurant.profile()) : List.of(),
                 facets,
-                verified.keySet(),
+                verifiedAttributes,
                 offer.spiceLevel(),
                 offer.portion(),
                 warnings,
@@ -277,6 +329,16 @@ public class CatalogService {
             boolean restaurantList,
             String dishId,
             boolean external) {
+        return view(filters, recommendation, restaurantList, dishId, external, null);
+    }
+
+    private View view(
+            Map<String, String> filters,
+            boolean recommendation,
+            boolean restaurantList,
+            String dishId,
+            boolean external,
+            String priceId) {
         Instant now = clock.instant();
         CatalogQuery f = CatalogQuery.parse(filters, recommendation, restaurantList, now);
         CatalogMapper.State active = mapper.active(external);
@@ -298,6 +360,7 @@ public class CatalogService {
                                 v,
                                 distance,
                                 status,
+                                v.observedAt(),
                                 "DINE_IN".equals(f.mode()) || !v.delivery() ? List.of() : fees(v),
                                 "NOT_READY",
                                 active.revision()));
@@ -311,6 +374,7 @@ public class CatalogService {
                         List.copyOf(venues.keySet()),
                         f,
                         dishId,
+                        priceId,
                         now));
     }
 
@@ -346,11 +410,11 @@ public class CatalogService {
         return price == null ? null : new BigDecimal(price);
     }
 
-    private static String status(Venue v, CatalogQuery f) {
+    private String status(Venue v, CatalogQuery f) {
         Instant at = f.openAt().toInstant();
         if (v.windows() == null
                 || at.isBefore(v.observedAt())
-                || !at.isBefore(v.observedAt().plusSeconds(7 * 86400))) return "HOURS_UNKNOWN";
+                || !at.isBefore(v.observedAt().plus(hoursMaxAge))) return "HOURS_UNKNOWN";
         boolean open =
                 v.windows().stream()
                         .anyMatch(
@@ -386,8 +450,15 @@ public class CatalogService {
                 new Fee("SMALL_ORDER_FEE", null, null));
     }
 
-    private static String emptyReason(CatalogQuery f) {
-        return f.strict() && (!f.allergens().isEmpty() || !f.diet().isEmpty())
+    private static Map<String, String> ordinary(Map<String, String> filters) {
+        var ordinary = new HashMap<>(filters);
+        ordinary.remove("allergenMode");
+        return ordinary;
+    }
+
+    private static String emptyReason(
+            CatalogQuery f, java.util.function.BooleanSupplier hasOrdinaryMatch) {
+        return f.requiresVerification() && hasOrdinaryMatch.getAsBoolean()
                 ? "STRICT_NO_VERIFIED_DATA"
                 : "NO_MATCH";
     }

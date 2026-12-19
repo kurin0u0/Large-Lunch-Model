@@ -11,13 +11,14 @@ import org.apache.ibatis.annotations.Select;
 public interface CatalogMapper {
     record State(long revision, String releaseId) {}
 
-    record Row(String document, String verified) {}
+    record Row(String document, String verified, long verificationRevision) {}
 
     record Selection(
             String releaseId,
             List<String> venues,
             CatalogQuery filter,
             String dishId,
+            String priceId,
             Instant now) {}
 
     State active(@Param("external") boolean external);

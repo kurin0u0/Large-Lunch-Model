@@ -6,20 +6,28 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.largelunch.IntegrationTest;
 import com.largelunch.app.catalog.CatalogService;
 import com.largelunch.app.catalog.ReleaseService;
 import com.largelunch.common.error.BizException;
 import com.largelunch.domain.catalog.CatalogData.Offer;
 import com.largelunch.domain.catalog.CatalogData.Venue;
+import com.largelunch.domain.catalog.ReleaseCarryForward;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.MediaType;
 import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.context.jdbc.Sql;
 
@@ -33,6 +41,163 @@ class CatalogReleaseTest extends IntegrationTest {
     void operatorCannotPublish() throws Exception {
         mvc.perform(post("/api/v1/admin/catalog-releases/demo/publish"))
                 .andExpect(status().isForbidden());
+    }
+
+    private static final String BATCH = "/api/v1/admin/facet-verifications/batch";
+
+    private long verificationRevision() {
+        return jdbc.queryForObject(
+                "SELECT verification_revision FROM catalog_state WHERE state_id=1", Long.class);
+    }
+
+    private static Verification peanut(String variant) {
+        return new Verification(
+                "demo", "demo-curry", variant, "allergen_peanut", "CONFIRMED_ABSENT", "manual");
+    }
+
+    @Test
+    @WithMockUser(roles = "REVIEWER")
+    void verificationBatchSharesOneRevisionAndLeavesExistingCursorUsable() throws Exception {
+        var page = catalog.items(Map.of("limit", "1", "sort", "price"), null);
+        long before = verificationRevision();
+        mvc.perform(
+                        post(BATCH)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        json.writeValueAsBytes(
+                                                List.of(peanut("PORK"), peanut("CHICKEN")))))
+                .andExpect(status().isOk());
+        assertThat(verificationRevision()).isEqualTo(before + 1);
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT verification_revision FROM facet_verification WHERE release_id='demo'",
+                                Long.class))
+                .containsExactly(before + 1, before + 1);
+        assertThat(catalog.items(Map.of("cursor", page.cursor(), "sort", "price"), null).items())
+                .hasSize(3);
+
+        releases.verify("reviewer", peanut("PORK"));
+        assertThat(verificationRevision()).isEqualTo(before + 2);
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT verification_revision FROM facet_verification WHERE release_id='demo' ORDER BY variant_key",
+                                Long.class))
+                .containsExactly(before + 1, before + 2);
+        assertThat(catalog.items(Map.of("cursor", page.cursor(), "sort", "price"), null).items())
+                .hasSize(3);
+    }
+
+    @Test
+    void concurrentReviewersSerializeAndKeepDistinctRevisions() throws Exception {
+        long before = verificationRevision();
+        var ready = new CyclicBarrier(2);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var results =
+                    List.of("CHICKEN", "PORK").stream()
+                            .map(
+                                    variant ->
+                                            pool.submit(
+                                                    () -> {
+                                                        ready.await(10, TimeUnit.SECONDS);
+                                                        releases.verify(
+                                                                "reviewer-" + variant,
+                                                                peanut(variant));
+                                                        return null;
+                                                    }))
+                            .toList();
+            for (var result : results) result.get(20, TimeUnit.SECONDS);
+        }
+        assertThat(verificationRevision()).isEqualTo(before + 2);
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT verification_revision FROM facet_verification WHERE release_id='demo'",
+                                Long.class))
+                .containsExactlyInAnyOrder(before + 1, before + 2);
+    }
+
+    @Test
+    @WithMockUser(roles = "ADMIN")
+    void badOrDuplicateBatchRollsBackAllFacetsAuditAndRevision() throws Exception {
+        var first = peanut("PORK");
+        long before = verificationRevision();
+        int events =
+                jdbc.queryForObject(
+                        "SELECT COUNT(*) FROM catalog_audit WHERE action_type='VERIFY'",
+                        Integer.class);
+        mvc.perform(
+                        post(BATCH)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(json.writeValueAsBytes(List.of(first, peanut("missing")))))
+                .andExpect(status().isNotFound());
+        for (var bad :
+                List.of(
+                        List.of(),
+                        IntStream.range(0, 101).mapToObj(i -> peanut("variant-" + i)).toList(),
+                        List.of(first, first),
+                        Collections.singletonList(null))) {
+            mvc.perform(
+                            post(BATCH)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(json.writeValueAsBytes(bad)))
+                    .andExpect(status().isBadRequest());
+        }
+        mvc.perform(
+                        post(BATCH)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        json.writeValueAsBytes(
+                                                List.of(
+                                                        first,
+                                                        new Verification(
+                                                                "stale",
+                                                                "demo-curry",
+                                                                "CHICKEN",
+                                                                "allergen_peanut",
+                                                                "UNKNOWN",
+                                                                "evidence")))))
+                .andExpect(status().isConflict());
+        assertThat(verificationRevision()).isEqualTo(before);
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT COUNT(*) FROM facet_verification WHERE release_id='demo'",
+                                Integer.class))
+                .isZero();
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT COUNT(*) FROM catalog_audit WHERE action_type='VERIFY'",
+                                Integer.class))
+                .isEqualTo(events);
+    }
+
+    @Test
+    @WithMockUser(roles = "OPERATOR")
+    void operatorCannotVerifyBatch() throws Exception {
+        mvc.perform(
+                        post(BATCH)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(json.writeValueAsBytes(List.of(peanut("PORK")))))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void verificationCannotFollowAnIdenticallyNamedDishToAnotherRestaurant() throws Exception {
+        var payload =
+                json.readValue(
+                        jdbc.queryForObject(
+                                "SELECT payload FROM catalog_offer WHERE release_id='demo' AND price_id='demo-dine'",
+                                String.class),
+                        ObjectNode.class);
+        Offer previous = json.treeToValue(payload, Offer.class);
+        var changed = json.treeToValue(payload.put("restaurantId", "other-cafe"), Offer.class);
+        var decision =
+                ReleaseCarryForward.evaluate(
+                        "allergen_peanut",
+                        "CONFIRMED_ABSENT",
+                        ReleaseCarryForward.contentFingerprint(List.of(previous)),
+                        List.of(previous),
+                        List.of(changed));
+        assertThat(decision.carryForward()).isFalse();
+        assertThat(decision.invalidationReason()).isEqualTo("CONTENT_CHANGED");
     }
 
     @Test
@@ -265,7 +430,7 @@ class CatalogReleaseTest extends IntegrationTest {
                                     0,
                                     List.of(venue),
                                     List.of(upperChicken, lowerChicken, plainCafe, accentedCafe)));
-            String hash = releases.append(id, chunkBytes);
+            String hash = releases.append("operator", id, chunkBytes);
             String manifest =
                     HexFormat.of()
                             .formatHex(
@@ -574,6 +739,9 @@ class CatalogReleaseTest extends IntegrationTest {
             }
             assertThat(catalog.items(strictPeanut, null).items()).hasSize(5);
 
+            jdbc.update(
+                    "UPDATE facet_verification SET verified_at='2020-01-01 01:02:03.456789' WHERE release_id=?",
+                    v1);
             // Publish v2: price bumps on unchanged/prior, text edit on edited, risk escalation on
             // risk-up, new conflict on conflict.
             Offer unchangedV2 =
@@ -710,6 +878,13 @@ class CatalogReleaseTest extends IntegrationTest {
                                     v2))
                     .isEqualTo(v1);
 
+            assertThat(
+                            jdbc.queryForObject(
+                                    "SELECT COUNT(*) FROM facet_verification WHERE release_id=? AND verified_at='2020-01-01 01:02:03.456789' AND verification_revision=0",
+                                    Integer.class,
+                                    v2))
+                    .isEqualTo(2);
+
             // All 3 invalidated verifications surface in the review queue with exact reasons!
             var queue = releases.queue();
             assertThat(queue)
@@ -752,6 +927,10 @@ class CatalogReleaseTest extends IntegrationTest {
                                     "dish-risk-up".equals(r.get("dish_id"))
                                             && "NEW_RISK_SIGNAL".equals(r.get("reason")));
 
+            assertThatThrownBy(() -> releases.activate("operator", v1, true))
+                    .isInstanceOfSatisfying(
+                            BizException.class,
+                            e -> assertThat(e.code()).isEqualTo("SEPARATION_OF_DUTIES"));
             // Rollback to v1 restores all 5 historical v1 verifications cleanly.
             releases.activate("publisher", v1, true);
             assertThat(catalog.items(strictPeanut, null).items()).hasSize(5);
@@ -794,7 +973,7 @@ class CatalogReleaseTest extends IntegrationTest {
                 "operator",
                 new NewRelease(releaseId, snapshotHash, rulesVersion, 1, offers.size()));
         byte[] chunkBytes = json.writeValueAsBytes(new Chunk(0, List.of(venue), offers));
-        String hash = releases.append(releaseId, chunkBytes);
+        String hash = releases.append("operator", releaseId, chunkBytes);
         String manifest =
                 HexFormat.of()
                         .formatHex(
@@ -822,6 +1001,8 @@ class CatalogReleaseTest extends IntegrationTest {
         releases.updatePolicy("operator", "GOOGLE_MAPS", allowed);
         releases.updatePolicy("operator", "UBER_EATS", allowed);
         releases.create("operator", metadata);
+        // Retrying the identical create is a no-op, not a change of ownership.
+        releases.create("reviewer", metadata);
         var venue =
                 json.readValue(
                         jdbc.queryForObject(
@@ -835,8 +1016,8 @@ class CatalogReleaseTest extends IntegrationTest {
                                 String.class),
                         Offer.class);
         var bytes = json.writeValueAsBytes(new Chunk(0, List.of(venue), List.of(offer)));
-        String hash = releases.append(id, bytes);
-        assertThat(releases.append(id, bytes)).isEqualTo(hash);
+        String hash = releases.append("uploader", id, bytes);
+        assertThat(releases.append("uploader", id, bytes)).isEqualTo(hash);
         assertThatThrownBy(() -> releases.complete("operator", id, new Check("a".repeat(64))))
                 .isInstanceOf(BizException.class);
         String manifest =
@@ -844,16 +1025,36 @@ class CatalogReleaseTest extends IntegrationTest {
                         .formatHex(
                                 MessageDigest.getInstance("SHA-256")
                                         .digest(hash.getBytes(StandardCharsets.US_ASCII)));
-        releases.complete("operator", id, new Check(manifest));
+        releases.complete("validator", id, new Check(manifest));
         assertThatThrownBy(() -> releases.activate("publisher", id, false))
                 .isInstanceOf(BizException.class);
         assertThat(catalog.items(Map.of(), null).items()).hasSize(4);
-        releases.review("reviewer", id, new Review(manifest, true, "synthetic"));
+        var review = new Review(manifest, true, "synthetic");
+        for (String actor : List.of("operator", "uploader", "validator")) {
+            assertThatThrownBy(() -> releases.review(actor, id, review))
+                    .isInstanceOfSatisfying(
+                            BizException.class,
+                            e -> assertThat(e.code()).isEqualTo("SEPARATION_OF_DUTIES"));
+        }
+        releases.review("reviewer", id, review);
+        for (String actor : List.of("operator", "uploader", "validator")) {
+            assertThatThrownBy(() -> releases.activate(actor, id, false))
+                    .isInstanceOfSatisfying(
+                            BizException.class,
+                            e -> assertThat(e.code()).isEqualTo("SEPARATION_OF_DUTIES"));
+        }
         releases.activate("publisher", id, false);
         releases.activate("publisher", id, false);
         assertThat(catalog.items(Map.of(), null).items()).hasSize(1);
         assertThat(catalog.candidates(Map.of("mode", "DINE_IN"), false)).hasSize(1);
         assertThat(catalog.candidates(Map.of("mode", "DINE_IN"), true)).isEmpty();
+        // A naturally expired policy does not increment catalog_revision.
+        jdbc.update(
+                "UPDATE source_policy SET expires_at=UTC_TIMESTAMP(6) - INTERVAL 1 SECOND WHERE channel='GOOGLE_MAPS'");
+        assertThatThrownBy(releases::queue)
+                .isInstanceOfSatisfying(
+                        BizException.class,
+                        e -> assertThat(e.code()).isEqualTo("SOURCE_NOT_PERMITTED"));
         releases.updatePolicy(
                 "operator",
                 "GOOGLE_MAPS",
@@ -865,6 +1066,24 @@ class CatalogReleaseTest extends IntegrationTest {
                         Instant.now().plusSeconds(300),
                         "permission-ended"));
         assertThat(catalog.items(Map.of(), null).items()).isEmpty();
+        assertThatThrownBy(releases::queue)
+                .isInstanceOfSatisfying(
+                        BizException.class,
+                        e -> assertThat(e.code()).isEqualTo("SOURCE_NOT_PERMITTED"));
+        assertThatThrownBy(
+                        () ->
+                                releases.verify(
+                                        "reviewer",
+                                        new Verification(
+                                                id,
+                                                "demo-curry",
+                                                "CHICKEN",
+                                                "allergen_peanut",
+                                                "UNKNOWN",
+                                                "evidence")))
+                .isInstanceOfSatisfying(
+                        BizException.class,
+                        e -> assertThat(e.code()).isEqualTo("SOURCE_NOT_PERMITTED"));
         releases.activate("publisher", "demo", true);
         assertThat(catalog.items(Map.of(), null).items()).hasSize(4);
         releases.withdraw("publisher", id);

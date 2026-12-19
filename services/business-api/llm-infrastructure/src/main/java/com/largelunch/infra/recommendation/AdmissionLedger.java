@@ -135,7 +135,8 @@ public class AdmissionLedger {
         return new Ticket(id, false);
     }
 
-    public void admit(Actor actor, String id, Turn turn, String provider, List<Candidate> choices) {
+    public void admit(Actor actor, String id, Turn turn, String provider, Candidate.Pool pool) {
+        var choices = pool.items();
         lockIdentity(actor);
         long version =
                 db.sql(
@@ -167,7 +168,12 @@ public class AdmissionLedger {
                             .params(
                                     turn.message(),
                                     version + 1,
-                                    "{\"items\":[],\"emptyReason\":\"NO_CANDIDATES\"}",
+                                    conversations.encode(
+                                            Map.of(
+                                                    "items",
+                                                    List.of(),
+                                                    "emptyReason",
+                                                    pool.emptyReason())),
                                     id,
                                     actor.userId())
                             .update();

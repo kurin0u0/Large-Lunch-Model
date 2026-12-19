@@ -24,6 +24,201 @@ class CatalogSearchTest extends IntegrationTest {
     @Autowired CatalogService catalog;
 
     @Test
+    void strictDiagnosticRetainsBudgetAndRestaurantFilters() {
+        var filters = Map.of("allergens", "fish", "allergenMode", "STRICT", "maxPrice", "1");
+        assertThat(catalog.items(filters, null).emptyReason()).isEqualTo("NO_MATCH");
+        assertThat(catalog.restaurants(filters).emptyReason()).isEqualTo("NO_MATCH");
+        assertThat(
+                        catalog.restaurants(
+                                        Map.of(
+                                                "allergens",
+                                                "fish",
+                                                "allergenMode",
+                                                "STRICT",
+                                                "maxPrice",
+                                                "12"))
+                                .emptyReason())
+                .isEqualTo("STRICT_NO_VERIFIED_DATA");
+    }
+
+    @Test
+    void recommendationsPreserveWarningsAndRequireEvidenceOnlyInStrictMode() {
+        var filters = Map.of("mode", "DINE_IN", "excludeProteins", "pork", "allergens", "fish");
+        var choices = catalog.candidates(filters, false);
+        assertThat(choices).extracting(Candidate::priceId).containsExactly("demo-dine");
+        assertThat(json.valueToTree(choices).at("/0/warnings").toString())
+                .contains("ALLERGEN_UNKNOWN:fish", "PROTEIN_UNKNOWN:pork");
+        var strict = new java.util.HashMap<>(filters);
+        strict.put("allergenMode", "STRICT");
+        assertThat(catalog.candidates(strict, false)).isEmpty();
+        verify("demo-curry", "CHICKEN", "allergen_fish", "CONFIRMED_ABSENT");
+        assertThat(catalog.candidates(strict, false)).isEmpty();
+        verify("demo-curry", "CHICKEN", "protein_pork", "CONFIRMED_ABSENT");
+        assertThat(catalog.candidates(strict, false))
+                .extracting(Candidate::priceId)
+                .containsExactly("demo-dine");
+        assertThat(catalog.items(strict, null).items())
+                .extracting(CatalogService.ItemVO::priceId)
+                .containsExactly("demo-dine");
+    }
+
+    private void verify(String dish, String variant, String key, String value) {
+        jdbc.update(
+                """
+            INSERT INTO facet_verification(release_id,dish_id,variant_key,attr_key,verified_value,verified_by,evidence_ref)
+            VALUES ('demo',?,?,?,?,'reviewer','receipt')
+            """,
+                dish,
+                variant,
+                key,
+                value);
+    }
+
+    @Test
+    void inconclusiveReviewCannotErasePositiveIngredientEvidence() {
+        verify("demo-curry", "PORK", "protein_pork", "UNKNOWN");
+        verify("demo-sashimi", "REGULAR", "allergen_fish", "UNKNOWN");
+        var filters = Map.of("mode", "DINE_IN", "excludeProteins", "pork", "allergens", "fish");
+        assertThat(catalog.items(filters, null).items())
+                .extracting(CatalogService.ItemVO::priceId)
+                .containsExactly("demo-dine");
+        assertThat(catalog.candidates(filters, false))
+                .extracting(Candidate::priceId)
+                .containsExactly("demo-dine");
+        assertThat(
+                        catalog.restaurants(
+                                        Map.of(
+                                                "mode",
+                                                "DINE_IN",
+                                                "dishType",
+                                                "SUSHI_SASHIMI",
+                                                "allergens",
+                                                "fish"))
+                                .items())
+                .isEmpty();
+        var fish = catalog.items(Map.of(), "demo-sashimi").items().getFirst();
+        assertThat(fish.facets()).containsEntry("allergen_fish", "LIKELY_PRESENT");
+        assertThat(fish.verifiedAttributes()).doesNotContain("allergen_fish");
+    }
+
+    @Test
+    void inconclusiveReviewDoesNotCertifyAnAutomaticAbsence() {
+        jdbc.update(
+                """
+            UPDATE catalog_offer SET payload=JSON_SET(payload,
+                '$.facets.allergen_peanut','CONFIRMED_ABSENT',
+                '$.facets.cert_vegetarian','CONFIRMED_PRESENT')
+            WHERE release_id='demo' AND price_id='demo-dine'
+            """);
+        verify("demo-curry", "CHICKEN", "allergen_peanut", "UNKNOWN");
+        verify("demo-curry", "CHICKEN", "cert_vegetarian", "UNKNOWN");
+        var filters = Map.of("mode", "DINE_IN", "allergens", "peanut", "maxPrice", "12.00");
+        var item = catalog.items(filters, null).items().getFirst();
+        assertThat(item.facets())
+                .containsEntry("allergen_peanut", "UNKNOWN")
+                .containsEntry("cert_vegetarian", "UNKNOWN");
+        assertThat(item.verifiedAttributes()).isEmpty();
+        assertThat(catalog.candidates(filters, false).getFirst().warnings())
+                .contains("ALLERGEN_UNKNOWN:peanut");
+        assertThat(
+                        catalog.candidates(
+                                Map.of(
+                                        "mode",
+                                        "DINE_IN",
+                                        "allergens",
+                                        "peanut",
+                                        "allergenMode",
+                                        "STRICT"),
+                                false))
+                .isEmpty();
+        assertThat(catalog.candidates(Map.of("mode", "DINE_IN", "diet", "vegetarian"), false))
+                .isEmpty();
+    }
+
+    @Test
+    void revalidationChecksSelectedOfferEvenWhenRankingChanges() {
+        var filters = Map.of("mode", "DINE_IN", "excludeProteins", "pork");
+        var original = catalog.candidates(filters, false);
+        assertThat(original).isNotEmpty();
+        var selected = original.getFirst();
+        jdbc.update(
+                """
+            INSERT INTO catalog_offer(release_id,restaurant_id,price_id,dish_id,variant_key,channel,dish_type,price_status,
+                                      price_cents,eligible_from,eligible_until,observed_at,fresh_until,payload)
+            SELECT release_id,restaurant_id,concat('new',n),concat('new-dish',n),variant_key,channel,dish_type,price_status,
+                   price_cents,eligible_from,eligible_until,observed_at,fresh_until,
+                   JSON_SET(payload,'$.priceId',concat('new',n),'$.dishId',concat('new-dish',n),'$.wilsonScore',0.99)
+            FROM catalog_offer JOIN JSON_TABLE(?, '$[*]' COLUMNS (n INT PATH '$')) numbers
+            WHERE release_id='demo' AND price_id='demo-dine'
+            """,
+                java.util.stream.IntStream.range(0, 30).boxed().toList().toString());
+        assertThat(catalog.candidates(filters, false)).doesNotContain(selected);
+        assertThat(catalog.revalidate(selected, filters, false)).isTrue();
+        verify("demo-curry", "CHICKEN", "protein_pork", "PRESENT");
+        assertThat(catalog.revalidate(selected, filters, false)).isFalse();
+    }
+
+    @Test
+    void hoursUseIndependentFreshnessWindow() throws Exception {
+        var inThirtyDays = Instant.now().plusSeconds(30L * 86400).toString();
+        mvc.perform(get("/api/v1/restaurants/demo-cafe").param("openAt", inThirtyDays))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.hoursObservedAt").isNotEmpty())
+                .andExpect(
+                        jsonPath("$.data.openingStatus")
+                                .value(org.hamcrest.Matchers.oneOf("OPEN", "CLOSED")));
+        var expired = Map.of("openAt", Instant.now().plusSeconds(91L * 86400).toString());
+        assertThat(catalog.restaurant("demo-cafe", expired).openingStatus())
+                .isEqualTo("HOURS_UNKNOWN");
+    }
+
+    @Test
+    void onlyPublicResponsesRevalidateUsingBusinessContent() throws Exception {
+        var initial =
+                mvc.perform(get("/api/v1/menu-items"))
+                        .andExpect(status().isOk())
+                        .andReturn()
+                        .getResponse();
+        assertThat(initial.getHeader("Cache-Control")).contains("public", "must-revalidate");
+        String tag = initial.getHeader("ETag");
+        assertThat(tag).isNotBlank();
+        mvc.perform(get("/api/v1/menu-items").header("If-None-Match", tag))
+                .andExpect(status().isNotModified())
+                .andExpect(
+                        org.springframework.test.web.servlet.result.MockMvcResultMatchers.content()
+                                .string(""));
+        verify("demo-curry", "CHICKEN", "protein_pork", "PRESENT");
+        var changed =
+                mvc.perform(get("/api/v1/menu-items").header("If-None-Match", tag))
+                        .andExpect(status().isOk())
+                        .andReturn()
+                        .getResponse();
+        assertThat(changed.getHeader("ETag")).isNotEqualTo(tag);
+        assertThat(
+                        mvc.perform(get("/api/v1/taxonomy"))
+                                .andReturn()
+                                .getResponse()
+                                .getHeader("Cache-Control"))
+                .contains("public", "max-age=60");
+        for (String path :
+                java.util.List.of(
+                        "/api/v1/menu-items?near=-33,151",
+                        "/api/v1/menu-items?q=secret",
+                        "/api/v1/menu-items?limit=-1",
+                        "/api/v1/restaurants/missing")) {
+            var res = mvc.perform(get(path)).andReturn().getResponse();
+            assertThat(res.getHeader("Cache-Control")).contains("no-store");
+            assertThat(res.getHeader("ETag")).isNull();
+        }
+        var privateResponse =
+                mvc.perform(get("/api/v1/menu-items").header("Cookie", "refresh=opaque"))
+                        .andReturn()
+                        .getResponse();
+        assertThat(privateResponse.getHeader("Cache-Control")).contains("no-store");
+        assertThat(privateResponse.getHeader("ETag")).isNull();
+    }
+
+    @Test
     void anonymousReadAndDietFilters() throws Exception {
         mvc.perform(
                         get("/api/v1/restaurants")

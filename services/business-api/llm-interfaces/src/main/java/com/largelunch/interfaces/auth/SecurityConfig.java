@@ -26,8 +26,13 @@ public class SecurityConfig {
         cors.setAllowedOrigins(sessions.origins());
         cors.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         cors.setAllowedHeaders(
-                List.of("Authorization", "Content-Type", "Idempotency-Key", "X-Request-Id"));
-        cors.setExposedHeaders(List.of("Retry-After", "X-Request-Id"));
+                List.of(
+                        "Authorization",
+                        "If-None-Match",
+                        "Content-Type",
+                        "Idempotency-Key",
+                        "X-Request-Id"));
+        cors.setExposedHeaders(List.of("Retry-After", "ETag", "X-Request-Id"));
         cors.setAllowCredentials(true);
         var corsSource = new UrlBasedCorsConfigurationSource();
         corsSource.registerCorsConfiguration("/api/**", cors);

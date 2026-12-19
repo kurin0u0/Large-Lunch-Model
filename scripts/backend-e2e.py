@@ -305,7 +305,16 @@ def main():
     batch("50 users", many, 5, {"AI_CAPACITY_EXHAUSTED"})
     batch("10 tabs", tabs, 1, {"USER_CONCURRENCY_LIMITED", "USER_RATE_LIMITED"})
     repeated = new_turn(51, tokens[51])
+    repeated[1]["filters"].update({"excludeProteins": "pork", "allergens": "fish"})
     request_id, (token, payload, key) = batch("20 replays", [repeated] * 20, 1, set())
+    status, events = request(API[1], STREAM, *repeated)
+    check(status == 200 and [n for n, _ in events] == ["status", "result", "done"], "Missing completed replay")
+    check(events[0][1]["data"].get("replay") is True, "Missing replay marker")
+    saved = ok(API[0], f"/api/v1/recommendations/{request_id}", token)["result"]
+    check(events[1][1]["data"] == saved, "Replay differs from stored result")
+    check(saved["priceId"] == "demo-dine" and set(saved["warnings"]) ==
+          {"PROTEIN_UNKNOWN:pork", "ALLERGEN_UNKNOWN:fish"}, "Lost dietary warnings")
+    check(sum(s["started"] for s in barriers()) == 1, "Replay dispatched a second time")
 
     for path in (
         f"/api/v1/recommendations/{request_id}",

@@ -293,6 +293,43 @@
         "tags" : [ "release-controller" ]
       }
     },
+    "/api/v1/admin/facet-verifications/batch" : {
+      "post" : {
+        "operationId" : "verifyBatch",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "type" : "array",
+                "items" : {
+                  "$ref" : "#/components/schemas/Verification"
+                },
+                "maxItems" : 100,
+                "minItems" : 1
+              }
+            }
+          },
+          "description" : "Atomic updates for distinct (dishId, variantKey, attrKey) keys of the active release",
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApiResultBoolean"
+                }
+              }
+            },
+            "description" : "OK"
+          }
+        },
+        "security" : [ {
+          "accessToken" : [ ]
+        } ],
+        "tags" : [ "release-controller" ]
+      }
+    },
     "/api/v1/admin/ingestion/batches" : {
       "post" : {
         "operationId" : "create_1",
@@ -2294,6 +2331,10 @@
             "items" : {
               "$ref" : "#/components/schemas/Fee"
             }
+          },
+          "hoursObservedAt" : {
+            "type" : "string",
+            "format" : "date-time"
           },
           "openingStatus" : {
             "type" : "string"

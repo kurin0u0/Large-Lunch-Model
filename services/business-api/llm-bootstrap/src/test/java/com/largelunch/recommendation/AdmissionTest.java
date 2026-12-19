@@ -6,8 +6,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.largelunch.IntegrationTest;
 import com.largelunch.app.catalog.CatalogService;
+import com.largelunch.app.catalog.ReleaseService;
 import com.largelunch.app.recommendation.RecommendationService;
 import com.largelunch.common.error.BizException;
+import com.largelunch.domain.catalog.ReleaseData.Verification;
 import com.largelunch.domain.recommendation.*;
 import com.largelunch.infra.auth.AccountStore;
 import com.largelunch.infra.recommendation.AdmissionLedger;
@@ -24,6 +26,7 @@ class AdmissionTest extends IntegrationTest {
     @Autowired RecommendationService service;
     @Autowired AccountStore accounts;
     @Autowired CatalogService catalog;
+    @Autowired ReleaseService releases;
     Actor actor;
     Turn turn;
     long user;
@@ -53,6 +56,86 @@ class AdmissionTest extends IntegrationTest {
 
     RecommendationService.Dispatch prepare(Turn input) {
         return service.prepare(actor, "req", input, "mock:ai_chat:" + UUID.randomUUID());
+    }
+
+    @Test
+    void strictDoesNotBlameMissingEvidenceForImpossibleBudget() {
+        var strict =
+                new Turn(
+                        turn.conversationId(),
+                        0,
+                        turn.message(),
+                        new Turn.Budget("1", "AUD", "MENU_SUBTOTAL"),
+                        Map.of("mode", "DINE_IN", "allergens", "fish", "allergenMode", "STRICT"),
+                        null);
+        var job = prepare(strict);
+        assertThat(service.status(user, job.id()).result())
+                .containsEntry("emptyReason", "NO_CANDIDATES");
+    }
+
+    @Test
+    void unrelatedReviewKeepsCursorAndClaimWhileSelectedReviewHidesSavedResult() {
+        var page = catalog.items(Map.of("limit", "1"), null);
+        var job = prepare(turn);
+        var selected = job.candidates().getFirst();
+        releases.verify(
+                "123",
+                new Verification("demo", "demo-curry", "PORK", "protein_pork", "PRESENT", "test"));
+        assertThat(catalog.items(Map.of("cursor", page.cursor()), null).items()).hasSize(3);
+        service.claim(job.id());
+        service.settle(job.id(), 10, 2);
+        ledger.complete(
+                actor,
+                job.id(),
+                selected,
+                () -> catalog.revalidate(selected, turn.filters(), false),
+                Map.of(
+                        "dishId",
+                        selected.dishId(),
+                        "variantKey",
+                        selected.variantKey(),
+                        "catalogRevision",
+                        selected.catalogRevision(),
+                        "verificationRevision",
+                        selected.verificationRevision()));
+        assertThat(service.status(user, job.id()).result()).isNotNull();
+        releases.verify(
+                "123",
+                new Verification(
+                        "demo",
+                        selected.dishId(),
+                        selected.variantKey(),
+                        "protein_pork",
+                        "PRESENT",
+                        "test"));
+        var replay =
+                service.execute(
+                        service.prepare(actor, "req", turn, null),
+                        ignored -> fail("No provider call"));
+        assertThat(replay.result()).isNull();
+        assertThat(replay.errorCode()).isEqualTo("DATA_CHANGED");
+        assertThat(
+                        json.valueToTree(service.detail(user, turn.conversationId(), 5))
+                                .at("/turns/0/result")
+                                .isNull())
+                .isTrue();
+        assertThat(service.usage(user)).containsEntry("requests", 1L);
+    }
+
+    @Test
+    void strictEmptyHasAnExplanationAndDoesNotReserveBudget() {
+        var strict =
+                new Turn(
+                        turn.conversationId(),
+                        0,
+                        turn.message(),
+                        turn.budget(),
+                        Map.of("mode", "DINE_IN", "allergens", "fish", "allergenMode", "STRICT"),
+                        null);
+        var job = prepare(strict);
+        assertThat(service.status(user, job.id()).result())
+                .containsEntry("emptyReason", "STRICT_NO_VERIFIED_DATA");
+        assertThat(service.usage(user)).containsEntry("requests", 0L);
     }
 
     @Test
@@ -183,7 +266,7 @@ class AdmissionTest extends IntegrationTest {
     @org.springframework.transaction.annotation.Transactional
     void externalClaimNeedsProcessingPermissionEvenWithDisplayPermission() {
         var id = ledger.begin(actor, "paid", turn, "openai").id();
-        var choices = catalog.candidates(turn.filters(), false);
+        var choices = catalog.recommendationPool(turn.filters(), false);
         ledger.admit(actor, id, turn, "openai", choices);
         // Simulate a mixed-source release with the same revision. Only inference is denied.
         jdbc.update("UPDATE catalog_release SET is_synthetic=0 WHERE release_id='demo'");
