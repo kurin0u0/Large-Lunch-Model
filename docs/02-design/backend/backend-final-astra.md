@@ -43,4 +43,4 @@ Controller 不访问 Mapper。单表操作使用 MyBatis-Plus 或参数化 SQL�
 - V5 至 V8 分别负责目录发布、身份、推荐账本和人工核账。目录使用单 schema 版本化投影。当前导入单位为整批 release，来源 policy 按 GOOGLE_MAPS 和 UBER_EATS 两个渠道管理。单独管理 V1 的品牌、门店与每条 OfferVersion 仍是后续演进方向。
 - 采用 MySQL 固定截止时间与唯一 claim。过期检查使用条件更新，重复扫描不重复扣款。未知用量由可信回执或有证据的管理员核账释放。未启用外部消息队列。
 - 当前选餐单位为一份已知价格的具体规格。多件组合及可选加料尚未建模。存在未知必选项的报价不得进入预算或推荐。overview 是按用户请求生成的私有结果，匿名门店详情不会自动触发模型。
-- 本地运行与交付以 [README](../README.md)、[CI/CD 手册](backend-delivery.md)、[认证](auth-api.md)、[目录](catalog-api.md)、[推荐](recommendation-api.md) 和 [HTTP 契约](../contracts/openapi/business-api.json) 为准。
+- 本地运行与交付以 [README](../../../README.md)、[CI/CD 手册](../../05-delivery/backend-delivery.md)、[认证](../../03-specs/api/auth-api.md)、[目录](../../03-specs/api/catalog-api.md)、[推荐](../../03-specs/api/recommendation-api.md) 和 [HTTP 契约](../../../contracts/openapi/business-api.json) 为准。

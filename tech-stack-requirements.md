@@ -1,13 +1,13 @@
 # Large-Lunch-Model：技术栈与架构要求
 
-> 2026-12-13 更新。本文件是产品与技术目标。当前后端采用 [Astra 最终方案](docs/backend-final-astra.md)，公开接口以 [OpenAPI 契约](contracts/openapi/business-api.json) 和 [推荐协议](docs/recommendation-api.md) 为准。
+> 2026-12-13 更新。本文件是产品与技术目标。当前后端采用 [Astra 最终方案](docs/02-design/backend/backend-final-astra.md)，公开接口以 [OpenAPI 契约](contracts/openapi/business-api.json) 和 [推荐协议](docs/03-specs/api/recommendation-api.md) 为准。
 
 - 文档版本：v0.6；更新日期：2026-12-12（Australia/Sydney）。
 - 范围：悉尼 CBD 及周边的门店、菜品目录与有来源的个性化推荐，逐步扩展多 AI Persona。
 - 实现状态：仓库内已完成 Flyway `V1–V4` 数据库迁移脚本、采集引擎（`services/ingestion/`）、CV 菜品标注/建库管线（`services/annotation/`）与基于 Opus 评审修订的纯本地 V4 忌口/过敏原数据挖掘管线（`services/enrichment/`），本机已完成 Kingsford & Kensington 99 家门店的 `DRAFT` 采集、标注与增强（gitignored）；Next.js 前端、Spring Boot 业务服务、FastAPI AI 服务、Docker Compose 与 VPS / Cloudflare 线上资源仍待实现。
 - 用户已确认：预算按菜品小计，包含所选规格与必选加料；配送费、平台 service fee 等订单级费用另列，不计入预算。
 - 本次架构重构确认：**全面切换为 VPS + Docker Compose + Cloudflare（DNS / WAF / Turnstile / Tunnel / R2），移除 AWS 依赖**；身份认证改由 **Spring Boot（Spring Security 6 + 双 Token + Redis + MySQL + 邮箱验证码）** 自建闭环，并对齐中国大陆成熟的 Spring Boot 后端工程流程。并发与配额阈值为可配置设计初值，尚未经 load test 验证。
-- 文档分工：[MVP 与 User Stories](docs/sprint-1-mvp-and-user-stories.md)规定用户流程与 acceptance criteria；[数据要求](docs/data-requirements.md)规定数据语义、来源与发布；[已采集数据格式规范](docs/collected-data-spec.md)、[已标注数据与 CV 识别规范](docs/annotated-data-spec.md)与[数据挖掘与忌口过敏原增强规范（V4）](docs/data-mining-enrichment-spec.md)规定两区实采、CV 标注及 V4 增强库的数据字典与跨团队对接口径；[VPS 与 Cloudflare 部署要求](docs/deployment-requirements.md)规定线上运行与备份恢复；[本地开发要求](docs/local-development.md)规定开发环境；[交付规划](docs/delivery-model-comparison-au-us-cn.md)讨论组织与节奏。
+- 文档分工：[MVP 与 User Stories](docs/01-requirements/sprint-1-mvp-and-user-stories.md)规定用户流程与 acceptance criteria；[数据要求](docs/01-requirements/data-requirements.md)规定数据语义、来源与发布；[已采集数据格式规范](docs/03-specs/data/collected-data-spec.md)、[已标注数据与 CV 识别规范](docs/03-specs/data/annotated-data-spec.md)与[数据挖掘与忌口过敏原增强规范（V4）](docs/03-specs/data/data-mining-enrichment-spec.md)规定两区实采、CV 标注及 V4 增强库的数据字典与跨团队对接口径；[VPS 与 Cloudflare 部署要求](docs/05-delivery/deployment-requirements.md)规定线上运行与备份恢复；[本地开发要求](docs/05-delivery/local-development.md)规定开发环境；[交付规划](docs/01-requirements/delivery-model-comparison-au-us-cn.md)讨论组织与节奏。
 
 ## 1. 范围、阶段与技术方向
 
@@ -116,7 +116,7 @@ MySQL 保存结构化目录、用户、会话、draft、audit 和版本；本地
 
 目录 cache key 含数据库中的当前 `catalog_revision`；正确性不能只依赖“提交数据库后删 Redis 成功”。首轮从 MySQL 读取权威 revision，旧 cache key 到期回收；来源权限撤回及影响硬约束的门店状态变更也在事务内增加 revision。命中 cache 后仍按当前时间检查 eligibility，TTL 不超过所含证据的最早有效期；后续引入 outbox / event invalidation 时须证明同样的一致性。更新失败保留上一已发布版本，过期数据不进入严格预算候选。
 
-完整字段、refresh policy、权限与验收以[数据要求](docs/data-requirements.md)为准。
+完整字段、refresh policy、权限与验收以[数据要求](docs/01-requirements/data-requirements.md)为准。
 
 ## 4. Frontend 要求
 
@@ -208,7 +208,7 @@ MySQL 保存结构化目录、用户、会话、draft、audit 和版本；本地
 
 ### 5.4 Cloudflare、Tunnel 与 Turnstile
 
-线上流量统一经 **Cloudflare Edge（WAF / Rate Limiting / DDoS）→ Cloudflare Tunnel（`cloudflared`）→ VPS 内网 Nginx → Docker Compose 服务**。由于 VPS 公网业务端口全关闭，源站天然不可绕过，且 `/api/v1/auth/*` 与 `/api/v1/recommendations/*` 全部受同一套 Cloudflare 边缘规则保护（详見 [VPS 与 Cloudflare 部署要求](docs/deployment-requirements.md)）。
+线上流量统一经 **Cloudflare Edge（WAF / Rate Limiting / DDoS）→ Cloudflare Tunnel（`cloudflared`）→ VPS 内网 Nginx → Docker Compose 服务**。由于 VPS 公网业务端口全关闭，源站天然不可绕过，且 `/api/v1/auth/*` 与 `/api/v1/recommendations/*` 全部受同一套 Cloudflare 边缘规则保护（详見 [VPS 与 Cloudflare 部署要求](docs/05-delivery/deployment-requirements.md)）。
 
 Java 在以下入口执行 Cloudflare Siteverify 服务端验证（仅前端渲染 widget 不构成验证）：
 - 新 AI turn：`action=ai_chat`（其他按需 AI 生成入口使用独立 action allowlist 并复用同一 admission service）；
@@ -361,7 +361,7 @@ Redis key 必须有明确前缀 namespace、TTL 与版本维度（如 `llm:{env}
 | 对象存储与素材 | Cloudflare R2（`raw` 私有、`assets` 公开自定义域名 CDN、`backups` 私有） | S3 兼容接口无缝迁移 |
 | 运维与 CI/CD | GitHub Actions 构建固定 digest 镜像推 GHCR → SSH 执行一次性 Flyway migration + Compose 更新；JSON 日志轮转 + 轻量探活告警 | 团队扩大后再引入集中日志/指标平台 |
 
-本地默认主机运行三个应用（方便热重载调试），Docker Compose 提供 MySQL 8.4、Redis 7.x 与 **Mailpit**（本地邮件捕获容器）；端口分别为 `3000 / 8080 / 8000 / 3306 / 6379 / 1025 / 8025`，全部绑定 `127.0.0.1`。默认 mock provider 与 Turnstile mock，本地即可走通**真实 Spring Boot 邮箱验证码注册登录全流程**；详细约定见[本地开发要求](docs/local-development.md)。
+本地默认主机运行三个应用（方便热重载调试），Docker Compose 提供 MySQL 8.4、Redis 7.x 与 **Mailpit**（本地邮件捕获容器）；端口分别为 `3000 / 8080 / 8000 / 3306 / 6379 / 1025 / 8025`，全部绑定 `127.0.0.1`。默认 mock provider 与 Turnstile mock，本地即可走通**真实 Spring Boot 邮箱验证码注册登录全流程**；详细约定见[本地开发要求](docs/05-delivery/local-development.md)。
 
 ## 10. Repository 与工程交付
 

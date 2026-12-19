@@ -4,8 +4,8 @@
 
 - 版本：v0.4；更新日期：2026-11-26（Australia/Sydney）。
 - 状态：待实现的部署要求与默认方案（取代早期 v0.2 的 AWS ECS Fargate 方案）；尚未开通 VPS、配置 Cloudflare Tunnel / R2、验证发信域名或测得运行费用。
-- 上位基线：[技术栈与架构要求](../tech-stack-requirements.md)。
-- 相关文件：[User Stories 与验收](sprint-1-mvp-and-user-stories.md)、[数据要求](data-requirements.md)、[本地开发要求](local-development.md)。
+- 上位基线：[技术栈与架构要求](../../tech-stack-requirements.md)。
+- 相关文件：[User Stories 与验收](../01-requirements/sprint-1-mvp-and-user-stories.md)、[数据要求](../01-requirements/data-requirements.md)、[本地开发要求](local-development.md)。
 - 已确认方向：**全面采用 VPS + Docker Compose + Cloudflare（DNS / WAF / Rate Limiting / Turnstile / Tunnel / R2）**，不再使用 AWS（ECS Fargate、ALB、NAT Gateway、RDS、S3、CloudFront、Cognito、AWS WAF、Private CA、Terraform）。身份认证改由 Java Spring Boot（Spring Security + 双 Token + Redis + MySQL）自建闭环，对齐中国大陆成熟的 Spring Boot 工程实践。
 - 节点与数据位置建议：VPS 优先选择悉尼（Sydney）或新加坡（Singapore）机房以降低澳洲用户延迟；Cloudflare Edge 与 R2 为全球网络；外部 model provider inference 的处理位置取决于具体 provider，不能由 VPS 地域推断。
 

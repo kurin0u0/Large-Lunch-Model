@@ -3,7 +3,7 @@
 - **文档版本**：v0.1（对 [Neon 草案](data-mining-enrichment-design-neon.md) 的评审与替代提议）
 - **作者标识**：Opus
 - **更新日期**：2026-12-12（Australia/Sydney）
-- **核对依据**：本机 `data/annotated/large_lunch_annotated.sqlite`（V3 投影库）、`data/exports/large_lunch_local.sqlite`（V1/V2 规范库）、`data/annotated/build_audit_report.json`、Flyway `V1`–`V3` 迁移脚本、[data-requirements.md](data-requirements.md)、[collected-data-spec.md](collected-data-spec.md)、[annotated-data-spec.md](annotated-data-spec.md)
+- **核对依据**：本机 `data/annotated/large_lunch_annotated.sqlite`（V3 投影库）、`data/exports/large_lunch_local.sqlite`（V1/V2 规范库）、`data/annotated/build_audit_report.json`、Flyway `V1`–`V3` 迁移脚本、[data-requirements.md](../../01-requirements/data-requirements.md)、[collected-data-spec.md](../../03-specs/data/collected-data-spec.md)、[annotated-data-spec.md](../../03-specs/data/annotated-data-spec.md)
 - **一句话结论**：Neon 的方向（不对等安全、卫星表、三层漏斗、STRICT / EXCLUDE 双轨）是对的，应保留；但它把增强字段建在一个**尚未定型、价格口径有缺陷、且与 V1 规范库并行**的 V3 投影表上，并默认可以把数据送外部 LLM。建议先做 **Phase 0 数据地基修复**，再按“先确定性、后 LLM、LLM 受合规门禁”的顺序推进，同时把若干字段的粒度和存储方式改掉。
 
 ---
@@ -14,7 +14,7 @@
 
 | Neon 设计 | 评价 |
 | --- | --- |
-| 不对等安全原则：算法/LLM 只能产出“含有/可能含有”，不能产出 `CONFIRMED_ABSENT` | 与 [data-requirements.md §5.3](data-requirements.md) 一致，是整套设计的底线 |
+| 不对等安全原则：算法/LLM 只能产出“含有/可能含有”，不能产出 `CONFIRMED_ABSENT` | 与 [data-requirements.md §5.3](../../01-requirements/data-requirements.md) 一致，是整套设计的底线 |
 | `STRICT` 与 `EXCLUDE_PRESENT` 两种过滤语义 | 产品层面最有价值的一条，避免“不吃猪肉”零结果、“花生过敏”被放宽 |
 | 挖掘结果与核心事实分表，重跑不覆盖人工审核字段 | 正确 |
 | 三层漏斗（确定性 → 规则 → LLM）+ 代码级 Post-Guard | 正确，Guard 必须是代码而不是 Prompt |
@@ -29,7 +29,7 @@
 
 ### 2.1 V1 与 V3 两套目录并行，Neon 把 V4 挂在了“错误的那一套”上
 
-- `V1` 建立了带版本与证据的规范模型：`menu_item` → `menu_item_revision`（immutable）、`offer` → `offer_version`、`menu_snapshot`、`field_evidence`、`publication_record`。[data-requirements.md §4](data-requirements.md) 明确要求“MenuSnapshot 必须冻结描述与饮食事实版本”。
+- `V1` 建立了带版本与证据的规范模型：`menu_item` → `menu_item_revision`（immutable）、`offer` → `offer_version`、`menu_snapshot`、`field_evidence`、`publication_record`。[data-requirements.md §4](../../01-requirements/data-requirements.md) 明确要求“MenuSnapshot 必须冻结描述与饮食事实版本”。
 - `V3` 又建了一套去规范化的 `restaurants / dishes / prices / delivery_ubereats / dine_in_google_maps`，没有版本、没有 `field_evidence`，`dishes` 与 `prices` 均是可原地更新的行。
 - Neon 的 V4 对 `restaurants` 直接 `ALTER` 加 12 列，并让 `dish_dietary_profile` 外键指向 `dishes.dish_id`，只在“人工审核后”才投影到 `menu_item_revision`。这等于把**挖掘的主写入点放在无版本的投影表上**，而把规范库降级成“发布副本”，方向反了，会让 V1/V3 割裂进一步固化。
 
@@ -39,7 +39,7 @@
 
 实测问题（均可在 `large_lunch_annotated.sqlite` 复现）：
 
-1. **`delivery_fee` 放在菜品价格行上**：全部 3,792 条 Uber Eats 价格行都带 `delivery_fee`（只有 14 个不同值，0.99–7.99）。配送费是门店 × 地址 × 时段级的动态费用，不属于某道菜。[data-requirements.md §2.1](data-requirements.md) 规定预算口径是 `MENU_SUBTOTAL`，配送费必须作为 excluded fee 单列。它留在菜品行上，后端很容易把它加进小计，或者被 Neon 的“外卖溢价率”误用。
+1. **`delivery_fee` 放在菜品价格行上**：全部 3,792 条 Uber Eats 价格行都带 `delivery_fee`（只有 14 个不同值，0.99–7.99）。配送费是门店 × 地址 × 时段级的动态费用，不属于某道菜。[data-requirements.md §2.1](../../01-requirements/data-requirements.md) 规定预算口径是 `MENU_SUBTOTAL`，配送费必须作为 excluded fee 单列。它留在菜品行上，后端很容易把它加进小计，或者被 Neon 的“外卖溢价率”误用。
 2. **会员价混入**：`Sundeck Brasserie, The Juniors Kingsford` 有 151 行 `MEMBER / GUEST / VISITOR` 规格价。规范要求“首版不依赖会员价”，中位价计算必须排除。
 3. **占位行与真实规格共存**：例如 `Yellow curry` 有 7 个已定价的蛋白规格（19.90–25.90），同时还有一行 `REGULAR + UNPRICED`。若按 dish 取价或计数，会被这行占位干扰。
 4. **SQLite 中 `base_price` 以 TEXT 存储**：`base_price >= 40` 按字符串比较得到 1,532 行，按数值比较只有 262 行。任何在 SQLite 上做的价格统计必须先 `CAST`，否则 Neon §4.3 的中位价与预算档会算错。
@@ -50,11 +50,11 @@
 
 - 680 道菜存在非 `REGULAR` 规格，典型如上面的 `Yellow curry`（素/鸡/牛/鸭/虾/海鲜/脆皮猪腩）。
 - Neon 的 `pork_status` / `seafood_status` 等挂在 `dish_id` 上，那么这道咖喱要么被整体标为“含猪肉”（误杀鸡肉版），要么标为 `UNKNOWN`（漏掉猪腩版）。
-- **本方案**：属性分两级，**菜品基底（base）+ 规格覆盖（variant override）**。过滤在规格（offer variant）级别执行。这与 [data-requirements.md §4.2](data-requirements.md) “按 base、所选规格与所有已选 options 的组合证据判断”一致。
+- **本方案**：属性分两级，**菜品基底（base）+ 规格覆盖（variant override）**。过滤在规格（offer variant）级别执行。这与 [data-requirements.md §4.2](../../01-requirements/data-requirements.md) “按 base、所选规格与所有已选 options 的组合证据判断”一致。
 
 ### 2.4 LLM 合规门禁被跳过
 
-- 规范库 `source` 表中，四个来源的 `llm_processing_allowed` 与 `display_allowed` 全部是 `UNKNOWN`。[collected-data-spec.md](collected-data-spec.md) 已写明：接入外部付费 LLM 前必须由项目负责人确认。
+- 规范库 `source` 表中，四个来源的 `llm_processing_allowed` 与 `display_allowed` 全部是 `UNKNOWN`。[collected-data-spec.md](../../03-specs/data/collected-data-spec.md) 已写明：接入外部付费 LLM 前必须由项目负责人确认。
 - Neon 的 Tier 3 计划把 8,160 道菜和 2,673 条评论按批送 LLM，Q4 只讨论了“展示前”的合规，没讨论“处理前”的合规。
 - 另需注意：现有 CV 标注已使用 `gemini-multimodal-cv`（见 `menu_image_cv_annotations.cv_model` 默认值），这一步事实上已经处理过来源图片，建议在合规确认时一并追认或记录。
 
@@ -114,7 +114,7 @@ Phase 3  人工审核与发布投影（进入 menu_item_revision / menu_snapshot
 | P0-2 | **配送费迁出**：新增门店渠道级费用观察表（如 `channel_fee_observation`：`restaurant_id, source_channel, fee_type, amount, observed_at, context_json`），从 `prices` / `delivery_ubereats` 中移除 `delivery_fee`，或至少在 V4 中标注废弃、后端禁止读取 | 菜品行不再携带任何订单级费用 |
 | P0-3 | **价格规格清洗**：`MEMBER/GUEST/VISITOR` 标记为 `price_condition = MEMBER_ONLY` 等条件价，不进入严格候选；已有定价规格时删除/隐藏同 dish 的 `REGULAR + UNPRICED` 占位行 | 每个 dish 的可售规格集合无占位噪声 |
 | P0-4 | **价格类型**：SQLite 导出改为数值（或 integer 分），统计代码统一 `Decimal` | 统计脚本无字符串比较 |
-| P0-5 | **照片价格新鲜度**：`dine_in` 价格增加 `evidence_age = UNKNOWN`，`freshness_state` 默认 `UNKNOWN` 而非 `FRESH`；能从 Google 照片元数据拿到上传时间的补上 | 与 [data-requirements.md §6](data-requirements.md) 的 freshness 规则一致 |
+| P0-5 | **照片价格新鲜度**：`dine_in` 价格增加 `evidence_age = UNKNOWN`，`freshness_state` 默认 `UNKNOWN` 而非 `FRESH`；能从 Google 照片元数据拿到上传时间的补上 | 与 [data-requirements.md §6](../../01-requirements/data-requirements.md) 的 freshness 规则一致 |
 | P0-6 | **`dietary_tags_json` 拆分**：`spicy` 迁出；`contains_dairy`、`contains_nuts` 迁入过敏原证据；`gluten_free_option` 等映射到 `OPTION_AVAILABLE` | 原字段只保留菜单原文标签（`menu_label_raw`） |
 | P0-7 | **迁移执行器**：现有自写执行器按 `;` 切分、不校验 checksum，V4 之前换成真正的 Flyway（或至少加 checksum 与事务） | 迁移可重复、可校验 |
 
@@ -332,7 +332,7 @@ CREATE TABLE restaurant_profile (
 | # | Neon 推荐 | Opus 意见 |
 | --- | --- | --- |
 | Q1 双轨过滤 | 过敏原/宗教 STRICT，日常 EXCLUDE | **同意**，补充：STRICT 只认人工核实证据；过滤在规格级执行 |
-| Q2 四态 vs 三态 | 库内四态 | **同意库内四态**；对外 API 按 [data-requirements.md §5.3](data-requirements.md) 映射为三态 + `evidence_type` |
+| Q2 四态 vs 三态 | 库内四态 | **同意库内四态**；对外 API 按 [data-requirements.md §5.3](../../01-requirements/data-requirements.md) 映射为三态 + `evidence_type` |
 | Q3 扁平列 vs JSON | 扁平列 + JSON 双存 | **改**：证据窄表为事实源，扁平投影表可重建，不存 JSON 副本 |
 | Q4 评论挖掘节奏 | 本机先跑入库，展示前再等合规 | **改**：处理前就需 `llm_processing_allowed`；Sprint 1 只用确定性关键词统计做内部排序特征 |
 | Q5 V1/V4 同步 | 挖掘写 V3 卫星表，审核后投影 V1 | **部分同意**：发布流向一致，但前置 Phase 0 明确 V3 只是投影层，证据表同时记录 `canonical_ref` |
@@ -361,4 +361,4 @@ CREATE TABLE restaurant_profile (
 
 - [FSANZ：Allergen labelling（PEAL）](https://www.foodstandards.gov.au/consumer/labelling/allergen-labelling)
 - [Queensland safefood：Understanding PEAL](https://safefood.qld.gov.au/newsroom/understanding-plain-english-allergen-labelling-peal-for-packaged-food)
-- 仓库内：[data-requirements.md](data-requirements.md) §2.1、§4.2–4.3、§5.3、§6；[collected-data-spec.md](collected-data-spec.md) 权限标记一节；Flyway `V1`–`V3`
+- 仓库内：[data-requirements.md](../../01-requirements/data-requirements.md) §2.1、§4.2–4.3、§5.3、§6；[collected-data-spec.md](../../03-specs/data/collected-data-spec.md) 权限标记一节；Flyway `V1`–`V3`

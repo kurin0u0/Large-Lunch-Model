@@ -2,7 +2,7 @@
 
 - 版本：v0.4，供选择与讨论；2026-11-26 同步为 VPS + Cloudflare + Spring Boot 自建认证架构。
 - 编写与来源核对日期：2026-10-27（2026-11-26 同步架构基线，Australia/Sydney）。
-- 项目基线：[tech-stack-requirements.md](../tech-stack-requirements.md)；专题要求：[数据](data-requirements.md)、[VPS 与 Cloudflare 部署](deployment-requirements.md)、[本地开发](local-development.md)。
+- 项目基线：[tech-stack-requirements.md](../../tech-stack-requirements.md)；专题要求：[数据](data-requirements.md)、[VPS 与 Cloudflare 部署](../05-delivery/deployment-requirements.md)、[本地开发](../05-delivery/local-development.md)。
 - 用户已确认的预算口径：`MENU_SUBTOTAL`，包含所选规格、必选与已选可选加料和数量；配送费与平台 service fee 等订单级费用另列。本文中的费用与版本语义按技术基线执行。
 - 状态：本文是 operating model 建议，尚未选定团队组织、人员、Sprint 长度或上线日期；不代表 CI/CD 或产品功能已经实现。
 - 排期假设：以 6–8 人、可持续的接近全职投入为主要讨论场景。实际人数、经验、每周投入、VPS / Cloudflare 资源和数据来源均待确认；兼职或单人开发应按实际 capacity 缩小每轮范围。
@@ -529,7 +529,7 @@ A 可以借鉴 DTA 的 discovery 和跨职能做法、US Playbook 的快速验�
 
 | 来源 | 支持的内容 | 使用边界 |
 | --- | --- | --- |
-| [项目技术栈要求](../tech-stack-requirements.md) | 当前 architecture、数据 ownership、API inference、CI/CD 方向 | 需求文档，不代表实现状态 |
+| [项目技术栈要求](../../tech-stack-requirements.md) | 当前 architecture、数据 ownership、API inference、CI/CD 方向 | 需求文档，不代表实现状态 |
 | [Scrum Guide](https://scrumguides.org/scrum-guide.html) | Scrum accountabilities、团队、Sprint、Increment | framework 定义；不证明各国采用率 |
 | [DTA — Multidisciplinary teams](https://www.digital.gov.au/policy/digital-experience/toolkit/managing-teams/multidisciplinary-teams) | 澳洲政府 toolkit 的团队指导 | 不引用其中旧版 criteria 编号作为当前 Standard 要求 |
 | [DTA — Service design and delivery](https://www.digital.gov.au/policy/digital-experience/toolkit/service-design-and-delivery-process/communicate-benefits) | Discovery / Alpha / Beta / Live 与反馈 | 政府服务指导，可供项目参考 |

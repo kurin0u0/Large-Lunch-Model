@@ -1,6 +1,6 @@
 # 会话、推荐与结算
 
-公开路径都以 `/api/v1` 开头。[OpenAPI](../contracts/openapi/business-api.json) 覆盖 HTTP 接口，以下补充流式契约。登录方式见[认证说明](auth-api.md)。只有 `GET /agents` 可匿名查询，其余个人接口都需发送 `Authorization: Bearer <accessToken>`。不同用户读取对方的会话或请求返回 404。
+公开路径都以 `/api/v1` 开头。[OpenAPI](../../../contracts/openapi/business-api.json) 覆盖 HTTP 接口，以下补充流式契约。登录方式见[认证说明](auth-api.md)。只有 `GET /agents` 可匿名查询，其余个人接口都需发送 `Authorization: Bearer <accessToken>`。不同用户读取对方的会话或请求返回 404。
 
 ## 一轮选餐
 
@@ -39,4 +39,4 @@
 - 每 30 秒清理超过 90 秒 deadline 的请求。领取 dispatch 前失败可释放预留。领取后出现取消、断线或超时且 usage 未知时，保留 slot 和 token 上界。只有可信 usage 或经审计的人工核账能释放。已结算的非内容请求元数据保留 90 天。
 - `ROLE_ADMIN` 使用 `GET /admin/ai-requests/unsettled` 获取最早的 100 个待核账 ID。拿到 provider 账单后向 `POST /admin/ai-requests/{id}/reconcile` 提交 `{"evidenceRef":"receipt-123","inputTokens":120,"outputTokens":25}`。此处数字仅为格式示例。引用只保存无敏感信息的凭据编号。同一操作者重复提交完全相同的回执幂等，冲突返回 409。缺少账单时不要填零。
 
-内部 claim、usage、provider 配置及本地验证见 [FastAPI 文档](../services/ai-service/README.md)。Java 在 dispatch 前和返回时都检查当前授权及版本，未知来源默认不允许外部 inference。
+内部 claim、usage、provider 配置及本地验证见 [FastAPI 文档](../../../services/ai-service/README.md)。Java 在 dispatch 前和返回时都检查当前授权及版本，未知来源默认不允许外部 inference。

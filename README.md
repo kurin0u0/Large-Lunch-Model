@@ -6,7 +6,7 @@
 
 ## 2026-12-19 · 数据挖掘 V5 后续三项闭环（Neon）
 
-在完成 V5 四项 P0 修复与两份同行审阅闭环后，进一步落地了 [数据挖掘 V5 规范（Neon）](docs/data-mining-v5-spec-neon.md) §8 的全部三项产品与验收决策（**零修改既有 Flyway `V1`–`V9`**；新增前向迁移 `V10__facet_verification_carry_forward.sql`）：
+在完成 V5 四项 P0 修复与两份同行审阅闭环后，进一步落地了 [数据挖掘 V5 规范（Neon）](docs/03-specs/data/data-mining-v5-spec-neon.md) §8 的全部三项产品与验收决策（**零修改既有 Flyway `V1`–`V9`**；新增前向迁移 `V10__facet_verification_carry_forward.sql`）：
 
 | 项目 | 落地与验证摘要 |
 | --- | --- |
@@ -16,7 +16,7 @@
 
 ## 2026-12-13 · 数据挖掘 V5 修复与同行审阅闭环（Neon）
 
-基于 [Opus V4 复核提案](docs/backend-development-proposal-opus.md)（P0-A..P0-D 与 §2.4）以及两份独立同行审阅（[Codex/Astra 审阅](docs/data-mining-v5-review-astra.md) 与 [Claude Code/Opus 审阅](docs/data-mining-v5-review-opus.md)），完成了 V5 数据挖掘与安全缺陷的完整闭环修复，详见正式 [数据挖掘 V5 规范（Neon）](docs/data-mining-v5-spec-neon.md)（**零修改既有 Flyway `V1`–`V8`**；新增前向迁移 `V9__exact_variant_key_collation.sql` 消除 MySQL 大小写/重音碰撞；SQLite 侧通过原子化 `BEGIN IMMEDIATE` 的 V5 迁移对齐）：
+基于 [Opus V4 复核提案](docs/02-design/backend/backend-development-proposal-opus.md)（P0-A..P0-D 与 §2.4）以及两份独立同行审阅（[Codex/Astra 审阅](docs/04-reviews/data-mining-v5-review-astra.md) 与 [Claude Code/Opus 审阅](docs/04-reviews/data-mining-v5-review-opus.md)），完成了 V5 数据挖掘与安全缺陷的完整闭环修复，详见正式 [数据挖掘 V5 规范（Neon）](docs/03-specs/data/data-mining-v5-spec-neon.md)（**零修改既有 Flyway `V1`–`V8`**；新增前向迁移 `V9__exact_variant_key_collation.sql` 消除 MySQL 大小写/重音碰撞；SQLite 侧通过原子化 `BEGIN IMMEDIATE` 的 V5 迁移对齐）：
 
 | 编号 | 修改内容 | 关键落地与验证 |
 | --- | --- | --- |
@@ -48,16 +48,16 @@ python3 services/enrichment/eval_gold_set.py --allow-self-check
 
 ## 2026-12-13 · Astra 后端交付
 
-[最终设计](docs/backend-final-astra.md) 合并了 [Opus](docs/backend-development-proposal-opus.md) 与 [Neon](docs/backend-development-proposal-neon.md) 的草稿。后端包括一个六模块 Java 服务和一个内部 FastAPI 服务。前端可按 [OpenAPI](contracts/openapi/business-api.json) 联调，当前契约有 42 个路径、44 个 HTTP 操作。
+[最终设计](docs/02-design/backend/backend-final-astra.md) 合并了 [Opus](docs/02-design/backend/backend-development-proposal-opus.md) 与 [Neon](docs/02-design/backend/backend-development-proposal-neon.md) 的草稿。后端包括一个六模块 Java 服务和一个内部 FastAPI 服务。前端可按 [OpenAPI](contracts/openapi/business-api.json) 联调，当前契约有 42 个路径、44 个 HTTP 操作。
 
 | 模块 | 已实现内容 |
 | --- | --- |
 | [Business API](services/business-api) | Java 21、Spring Boot 3.5、Spring Security、MyBatis-Plus 与 XML、MySQL 8.4、Redis 7、Caffeine、Flyway V1–V10。统一响应、业务错误码、request ID、Spotless 与 ArchUnit |
-| [目录与发布](docs/catalog-api.md) | 门店、菜单、规格级搜索、预算与忌口过滤、来源授权、逐属性人工核实、整批导入、审核、原子发布、撤回与回滚 |
-| [认证](docs/auth-api.md) | 邮箱验证码、Redis Lua 防刷、BCrypt、Access JWT、Refresh Cookie 轮换与重放撤销、密码重置、RBAC |
-| [会话与推荐](docs/recommendation-api.md) | 私人会话、SSE、幂等、跨实例配额、候选与来源复核、取消、迟到 usage 和人工核账 |
+| [目录与发布](docs/03-specs/api/catalog-api.md) | 门店、菜单、规格级搜索、预算与忌口过滤、来源授权、逐属性人工核实、整批导入、审核、原子发布、撤回与回滚 |
+| [认证](docs/03-specs/api/auth-api.md) | 邮箱验证码、Redis Lua 防刷、BCrypt、Access JWT、Refresh Cookie 轮换与重放撤销、密码重置、RBAC |
+| [会话与推荐](docs/03-specs/api/recommendation-api.md) | 私人会话、SSE、幂等、跨实例配额、候选与来源复核、取消、迟到 usage 和人工核账 |
 | [AI Service](services/ai-service/README.md) | FastAPI、LangChain、mock provider、可选 OpenAI adapter。Java 先审核候选，AI 只在一次性 claim 成功后调用模型 |
-| [CI/CD](docs/backend-delivery.md) | GitHub Actions 运行五项 CI 检查。手动 staging pipeline 校验同一提交的 CI，发布测试过的 GHCR 镜像，备份 MySQL，执行 Flyway、健康检查和应用回退 |
+| [CI/CD](docs/05-delivery/backend-delivery.md) | GitHub Actions 运行五项 CI 检查。手动 staging pipeline 校验同一提交的 CI，发布测试过的 GHCR 镜像，备份 MySQL，执行 Flyway、健康检查和应用回退 |
 
 ### 启动本地后端
 
@@ -79,20 +79,20 @@ docker compose exec -T mysql sh -ec '
 curl -fsS 'http://127.0.0.1:8080/api/v1/menu-items/search?mode=DINE_IN&maxPrice=12.00'
 ```
 
-停止服务可执行 `docker compose -f compose.yaml -f compose.local.yaml down`，保留开发数据卷。需要开发或运行全套测试时，依照[本地验收说明](docs/backend-delivery.md)使用 Java 21、Maven Wrapper 与 `./scripts/verify-backend.sh`。后端 HTTP 与 SSE 示例见[推荐协议](docs/recommendation-api.md)。
+停止服务可执行 `docker compose -f compose.yaml -f compose.local.yaml down`，保留开发数据卷。需要开发或运行全套测试时，依照[本地验收说明](docs/05-delivery/backend-delivery.md)使用 Java 21、Maven Wrapper 与 `./scripts/verify-backend.sh`。后端 HTTP 与 SSE 示例见[推荐协议](docs/03-specs/api/recommendation-api.md)。
 
 ### 验收与边界
 
 - 截至 V5 后续闭环后，本地通过 32 项 Java 测试、35 项 FastAPI 测试、160 项 enrichment 测试（其中 14 项需要本地 SQLite；原 Astra 交付节点为 28 项 Java / 84 项 enrichment）。2 Java + 2 FastAPI 的 mock 压测中，50 个用户同时提交最多 5 个在途，同账号 10 个 tab 最多 1 个在途，20 个相同 key 只触发 1 次 dispatch。这些是配额验证，不能作为生产吞吐量承诺。
-- [V5 数据挖掘规范](docs/data-mining-v5-spec-neon.md)（承接 [V4 规范](docs/data-mining-enrichment-spec.md)）已完成规则 `allergens:1.7.0`、三轮 300 规格隔离盲标验证（零样本 Round 3 蛋白 P 95.31% / 过敏原 R 89.34%，待外部人工独立性签字）、MySQL Flyway `V9` 精确键隔离与 `V10` 跨 release 核实结转、SQLite V5 原子迁移与 `GUEST` 预算档统一，并在本地重算主库（0 次外部 LLM 调用）；旧 300 菜样本仅作自检一致率。真实菜单与本地盲标工作表均未上传、未公开、未送外部模型，真实来源默认 `UNKNOWN`，只读校验可运行 `python3 tools/catalog-release/import_catalog.py`。
+- [V5 数据挖掘规范](docs/03-specs/data/data-mining-v5-spec-neon.md)（承接 [V4 规范](docs/03-specs/data/data-mining-enrichment-spec.md)）已完成规则 `allergens:1.7.0`、三轮 300 规格隔离盲标验证（零样本 Round 3 蛋白 P 95.31% / 过敏原 R 89.34%，待外部人工独立性签字）、MySQL Flyway `V9` 精确键隔离与 `V10` 跨 release 核实结转、SQLite V5 原子迁移与 `GUEST` 预算档统一，并在本地重算主库（0 次外部 LLM 调用）；旧 300 菜样本仅作自检一致率。真实菜单与本地盲标工作表均未上传、未公开、未送外部模型，真实来源默认 `UNKNOWN`，只读校验可运行 `python3 tools/catalog-release/import_catalog.py`。
 - 首版推荐限定单人、单店、单渠道的一份已知价规格，未覆盖多件组合或加料定价。Next.js、真实模型、线上发信、live Turnstile、VPS / Cloudflare 和异地备份恢复仍需独立验收。
-- [Agent 上传规则](docs/agent-workflow.md) 要求新分支、PR 标题和每条 commit subject（含 merge、squash）使用执行者自己的小写后缀，例如 `-astra`、`-opus`、`-neon`。
+- [Agent 上传规则](docs/00-workflow/agent-workflow.md) 要求新分支、PR 标题和每条 commit subject（含 merge、squash）使用执行者自己的小写后缀，例如 `-astra`、`-opus`、`-neon`。
 
 ## 2026-12-12
 
-完成了 Kingsford 与 Kensington 两区 99 家餐馆、9,095 个菜品规格的**数据挖掘、忌口/过敏原增强与 Phase 0 数据地基修复（Flyway V4）**，并产出了正式 [数据挖掘与忌口过敏原增强规范（V4）](docs/data-mining-enrichment-spec.md)：
+完成了 Kingsford 与 Kensington 两区 99 家餐馆、9,095 个菜品规格的**数据挖掘、忌口/过敏原增强与 Phase 0 数据地基修复（Flyway V4）**，并产出了正式 [数据挖掘与忌口过敏原增强规范（V4）](docs/03-specs/data/data-mining-enrichment-spec.md)：
 
-- **跨 Agent 设计演进**：本轮挖掘**先由 Neon 提出初版设计草案**（[Neon 草案](docs/data-mining-enrichment-design-neon.md)，确立不对等安全原则、卫星表解耦、三层漏斗、`STRICT` / `EXCLUDE_PRESENT` 双轨过滤与 8 类语义陷阱防呆），**随后经 Opus 评审与补充修订**（[Opus 评审版](docs/data-mining-enrichment-design-opus.md)，补充 Phase 0 价格/配送费/新鲜度/占位行清洗、规格级 `(dish_id, variant_key)` 粒度、窄表证据 + 可重建宽表投影、澳洲 FSANZ PEAL 12 项过敏原拆分、美食广场归入 `venue_type`、仅中餐启用二级菜系、`CATERING` 团餐类、以及 `llm_processing_allowed` 合规门禁与 18 个月半衰期时间衰减内部评论特征）；**本轮实施全面采纳了 Opus 补充修订后的方案**，并已将两份设计分支完整合入 `main`。
+- **跨 Agent 设计演进**：本轮挖掘**先由 Neon 提出初版设计草案**（[Neon 草案](docs/02-design/data-mining/data-mining-enrichment-design-neon.md)，确立不对等安全原则、卫星表解耦、三层漏斗、`STRICT` / `EXCLUDE_PRESENT` 双轨过滤与 8 类语义陷阱防呆），**随后经 Opus 评审与补充修订**（[Opus 评审版](docs/02-design/data-mining/data-mining-enrichment-design-opus.md)，补充 Phase 0 价格/配送费/新鲜度/占位行清洗、规格级 `(dish_id, variant_key)` 粒度、窄表证据 + 可重建宽表投影、澳洲 FSANZ PEAL 12 项过敏原拆分、美食广场归入 `venue_type`、仅中餐启用二级菜系、`CATERING` 团餐类、以及 `llm_processing_allowed` 合规门禁与 18 个月半衰期时间衰减内部评论特征）；**本轮实施全面采纳了 Opus 补充修订后的方案**，并已将两份设计分支完整合入 `main`。
 - **数据库 Schema（Flyway V4）**：在 `services/business-api/src/main/resources/db/migration/V4__add_enrichment_evidence_and_facets.sql` 新增 `channel_fee_observation`（订单级配送费迁出）、`mining_run`、`item_attribute_evidence`（43,962 条字段级证据）、`dish_filter_facets`（9,095 行规格级筛选投影，含 12 项 PEAL 过敏原、6 蛋白、4 认证、内脏/酒精、辣度、份量与 Wilson 热度分）、`restaurant_profile`（99 家门店 13 菜系/中餐 7 细分/餐段/分渠道单人主菜预算档）与 `restaurant_review_features`（99 家内部时间衰减口碑特征，零 PII）；同时为 `prices` 增补 `price_condition`、`evidence_age`、`freshness_state`、`is_placeholder`、`base_price_cents`，为 `dishes` 增补 `menu_label_raw_json`。
 - **纯本地合规挖掘管线与验收（`services/enrichment/`）**：严格遵守 `source.llm_processing_allowed = UNKNOWN` 门禁，**0 次外部 LLM 调用**即完成全量确定性 + 规则引擎挖掘与硬代码安全守卫（拦截 2 条 LOW OCR 标签、识别 50 条菜单/配料冲突、强制 5,278 条肉类排素与 1,087 条猪肉排清真）；**64 / 64 项 pytest 单元测试与全库不变量通过**（8 类语义陷阱实库 0 误判），300 菜历史样本的**自检一致率**为 95.36% 和 96.92%（非独立盲标，不可称为 Precision / Recall，亦不可作验收依据），**10 家门店中位价/预算档 10/10 一致**，`verify_db.py` **48 / 48 项全通过**。
 
@@ -112,7 +112,7 @@ python3 services/enrichment/eval_gold_set.py --allow-self-check
 
 ## 2026-12-10
 
-完成了 Kingsford 与 Kensington 两区全部 99 家餐馆的**菜品数据标注、722 张菜单/菜品原图 CV 识别与分表数据库落地**，并产出了跨团队 [已标注数据与 CV 识别规范](docs/annotated-data-spec.md)：
+完成了 Kingsford 与 Kensington 两区全部 99 家餐馆的**菜品数据标注、722 张菜单/菜品原图 CV 识别与分表数据库落地**，并产出了跨团队 [已标注数据与 CV 识别规范](docs/03-specs/data/annotated-data-spec.md)：
 
 - **数据库 Schema（Flyway V3）**：在 `services/business-api/src/main/resources/db/migration/V3__add_annotated_catalog_and_cv_tables.sql` 新增拆分的**核心三表**（`restaurants` 餐馆、`dishes` 菜品、`prices` 价格）、**双渠道专表**（`delivery_ubereats` 外卖/Uber Eats 来源、`dine_in_google_maps` 堂食/Google Maps 来源）、**图片 CV 溯源台账**（`menu_image_cv_annotations`）与 **18 类标准菜品字典**（`dish_type_taxonomy`），继续统一 `utf8mb4`、`DECIMAL(12,2)` AUD、`MENU_SUBTOTAL` 与 `DRAFT` 审核红线。
 - **CV 识别与标注管线（`services/annotation/`）**：采用本地 Apple Vision OCR 预扫 + 自适应密度分片（278 组任务）+ 多模态视觉辨析完成全部 **722/722** 张原图分类（`MENU_PRICE_LIST` 237、`MENU_NO_PRICE` 20、`DISH_PHOTO` 420、`DRINK_PHOTO` 29、`STOREFRONT` 11、`OTHER` 5）与菜品抽取，并结合规则+LLM 完成全部菜品 18 类 `dish_type` 归类、25 家缺菜系门店补全，以及 Uber Eats 103 条错位徽章行与 109 条跨类目重复行清洗。
@@ -130,9 +130,9 @@ python3 services/annotation/verify_db.py
 
 ## 2026-12-02
 
-完成了首批数据基础设施、Flyway SQL 表结构迁移脚本与多区域采集入库管线，并产出了面向数据标注、前后端、算法与运维的 [已采集数据格式规范](docs/collected-data-spec.md)：
+完成了首批数据基础设施、Flyway SQL 表结构迁移脚本与多区域采集入库管线，并产出了面向数据标注、前后端、算法与运维的 [已采集数据格式规范](docs/03-specs/data/collected-data-spec.md)：
 
-- **数据库 Schema（Flyway V1 + V2）**：在 `services/business-api/src/main/resources/db/migration/` 下实现符合 [数据要求](docs/data-requirements.md) 的核心目录/溯源表（`V1`）与店家评分、菜品评分、商家评论、菜单原图索引、断点续爬表（`V2`），统一 `utf8mb4`、`DECIMAL(12,2)` AUD、`MENU_SUBTOTAL`、UTC 时间与 `Australia/Sydney`。
+- **数据库 Schema（Flyway V1 + V2）**：在 `services/business-api/src/main/resources/db/migration/` 下实现符合 [数据要求](docs/01-requirements/data-requirements.md) 的核心目录/溯源表（`V1`）与店家评分、菜品评分、商家评论、菜单原图索引、断点续爬表（`V2`），统一 `utf8mb4`、`DECIMAL(12,2)` AUD、`MENU_SUBTOTAL`、UTC 时间与 `Australia/Sydney`。
 - **采集与入库引擎**：在 `services/ingestion/` 与 `tools/ingestion/` 实现支持多区域（`kingsford` / `kensington`）的 Playwright 采集、正餐过滤（排除咖啡店/奶茶/甜品/面包房与歇业店）、跨平台地址与名称匹配、原图落盘校验（`data/raw/` + `SHA-256` + R2 `object_key`），支持写入本地 SQLite 并导出 MySQL 8.0 / 8.4 兼容 `.sql`（同时支持配置 `.env.local` 直写 MySQL）。
 - **本机首轮采集里程碑（数据均 gitignored，不入库 Git）**：已完成悉尼 **Kingsford (NSW 2032)** 与 **Kensington (NSW 2033 / UNSW 2052)** 的本地采集，累计 **99** 家正餐饭馆（Google Maps 99 + Uber Eats AU 精准匹配 48）、**4,729** 条菜品/Offer、**138** 条店家评分、**1,141** 条菜品评分、**2,757** 条商家评论与 **722** 张高清菜单原图（均处于 `DRAFT` 状态待人工审核/OCR 补价）。DoorDash 触发 Cloudflare 验证已按合规要求停止未绕过；HungryPanda 澳洲区无公开 Web 端，已预留 `--input-json` 离线导入入口。
 - **当时尚未实现的模块**：Next.js 前端、Spring Boot 业务服务、FastAPI AI 服务、Docker Compose 与线上 VPS / Cloudflare 部署仍处于待实现阶段。
@@ -159,7 +159,7 @@ powershell -ExecutionPolicy Bypass -File "..\..\scripts\open-login-chrome.ps1"
 
 ## 2026-11-26
 
-这次把线上运行从 AWS 改成 **一台 Linux VPS 上的 Docker Compose**，边缘使用 **Cloudflare（DNS / WAF / Rate Limiting / Turnstile / Tunnel / R2）**。身份认证改为 **Spring Boot 自建闭环**：Spring Security 6、短效 Access JWT、HttpOnly Refresh Token 轮换、Redis、MySQL、BCrypt，以及邮箱 6 位验证码（Resend / SMTP）。`docs/aws-requirements.md` 由 [VPS 与 Cloudflare 部署要求](docs/deployment-requirements.md) 取代，技术基线、数据、本地开发、Sprint 1 和交付文档已按同一口径同步。
+这次把线上运行从 AWS 改成 **一台 Linux VPS 上的 Docker Compose**，边缘使用 **Cloudflare（DNS / WAF / Rate Limiting / Turnstile / Tunnel / R2）**。身份认证改为 **Spring Boot 自建闭环**：Spring Security 6、短效 Access JWT、HttpOnly Refresh Token 轮换、Redis、MySQL、BCrypt，以及邮箱 6 位验证码（Resend / SMTP）。`docs/aws-requirements.md` 由 [VPS 与 Cloudflare 部署要求](docs/05-delivery/deployment-requirements.md) 取代，技术基线、数据、本地开发、Sprint 1 和交付文档已按同一口径同步。
 
 2026-11-26 记录的是最初方案，后端当前交付范围见页首。文档里的命令、API 和目录是初始化约定。VPS 公网不开放业务端口，由 `cloudflared` 主动连出 Cloudflare。注册、登录和发验证码位于自家域名的 `/api/v1/auth/*`，与 AI 接口使用同一套 WAF、Rate Limiting 和 Turnstile。
 
@@ -176,18 +176,21 @@ powershell -ExecutionPolicy Bypass -File "..\..\scripts\open-login-chrome.ps1"
 
 ## 文档导航
 
+`docs/` 按开发流程环节分为 00 协作流程、01 需求、02 设计、03 规范与契约、04 评审、05 交付部署，完整索引与旧路径对照见 [docs/README.md](docs/README.md)。
+
 | 文件 | 解决的问题 |
 | --- | --- |
-| [MVP 与 User Stories](docs/sprint-1-mvp-and-user-stories.md) | 两条用户流程、S1-US01–18、安全 / 并发 enablers、单人开发顺序与验收 |
+| [MVP 与 User Stories](docs/01-requirements/sprint-1-mvp-and-user-stories.md) | 两条用户流程、S1-US01–18、安全 / 并发 enablers、单人开发顺序与验收 |
 | [技术栈与架构要求](tech-stack-requirements.md) | 阶段范围、服务边界、预算、Spring Boot 认证、admission、API 与验收 |
-| [数据要求](docs/data-requirements.md) | 来源权限、菜单版本、账号 / 会话 / 私人对话、quota ledger、导入审核发布与质量 |
-| [已采集数据格式规范](docs/collected-data-spec.md) | Kingsford & Kensington 实采数据字典、实测空值画像及标注 / 前后端 / 算法 / 运维对接要求 |
-| [已标注数据与 CV 识别规范](docs/annotated-data-spec.md) | V3 餐馆/菜品/价格三表与外卖/堂食双表 Schema、722 图 CV 辨析结果、18 类菜品字典与跨团队对接规范 |
-| [数据挖掘与忌口过敏原增强规范（V4）](docs/data-mining-enrichment-spec.md) | 采纳 Opus 修订后的 V4 规范：Phase 0 地基修复、FSANZ PEAL 12 过敏原、规格级筛选、时间衰减评论特征与 300 菜金标评估 |
-| [数据挖掘设计草案（Neon / Opus）](docs/data-mining-enrichment-design-neon.md) | 先出 [Neon 草案](docs/data-mining-enrichment-design-neon.md)，再经 [Opus 评审补充](docs/data-mining-enrichment-design-opus.md) 的跨 Agent 设计演进存档 |
-| [VPS 与 Cloudflare 部署要求](docs/deployment-requirements.md) | Compose、Tunnel / WAF / Turnstile / R2、Nginx、发信、CI/CD、备份恢复与成本 |
-| [本地开发要求](docs/local-development.md) | Host + Docker Compose（MySQL / Redis / Mailpit）、Turnstile mock、fixture、多实例验收与排障 |
-| [交付实践与团队组织](docs/delivery-model-comparison-au-us-cn.md) | 团队 ownership、Discovery / Alpha / Beta、Sprint 与交付协作建议 |
+| [数据要求](docs/01-requirements/data-requirements.md) | 来源权限、菜单版本、账号 / 会话 / 私人对话、quota ledger、导入审核发布与质量 |
+| [已采集数据格式规范](docs/03-specs/data/collected-data-spec.md) | Kingsford & Kensington 实采数据字典、实测空值画像及标注 / 前后端 / 算法 / 运维对接要求 |
+| [已标注数据与 CV 识别规范](docs/03-specs/data/annotated-data-spec.md) | V3 餐馆/菜品/价格三表与外卖/堂食双表 Schema、722 图 CV 辨析结果、18 类菜品字典与跨团队对接规范 |
+| [数据挖掘与忌口过敏原增强规范（V4）](docs/03-specs/data/data-mining-enrichment-spec.md) | 采纳 Opus 修订后的 V4 规范：Phase 0 地基修复、FSANZ PEAL 12 过敏原、规格级筛选、时间衰减评论特征与 300 菜金标评估 |
+| [数据挖掘设计草案（Neon / Opus）](docs/02-design/data-mining/data-mining-enrichment-design-neon.md) | 先出 [Neon 草案](docs/02-design/data-mining/data-mining-enrichment-design-neon.md)，再经 [Opus 评审补充](docs/02-design/data-mining/data-mining-enrichment-design-opus.md) 的跨 Agent 设计演进存档 |
+| [前端 UI/UX 设计规范 v0.2](docs/03-specs/frontend/frontend-ui-ux-spec-opus.md) | 港湾蓝配色 Token、看板娘「小午」外形与状态、悉尼线稿背景、六类页面与 12 种聊天状态、可访问性与验收清单；[原型](docs/02-design/frontend/prototype-opus/index.html) |
+| [VPS 与 Cloudflare 部署要求](docs/05-delivery/deployment-requirements.md) | Compose、Tunnel / WAF / Turnstile / R2、Nginx、发信、CI/CD、备份恢复与成本 |
+| [本地开发要求](docs/05-delivery/local-development.md) | Host + Docker Compose（MySQL / Redis / Mailpit）、Turnstile mock、fixture、多实例验收与排障 |
+| [交付实践与团队组织](docs/01-requirements/delivery-model-comparison-au-us-cn.md) | 团队 ownership、Discovery / Alpha / Beta、Sprint 与交付协作建议 |
 | [协作、分支与 CI 规范](CONTRIBUTING.md) | 多 Agent 草案分支 → 拍板合并 → 实现落地的 Git 流程、Commit/PR 约定与 GitHub Actions CI 说明 |
 
 先读 MVP 与 User Stories，再读总体技术栈和三份专题。User Stories 定义用户体验；技术基线第 5、7 节定义 Spring Boot 认证、admission 和 API contract；数据文档定义 schema；部署与本地文档规定各环境怎么执行和验收。相关 API、fixtures 和验收要一起改。
@@ -228,6 +231,6 @@ flowchart LR
     model --> detail["进入与浏览相同的门店和菜品详情"]
 ```
 
-首轮是单人、单店、单渠道选餐，使用一个 provider 和一个 model。门店概览和聊天是同一 AI 服务的两个任务，页面不提供 model、Persona 或 Skill 切换。上线前仍按可审核质量发布（MVP 最小发布量级 5–10 家审核通过门店、30–50 个 MenuItems；本机已完成 Kingsford + Kensington 99 家门店的原始采集、722 张菜单图 CV/OCR `DRAFT` 标注与纯本地 V4 忌口/过敏原数据挖掘，详见 [已采集数据格式规范](docs/collected-data-spec.md)、[已标注数据与 CV 识别规范](docs/annotated-data-spec.md) 与 [数据挖掘与忌口过敏原增强规范（V4）](docs/data-mining-enrichment-spec.md)）。多模型比较、收藏、多人点菜、站内下单、全自动无人审核发布、embedding、复杂 LangGraph、Live2D 和 3D 留在后续 backlog。
+首轮是单人、单店、单渠道选餐，使用一个 provider 和一个 model。门店概览和聊天是同一 AI 服务的两个任务，页面不提供 model、Persona 或 Skill 切换。上线前仍按可审核质量发布（MVP 最小发布量级 5–10 家审核通过门店、30–50 个 MenuItems；本机已完成 Kingsford + Kensington 99 家门店的原始采集、722 张菜单图 CV/OCR `DRAFT` 标注与纯本地 V4 忌口/过敏原数据挖掘，详见 [已采集数据格式规范](docs/03-specs/data/collected-data-spec.md)、[已标注数据与 CV 识别规范](docs/03-specs/data/annotated-data-spec.md) 与 [数据挖掘与忌口过敏原增强规范（V4）](docs/03-specs/data/data-mining-enrichment-spec.md)）。多模型比较、收藏、多人点菜、站内下单、全自动无人审核发布、embedding、复杂 LangGraph、Live2D 和 3D 留在后续 backlog。
 
 图使用 Markdown 的 `mermaid` 代码块。GitHub 和 Cursor 预览会直接渲染。

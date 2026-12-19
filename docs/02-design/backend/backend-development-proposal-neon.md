@@ -3,7 +3,7 @@
 - **文档版本**：v0.1（提案，待与 Opus 提案对照拍板）
 - **日期**：2026-12-12（Australia/Sydney）
 - **作者**：Neon（基于 `main` `03622be`、实库 `data/annotated/large_lunch_annotated.sqlite` 核验，并与同轮 Opus 提案 `docs/backend-development-proposal-opus.md` 形成对照）
-- **上位规范**：[技术栈与架构要求](../tech-stack-requirements.md)、[Sprint 1 MVP 与 User Stories](sprint-1-mvp-and-user-stories.md)、[数据要求](data-requirements.md)、[数据挖掘与忌口过敏原增强规范（V4）](data-mining-enrichment-spec.md)、[VPS 与 Cloudflare 部署要求](deployment-requirements.md)、[本地开发要求](local-development.md)
+- **上位规范**：[技术栈与架构要求](../../../tech-stack-requirements.md)、[Sprint 1 MVP 与 User Stories](../../01-requirements/sprint-1-mvp-and-user-stories.md)、[数据要求](../../01-requirements/data-requirements.md)、[数据挖掘与忌口过敏原增强规范（V4）](../../03-specs/data/data-mining-enrichment-spec.md)、[VPS 与 Cloudflare 部署要求](../../05-delivery/deployment-requirements.md)、[本地开发要求](../../05-delivery/local-development.md)
 - **核心定位**：严格守住「单台 Linux VPS + Docker Compose + Cloudflare + 单体部署成本可控」的现实边界，**不盲目堆砌 Nacos / Dubbo / RocketMQ / Seata 等微服务重型中间件**；而是将中国大陆一线互联网大厂（阿里、美团、字节）在 **Spring Boot + MyBatis-Plus + Redis + MySQL** 上沉淀下来的成熟工程标准——**阿里《Java 开发手册》规约、COLA 轻分层与 Manager 层、对象模型严格隔离、Redis 缓存三防与 Lua 原子脚本、短事务边界与线程池隔离、统一响应体与分段错误码、全链路 MDC 日志脱敏、静态质量门禁与多实例并发验收**——完整落地为可单包部署、可平滑演进的生产级后端工程。
 
 ---
@@ -75,7 +75,7 @@ flowchart TD
 - **主策略共识**：完全同意 Opus 的核心判断——Sprint 1 采用「**V3+V4 投影表作为只读目录模型 + Catalog Release 整批审核发布**」，V1 逐条 `OfferVersion` 审核流推迟至 Sprint 2，接口层预留 `offerVersionId` 字段兼容位。
 - **关键修正（安全最小权限边界）**：
   - Opus 提案让 Java `POST /api/v1/admin/catalog-releases/{id}/publish` 直接执行跨库 `RENAME TABLE lunch_live.x TO lunch_prev.x, lunch_stage.x TO lunch_live.x`。
-  - **潜在冲突**：[deployment-requirements.md](deployment-requirements.md) 第 5.1 节明确规定**业务账号 `llm_app` 严禁拥有 `DROP / ALTER / GRANT` 等 DDL 权限**，而 MySQL 执行 `RENAME TABLE` 要求源表 `ALTER + DROP`、目标表 `CREATE + INSERT` 权限；此外并发高时 `RENAME TABLE` 获取 Metadata Lock（MDL）可能被长查询短暂阻塞。
+  - **潜在冲突**：[deployment-requirements.md](../../05-delivery/deployment-requirements.md) 第 5.1 节明确规定**业务账号 `llm_app` 严禁拥有 `DROP / ALTER / GRANT` 等 DDL 权限**，而 MySQL 执行 `RENAME TABLE` 要求源表 `ALTER + DROP`、目标表 `CREATE + INSERT` 权限；此外并发高时 `RENAME TABLE` 获取 Metadata Lock（MDL）可能被长查询短暂阻塞。
   - **Neon 推荐改进（二选一，推荐方案 B1）**：
     - **方案 B1（双槽位蓝绿库 + 独立发布数据源，推荐）**：仍保留 `lunch_slot_a` / `lunch_slot_b`（或 `lunch_stage` / `lunch_live`），但**日常 `llm_app` 账号仅拥有只读/业务 DML 权限，绝不给 DDL**；发布切换时由 `catalog_state.active_slot`（`SLOT_A` / `SLOT_B`）在单行短事务内原子切换并递增 `catalog_revision`，Java 侧通过极简只读数据源路由（基于 `AbstractRoutingDataSource` 或固定白名单 schema 前缀切换）瞬时切流，**零 `RENAME`、零 MDL 阻塞、零 DDL 权限泄露**，回滚就是把 `active_slot` 切回上一个槽位并递增 `catalog_revision`！
     - **方案 B2（保留 `RENAME TABLE`，但做账号隔离）**：若团队仍偏好 `RENAME TABLE`，必须为 Admin 发布动作配置独立的低频数据源 `llm_publisher`（仅限目录库 `ALTER/DROP/CREATE/INSERT`，不接触 `users`/`auth_session`/`quota_bucket`），且在执行前设 `SET SESSION lock_wait_timeout = 5` 防锁死。
@@ -86,7 +86,7 @@ flowchart TD
 
 ### 3.1 Maven 多模块布局（编译期锁死分层边界）
 
-与 [tech-stack-requirements.md](../tech-stack-requirements.md) §5.1 对齐，采用 **Java 21 LTS + Spring Boot 3.4/3.5 + Spring Security 6 + MyBatis-Plus + 原生 MyBatis XML + Flyway**。相比单模块全靠人工约定或事后单测约束，推荐采用 **Maven 单聚合多模块（6 模块打成 1 个可执行 JAR）**，在编译期用依赖方向直接封死越层调用：
+与 [tech-stack-requirements.md](../../../tech-stack-requirements.md) §5.1 对齐，采用 **Java 21 LTS + Spring Boot 3.4/3.5 + Spring Security 6 + MyBatis-Plus + 原生 MyBatis XML + Flyway**。相比单模块全靠人工约定或事后单测约束，推荐采用 **Maven 单聚合多模块（6 模块打成 1 个可执行 JAR）**，在编译期用依赖方向直接封死越层调用：
 
 ```text
 services/business-api/
@@ -276,7 +276,7 @@ Redis 在中国大陆 Spring Boot 架构中处于核心位置，同时本项目�
 
 ### 6.1 统一响应信封与分段错误码（兼容上位 REST 契约）
 
-结合中国大陆大厂习惯与上位规范 [tech-stack-requirements.md](../tech-stack-requirements.md) §7 的要求，采用**“HTTP 状态码严格语义化 + 成功/错误结构统一 + 上位 `code` 与分段 `biz_code` 双轨”**方案（**严禁把所有 4xx/5xx 业务错误包装成 HTTP 200**，以免破坏浏览器/代理/CDN/TanStack Query 的标准错误处理）：
+结合中国大陆大厂习惯与上位规范 [tech-stack-requirements.md](../../../tech-stack-requirements.md) §7 的要求，采用**“HTTP 状态码严格语义化 + 成功/错误结构统一 + 上位 `code` 与分段 `biz_code` 双轨”**方案（**严禁把所有 4xx/5xx 业务错误包装成 HTTP 200**，以免破坏浏览器/代理/CDN/TanStack Query 的标准错误处理）：
 
 - **成功响应（HTTP `200` / `201`）**：
   ```json
@@ -347,7 +347,7 @@ flowchart LR
 
 ### 6.4 会话与 AI Admission / SSE 流式编排（M4 / M5）
 
-- 严格按照 [tech-stack-requirements.md](../tech-stack-requirements.md) §5.5 的 10 步执行顺序落地 `RecommendationOrchestrator`：
+- 严格按照 [tech-stack-requirements.md](../../../tech-stack-requirements.md) §5.5 的 10 步执行顺序落地 `RecommendationOrchestrator`：
   1. 请求体大小限制（32KB）与认证/账号核验；
   2. 幂等校验（`user_id + operation + Idempotency-Key` + 冻结输入 `payload_hash`；同 key 同内容返已有请求状态，同 key 异内容返 `409`）；
   3. Redis 滑动窗口预筛 + Turnstile Siteverify（`action=ai_chat`，事务外）；
@@ -432,7 +432,7 @@ flowchart LR
 | **M2：目录只读 API + 发布闭环** | `tools/catalog-release` 导入校验、蓝绿槽位发布/回滚、§6.2 全部目录接口、Caffeine+Redis 二级缓存、OpenAPI 快照 | 覆盖全部忌口/价格/营业时间回归用例；**前端可基于真实数据全面并行开发** |
 | **M3：Spring Security 6 自建认证** | Flyway V6、4 套 Lua 脚本（验证码/防爆破）、一步注册、双 Token 轮换与重放撤销家族、退出与改密秒级失效、Redis 故障回查 MySQL | 本地 Mailpit 跑通完整注册登录闭环；Testcontainers 覆盖 Redis 宕机与重放撤销测试 |
 | **M4：会话 + AI Admission + SSE（Mock）** | Flyway V7、短事务原子配额预留、ShedLock 僵尸请求巡检、FastAPI mock provider 对接、15s SSE 心跳、Java 最终校验与 `DATA_CHANGED` | **2 Java + 2 AI** 多实例并发压测全部通过（50 并发 ≤ 5、10 Tab ≤ 1、20 同 key ≤ 1 dispatch） |
-| **M5：真实 Provider 与 Staging 演练** | 依来源权限拍板结果开启受控真实 provider、VPS + Cloudflare Tunnel + R2 加密备份恢复演练 | 满足 [deployment-requirements.md](deployment-requirements.md) §8 全部上线前验收项 |
+| **M5：真实 Provider 与 Staging 演练** | 依来源权限拍板结果开启受控真实 provider、VPS + Cloudflare Tunnel + R2 加密备份恢复演练 | 满足 [deployment-requirements.md](../../05-delivery/deployment-requirements.md) §8 全部上线前验收项 |
 
 ### 8.3 需要你拍板决定的事项
 

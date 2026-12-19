@@ -4,7 +4,7 @@ Spring Boot 从 MySQL 读取已发布的 V5 投影。V3/V4 SQLite 仅供离线�
 
 ## 本地验证
 
-在完成 Flyway migration 的**空白测试库**中加载 [demo.sql](../services/business-api/llm-bootstrap/src/test/resources/catalog/demo.sql)。这个脚本会切换活动 release，重复执行会重置演示数据。仅用于本地测试。它不会修改两个真实来源的授权。
+在完成 Flyway migration 的**空白测试库**中加载 [demo.sql](../../../services/business-api/llm-bootstrap/src/test/resources/catalog/demo.sql)。这个脚本会切换活动 release，重复执行会重置演示数据。仅用于本地测试。它不会修改两个真实来源的授权。
 
 ```sh
 curl -s 'http://127.0.0.1:8080/api/v1/restaurants?mode=DINE_IN&area=sydney_kingsford'

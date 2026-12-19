@@ -19,7 +19,7 @@
 
 ### C1　MySQL 把两个不同规格当成同一条人工核实记录
 
-**位置**　[Flyway V5](../services/business-api/src/main/resources/db/migration/V5__catalog_releases.sql#L55-L93) 第 55–93 行、[CatalogValidation.java](../services/business-api/llm-domain/src/main/java/com/largelunch/domain/catalog/CatalogValidation.java#L134-L162) 第 134–162 行、[ReleaseRepository.java](../services/business-api/llm-infrastructure/src/main/java/com/largelunch/infra/catalog/ReleaseRepository.java#L157-L171) 第 157–171、225–249 行、[CatalogMapper.xml](../services/business-api/llm-infrastructure/src/main/resources/mapper/catalog/CatalogMapper.xml#L15-L24) 第 15–24、54–76、100–103 行、[CatalogService.java](../services/business-api/llm-application/src/main/java/com/largelunch/app/catalog/CatalogService.java#L213-L235) 第 213–235 行。既有 Java/MySQL 路径，V5 新测试没有覆盖。
+**位置**　[Flyway V5](../../services/business-api/src/main/resources/db/migration/V5__catalog_releases.sql#L55-L93) 第 55–93 行、[CatalogValidation.java](../../services/business-api/llm-domain/src/main/java/com/largelunch/domain/catalog/CatalogValidation.java#L134-L162) 第 134–162 行、[ReleaseRepository.java](../../services/business-api/llm-infrastructure/src/main/java/com/largelunch/infra/catalog/ReleaseRepository.java#L157-L171) 第 157–171、225–249 行、[CatalogMapper.xml](../../services/business-api/llm-infrastructure/src/main/resources/mapper/catalog/CatalogMapper.xml#L15-L24) 第 15–24、54–76、100–103 行、[CatalogService.java](../../services/business-api/llm-application/src/main/java/com/largelunch/app/catalog/CatalogService.java#L213-L235) 第 213–235 行。既有 Java/MySQL 路径，V5 新测试没有覆盖。
 
 **复现**　在隔离 MySQL 8.4.13 和 Redis 7 上，用同一 release、门店、菜品、渠道和两个不同 `price_id`，分别提供 `CHICKEN` 和 `chicken`。前者的 `allergen_peanut` 是 AUTO `CONFIRMED_ABSENT`，后者是 `CONFIRMED_PRESENT`。用实际 `ReleaseService` 完成合成批次的写入、审核与激活，查询 `allergens=peanut&allergenMode=STRICT`。
 
@@ -34,7 +34,7 @@
 
 ### A1　现库 3 个规格、4 条报价明确出现贝甲类原料，四个相关字段却全是 `UNKNOWN`
 
-**位置**　[allergens_and_proteins.yaml](../services/enrichment/rules/allergens_and_proteins.yaml#L132-L137) 第 132–137、182–203 行、`services/enrichment/guard.py:121–138`、`services/enrichment/reduce.py:154–164`、`services/enrichment/tests/test_live_db_invariants.py:135–186`、`tools/catalog-release/import_catalog.py:94–101,141–143`。
+**位置**　[allergens_and_proteins.yaml](../../services/enrichment/rules/allergens_and_proteins.yaml#L132-L137) 第 132–137、182–203 行、`services/enrichment/guard.py:121–138`、`services/enrichment/reduce.py:154–164`、`services/enrichment/tests/test_live_db_invariants.py:135–186`、`tools/catalog-release/import_catalog.py:94–101,141–143`。
 
 **复现**　在 `run_v5_20261213_e46694cb` 按下列条件查得 2 个描述含 `shrimps` 的规格和 1 个菜名含 `squids` 的规格。核对上下文是原料或菜名，排除了备选配料说明。对应 4 条非占位报价经 `offers()` 后仍无预警。未在本报告抄录本地菜单明细。
 
@@ -96,7 +96,7 @@ WHERE p.is_placeholder = 0
 
 ### D1　上游 `MEMBER_ONLY` 被较弱的文本线索覆盖后进入 Java 预算
 
-**位置**　`services/enrichment/phase0.py:24–41,96–118,212–249`、`tools/catalog-release/import_catalog.py:104–120,141–150`、[CatalogData.java](../services/business-api/llm-domain/src/main/java/com/largelunch/domain/catalog/CatalogData.java#L141-L168) 第 141–168 行、[ReleaseRepository.java](../services/business-api/llm-infrastructure/src/main/java/com/largelunch/infra/catalog/ReleaseRepository.java#L131-L153) 第 131–153 行、`CatalogMapper.xml:78–85`、`docs/data-mining-v5-spec-neon.md:125–136,226–232`。
+**位置**　`services/enrichment/phase0.py:24–41,96–118,212–249`、`tools/catalog-release/import_catalog.py:104–120,141–150`、[CatalogData.java](../../services/business-api/llm-domain/src/main/java/com/largelunch/domain/catalog/CatalogData.java#L141-L168) 第 141–168 行、[ReleaseRepository.java](../../services/business-api/llm-infrastructure/src/main/java/com/largelunch/infra/catalog/ReleaseRepository.java#L131-L153) 第 131–153 行、`CatalogMapper.xml:78–85`、`docs/data-mining-v5-spec-neon.md:125–136,226–232`。
 
 **复现**　用新鲜、非占位、`VALID / OBSERVED / UBER_EATS` 的合成 $5.00 报价，运行 `run_phase0()` 和 `offers()`，把结果送入隔离的 Java service。悉尼时间 20:51 查询 `mode=DELIVERY&maxPrice=10.00`，同时核对推荐候选和实际落库窗口。
 
@@ -112,7 +112,7 @@ WHERE p.is_placeholder = 0
 
 ### D2　默认和显式 `UNKNOWN` 经 Phase 0 变成 `STANDARD`，现有测试漏掉了自己的反例
 
-**位置**　`services/enrichment/phase0.py:28–42,96–118,190–199,212–249`、`services/enrichment/tests/test_v5_p0_fixes.py:425–436,472–510`、`services/enrichment/tests/test_guard_and_phase0.py:160–175`、[CatalogSearchTest.java](../services/business-api/llm-bootstrap/src/test/java/com/largelunch/catalog/CatalogSearchTest.java#L114-L229) 第 114–229 行。
+**位置**　`services/enrichment/phase0.py:28–42,96–118,190–199,212–249`、`services/enrichment/tests/test_v5_p0_fixes.py:425–436,472–510`、`services/enrichment/tests/test_guard_and_phase0.py:160–175`、[CatalogSearchTest.java](../../services/business-api/llm-bootstrap/src/test/java/com/largelunch/catalog/CatalogSearchTest.java#L114-L229) 第 114–229 行。
 
 **复现**　只读观察现有 Python 用例中 `p_default` 的值。第 473 行检查前，该 $5.00 报价是 `UNKNOWN`，预算视图只有 5 条。第 499 行执行 `run_phase0()` 后，它变为 `STANDARD`，进入视图，门店样本量从 5 增至 6。第 502 行的复查没有选择 `p_default`，所以测试仍绿。Java 测试第 205–218 行直接写入两个 `NULL` 窗口，也没有经过这一转换。
 
@@ -245,7 +245,7 @@ Phase 0 独立提交，后续异常可留下新价格和旧 facets、旧门店�
 
 ### T1　为 CI 补充跨模块回归和历史迁移内容检查
 
-**位置**　`.github/workflows/ci.yml:69–105,130–175,204–283,305–321`、`services/enrichment/tests/test_live_db_invariants.py:10–21,148–186`、`services/enrichment/tests/test_v5_p0_fixes.py:96–177,180–196,472–510`、[CatalogReleaseTest.java](../services/business-api/llm-bootstrap/src/test/java/com/largelunch/catalog/CatalogReleaseTest.java#L74-L121) 第 74–121 行、[CatalogSearchTest.java](../services/business-api/llm-bootstrap/src/test/java/com/largelunch/catalog/CatalogSearchTest.java#L203-L228) 第 203–228 行。
+**位置**　`.github/workflows/ci.yml:69–105,130–175,204–283,305–321`、`services/enrichment/tests/test_live_db_invariants.py:10–21,148–186`、`services/enrichment/tests/test_v5_p0_fixes.py:96–177,180–196,472–510`、[CatalogReleaseTest.java](../../services/business-api/llm-bootstrap/src/test/java/com/largelunch/catalog/CatalogReleaseTest.java#L74-L121) 第 74–121 行、[CatalogSearchTest.java](../../services/business-api/llm-bootstrap/src/test/java/com/largelunch/catalog/CatalogSearchTest.java#L203-L228) 第 203–228 行。
 
 干净 checkout 仅执行 116 个 Python 测试，12 个实库测试按设计跳过。CI 检查 Flyway 文件名与版本唯一性并在新库执行，单凭这些检查无法发现已发布脚本内容被直接改写。Java 现有花生用例验证了精确属性路径，价格用例分别验证 domain 和手填窗口，没有覆盖价格从上游到落库的完整变换。
 
@@ -301,7 +301,7 @@ Phase 0 独立提交，后续异常可留下新价格和旧 facets、旧门店�
 | Java 21.0.8、MySQL 8.4.13、Redis 7 | 隔离副本运行 `./mvnw -o -B -ntp verify`，30/30 通过，Spotless 通过。含 4 个 `CatalogReleaseTest` 和 5 个 `CatalogSearchTest`，总数还包括架构与 OpenAPI 测试 |
 | 补充验证 | 使用合成的 Python `offers()` 输出、demo 门店、实际 Java `ReleaseService`、`CatalogService`、MyBatis 和独立 Testcontainers 复现 C1、A1–A3、D1–D2。未走真实部署或外部 HTTP 发布 |
 
-`run_pipeline.py:218–223` 调用的 `services/enrichment/tier3_llm.py:13–54` 当前为本地 stub，重放记录 `llm_calls_made=0`。Flyway V5 第 6–20 行的两条 `source_policy` 默认权限为 `UNKNOWN`，[ReleaseService.java](../services/business-api/llm-application/src/main/java/com/largelunch/app/catalog/ReleaseService.java#L70-L155) 第 70–85、108–133、148–155 行 和 `CatalogMapper.xml:5–12` 有独立的存储、展示与外部处理检查。本次未执行 `--stage`，未把真实菜单送往外部服务。历史人工标注的独立性与数据授权无法由本次本地运行证明。
+`run_pipeline.py:218–223` 调用的 `services/enrichment/tier3_llm.py:13–54` 当前为本地 stub，重放记录 `llm_calls_made=0`。Flyway V5 第 6–20 行的两条 `source_policy` 默认权限为 `UNKNOWN`，[ReleaseService.java](../../services/business-api/llm-application/src/main/java/com/largelunch/app/catalog/ReleaseService.java#L70-L155) 第 70–85、108–133、148–155 行 和 `CatalogMapper.xml:5–12` 有独立的存储、展示与外部处理检查。本次未执行 `--stage`，未把真实菜单送往外部服务。历史人工标注的独立性与数据授权无法由本次本地运行证明。
 
 ## 审阅结论
 

@@ -1,6 +1,6 @@
 # Agent 分支和提交规则
 
-本仓库执行 [CONTRIBUTING.md](../CONTRIBUTING.md) 的分支流程。每个 Agent 必须在新分支名、自己创建的每条 commit subject 和 PR 标题末尾追加自己的小写标识。合并、squash、修复、文档、CI 和自动生成的提交也适用。上传前检查最终标题，禁止所有人共用同一个后缀。
+本仓库执行 [CONTRIBUTING.md](../../CONTRIBUTING.md) 的分支流程。每个 Agent 必须在新分支名、自己创建的每条 commit subject 和 PR 标题末尾追加自己的小写标识。合并、squash、修复、文档、CI 和自动生成的提交也适用。上传前检查最终标题，禁止所有人共用同一个后缀。
 
 | Agent | 分支示例 | Commit subject 示例 |
 | --- | --- | --- |

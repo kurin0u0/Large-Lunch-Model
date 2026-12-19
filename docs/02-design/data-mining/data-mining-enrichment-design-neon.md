@@ -4,7 +4,7 @@
 - **作者标识**：Neon
 - **更新日期**：2026-12-12（Australia/Sydney）
 - **适用范围**：基于当前已完成 CV 标注的 Kingsford + Kensington 两区数据集（99 家餐馆、8,160 道菜品、9,953 条报价、722 张菜单图、2,757 条商家评论），为后续 **Spring Boot 后端查询筛选、Next.js 前端展示、FastAPI AI 选餐推荐与人工审核**提供“高价值、不过度膨胀”的结构化增强字段。
-- **上位基线**：[数据要求](data-requirements.md)、[Sprint 1 MVP 与 User Stories](sprint-1-mvp-and-user-stories.md)、[已采集数据格式规范](collected-data-spec.md)、[已标注数据与 CV 识别规范](annotated-data-spec.md)、[技术栈与架构要求](../tech-stack-requirements.md)
+- **上位基线**：[数据要求](../../01-requirements/data-requirements.md)、[Sprint 1 MVP 与 User Stories](../../01-requirements/sprint-1-mvp-and-user-stories.md)、[已采集数据格式规范](../../03-specs/data/collected-data-spec.md)、[已标注数据与 CV 识别规范](../../03-specs/data/annotated-data-spec.md)、[技术栈与架构要求](../../../tech-stack-requirements.md)
 
 ---
 
@@ -22,7 +22,7 @@
 1. **高信号优先，拒绝字段爆炸**：只挖“前后端直接用来做筛选/展示/排序、或 AI 用来避坑/解释”的维度；每个维度枚举数量严格克制（5–15 个），避免在 99 家店体量下出现严重稀疏标签。
 2. **不对等安全原则（Asymmetric Safety Principle）**：
    - **正向标出“含有/可能含有”**（用于排除风险菜品与红标预警）——允许规则词典与 LLM 结合菜名/描述/菜系做高覆盖挖掘；
-   - **负向背书“绝对不含某过敏原 / 严格清真 / 严格无麸质”**——**严禁** AI 脑补！仅当菜单原文/图标明示（如 `[GF]`、`Vegan`、`Halal`、`Nut Free`）或商家人工确认时，才允许写入 `CONFIRMED_ABSENT`（过敏原）或 `CONFIRMED_PRESENT`（饮食认证）；其余一律保持 `UNKNOWN`，严守 [data-requirements.md](data-requirements.md) 第 5.3 节红线。
+   - **负向背书“绝对不含某过敏原 / 严格清真 / 严格无麸质”**——**严禁** AI 脑补！仅当菜单原文/图标明示（如 `[GF]`、`Vegan`、`Halal`、`Nut Free`）或商家人工确认时，才允许写入 `CONFIRMED_ABSENT`（过敏原）或 `CONFIRMED_PRESENT`（饮食认证）；其余一律保持 `UNKNOWN`，严守 [data-requirements.md](../../01-requirements/data-requirements.md) 第 5.3 节红线。
 3. **业务主表与挖掘画像解耦**：菜名、价格、外链等核心事实与数据挖掘衍生画像分表存放（1:1 卫星表），重跑挖掘算法时**绝不覆盖已人工审核的主表字段**，同时保持 Spring Boot / MyBatis 只需单次主键 `LEFT JOIN` 即可完成组合筛选。
 4. **全链路可追溯 + 严格剥离 PII**：每一条非 `UNKNOWN` 的挖掘结果都记录证据来源类型与置信度；评论挖掘绝不把 `author_name` / `author_profile_url` 写入衍生表或 Prompt。
 
@@ -200,7 +200,7 @@
 
 #### C. 菜品热度平滑分（`wilson_popularity_score`）
 
-针对 `menu_item_rating`（1,141 条），落地 [collected-data-spec.md](collected-data-spec.md) 第 7.2 节的 **Wilson Score Lower Bound（z = 1.96）**：
+针对 `menu_item_rating`（1,141 条），落地 [collected-data-spec.md](../../03-specs/data/collected-data-spec.md) 第 7.2 节的 **Wilson Score Lower Bound（z = 1.96）**：
 - 输入 Uber Eats `thumbs_up_pct` 与 `rating_count`，把 `100% (1 vote)` 平滑降权至约 `0.207`，而 `97% (732 votes)` 保持在约 `0.955`，彻底消除长尾小样本霸榜问题；
 - 叠加 `popularity_badge`（如 `#1 most liked`、`Popular on Google Maps`）与评论点名次数，供后端默认排序与 AI 选菜加权。
 
@@ -318,7 +318,7 @@ CREATE TABLE IF NOT EXISTS data_mining_run (
 ### 5.3 与现有 V1 规范表（`menu_item_revision`）的 SSOT 同步策略
 
 `V1` 表 `menu_item_revision` 已预留 `dietary_facts_json` 与 `allergen_facts_json`（当前全为 `NULL`）。为防止 `V1/V2` 与 `V3/V4` 割裂：
-- **单一事实源约定**：在标注/挖掘阶段，以 `dish_dietary_profile` 为挖掘产出主表；当进入 Spring Boot 审核发布（`DRAFT → REVIEWED → PUBLISHED`）时，仅将 `review_state = 'HUMAN_VERIFIED'` 且有显式依据的字段**向下投影写入** `menu_item_revision.dietary_facts_json` / `allergen_facts_json`（并同步冻结进 `menu_snapshot`），满足 [data-requirements.md](data-requirements.md) 第 4.1 节的版本不可变冻结要求。
+- **单一事实源约定**：在标注/挖掘阶段，以 `dish_dietary_profile` 为挖掘产出主表；当进入 Spring Boot 审核发布（`DRAFT → REVIEWED → PUBLISHED`）时，仅将 `review_state = 'HUMAN_VERIFIED'` 且有显式依据的字段**向下投影写入** `menu_item_revision.dietary_facts_json` / `allergen_facts_json`（并同步冻结进 `menu_snapshot`），满足 [data-requirements.md](../../01-requirements/data-requirements.md) 第 4.1 节的版本不可变冻结要求。
 - 未经人工核验的 `AUTO_MINED` 结果**绝不**直接覆写已发布的 `menu_item_revision`。
 
 ---
@@ -354,7 +354,7 @@ flowchart TD
 
 ### 7.1 两种筛选语义的清晰区分（解决“严格零结果”与“日常避坑”的矛盾）
 
-这是选餐产品最容易踩坑的地方，建议后端 API 显式区分两种过滤模式（见 [sprint-1-mvp-and-user-stories.md](sprint-1-mvp-and-user-stories.md) 第 4.3 节）：
+这是选餐产品最容易踩坑的地方，建议后端 API 显式区分两种过滤模式（见 [sprint-1-mvp-and-user-stories.md](../../01-requirements/sprint-1-mvp-and-user-stories.md) 第 4.3 节）：
 
 | 用户场景 | 对应过滤模式 | SQL 过滤逻辑示例（以花生过敏 / 不吃猪肉为例） | UI 文案要求 |
 | --- | --- | --- | --- |

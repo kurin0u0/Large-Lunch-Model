@@ -39,7 +39,7 @@ flowchart LR
 
 ## 2. 分支命名规范与生命周期
 
-**所有 Agent 上传前必须遵守 [Agent 分支和提交规则](docs/agent-workflow.md)**。除 main 外，分支名、每条 commit subject（含 merge / squash）及 PR 标题都以执行者自己的小写后缀结尾，例如 `-astra`、`-opus`、`-neon`。
+**所有 Agent 上传前必须遵守 [Agent 分支和提交规则](docs/00-workflow/agent-workflow.md)**。除 main 外，分支名、每条 commit subject（含 merge / squash）及 PR 标题都以执行者自己的小写后缀结尾，例如 `-astra`、`-opus`、`-neon`。
 
 | 前缀 | 用途 | 示例 |
 | --- | --- | --- |
@@ -126,4 +126,4 @@ flowchart LR
 
 ### 发布
 
-[部署 workflow](.github/workflows/deploy.yml) 只接受在 main 上的手动触发，要求对应 SHA 的 push CI 成功。发布前阅读 [CI/CD 手册](docs/backend-delivery.md)。普通 push 不会触发收费模型或更新 VPS。Agent 分支及每条提交请遵守[后缀规则](docs/agent-workflow.md)。
+[部署 workflow](.github/workflows/deploy.yml) 只接受在 main 上的手动触发，要求对应 SHA 的 push CI 成功。发布前阅读 [CI/CD 手册](docs/05-delivery/backend-delivery.md)。普通 push 不会触发收费模型或更新 VPS。Agent 分支及每条提交请遵守[后缀规则](docs/00-workflow/agent-workflow.md)。

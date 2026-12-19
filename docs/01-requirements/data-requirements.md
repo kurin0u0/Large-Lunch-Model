@@ -1,10 +1,10 @@
 # Large-Lunch-Model：数据要求
 
 - 版本：v0.5；更新日期：2026-12-12（Australia/Sydney）。
-- 状态：权威 data contract 与验收基线；仓库内已落盘 Flyway `V1–V4` 迁移脚本、采集、CV 标注与本地 V4 忌口/过敏原挖掘管线（本机 `DRAFT` 样本详见 [已采集数据格式规范](collected-data-spec.md)、[已标注数据与 CV 识别规范](annotated-data-spec.md) 与 [数据挖掘与忌口过敏原增强规范（V4）](data-mining-enrichment-spec.md)，均 gitignored），Java Admin/Publish API、平台正式授权与线上发布仍待实现。
+- 状态：权威 data contract 与验收基线；仓库内已落盘 Flyway `V1–V4` 迁移脚本、采集、CV 标注与本地 V4 忌口/过敏原挖掘管线（本机 `DRAFT` 样本详见 [已采集数据格式规范](../03-specs/data/collected-data-spec.md)、[已标注数据与 CV 识别规范](../03-specs/data/annotated-data-spec.md) 与 [数据挖掘与忌口过敏原增强规范（V4）](../03-specs/data/data-mining-enrichment-spec.md)，均 gitignored），Java Admin/Publish API、平台正式授权与线上发布仍待实现。
 - 适用范围：悉尼 CBD 及周边的门店、菜单、渠道报价、来源、审核、发布、推荐证据，以及首轮 Spring Boot 自建账号、会话、私人对话、admission 与 quota ledger。
 - 用户已确认：预算按菜品小计，包含所选规格与必选加料；配送费和平台 service fee 另列，不计入预算。
-- 关联文件：[技术架构](../tech-stack-requirements.md)、[已采集数据格式规范](collected-data-spec.md)、[已标注数据与 CV 识别规范](annotated-data-spec.md)、[数据挖掘与忌口过敏原增强规范（V4）](data-mining-enrichment-spec.md)、[VPS 与 Cloudflare 部署要求](deployment-requirements.md)、[本地开发](local-development.md)、[User Stories](sprint-1-mvp-and-user-stories.md)。
+- 关联文件：[技术架构](../../tech-stack-requirements.md)、[已采集数据格式规范](../03-specs/data/collected-data-spec.md)、[已标注数据与 CV 识别规范](../03-specs/data/annotated-data-spec.md)、[数据挖掘与忌口过敏原增强规范（V4）](../03-specs/data/data-mining-enrichment-spec.md)、[VPS 与 Cloudflare 部署要求](../05-delivery/deployment-requirements.md)、[本地开发](../05-delivery/local-development.md)、[User Stories](sprint-1-mvp-and-user-stories.md)。
 
 ## 1. 首阶段交付范围
 
@@ -175,7 +175,7 @@ OfferVersion 不代表实时库存保证。`availability` 为 AVAILABLE、UNAVAI
 - daily bucket 使用 DB UTC 时间、固定在 reservation 创建时的日期；跨午夜完成仍结算到原 bucket，active slot 不因日期变化清零。分钟限制是 rolling 60 秒；配置变更、容器重启与扩容不清空已消费 / 预留值。
 - 新 request 的 payload hash 包含 owner scope、operation、business input、conversation ID / expected version 与选定配置；重放使用已有 request 冻结的配置快照。hash 排除易变的 Turnstile / access token。challenge 只保存 outcome、action、hostname、验证时间、Siteverify retry UUID，不存 raw token；同 key 状态重读不重新校验一次性 token。
 
-初始 limits、完整错误码与请求顺序以 [framework 第 5、7 节](../tech-stack-requirements.md) 为唯一配置语义：每用户 active 1、global / provider 各 5、每用户 5 attempts / rolling minute、20 provider requests / UTC day、全局 100000 tokens / UTC day。数字是设计初值，不表示已有容量证据。
+初始 limits、完整错误码与请求顺序以 [framework 第 5、7 节](../../tech-stack-requirements.md) 为唯一配置语义：每用户 active 1、global / provider 各 5、每用户 5 attempts / rolling minute、20 provider requests / UTC day、全局 100000 tokens / UTC day。数字是设计初值，不表示已有容量证据。
 
 ## 5. Schema 与 data quality
 
@@ -245,7 +245,7 @@ Cloudflare R2（S3 兼容 API）保存大文件，MySQL 保存 metadata、关系
 
 Python AI service 不直接访问业务数据库、Redis 或 R2 raw bucket。Python ingestion worker 有受限对象读取权限，并通过独立 service identity 调用 Java ingestion API；它没有审核、发布或任意 SQL 权限。AI 的只读 tools 与 ingestion 的写入 credentials / scopes 分开。
 
-数据库 R2 加密备份 retention、R2 object lifecycle、日志与 tracing retention 必须服从 Source policy。对象删除不等于备份中的副本立即消失；不能满足删除时限的来源不进入该长期存储路径，详见 [VPS 与 Cloudflare 部署要求](deployment-requirements.md)。
+数据库 R2 加密备份 retention、R2 object lifecycle、日志与 tracing retention 必须服从 Source policy。对象删除不等于备份中的副本立即消失；不能满足删除时限的来源不进入该长期存储路径，详见 [VPS 与 Cloudflare 部署要求](../05-delivery/deployment-requirements.md)。
 
 ## 8. Ingestion 与发布 contract
 

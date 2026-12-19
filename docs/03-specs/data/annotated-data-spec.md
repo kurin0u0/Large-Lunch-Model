@@ -4,7 +4,7 @@
 - **更新日期**：2026-12-10（Australia/Sydney）
 - **数据标注批次**：`2026-12-10 UTC`（基于 `2026-12-02` 采集批次，覆盖悉尼 **Kingsford NSW 2032** 与 **Kensington NSW 2033 / UNSW 2052** 全部 99 家营业中正餐餐馆及 722 张菜单/菜品原图）
 - **目标读者**：数据审核与运营团队、后端工程师（Java / Spring Boot / MyBatis）、前端工程师（Next.js / TypeScript）、算法与 AI 工程师（Python / FastAPI / CV）、运维与 DBA 工程师
-- **上位规范**：[数据要求](data-requirements.md)、[已采集数据格式规范](collected-data-spec.md)、[技术栈与架构要求](../tech-stack-requirements.md)、[本地开发要求](local-development.md)
+- **上位规范**：[数据要求](../../01-requirements/data-requirements.md)、[已采集数据格式规范](collected-data-spec.md)、[技术栈与架构要求](../../../tech-stack-requirements.md)、[本地开发要求](../../05-delivery/local-development.md)
 - **后续数据挖掘增强规范（V4）**：2026-12-12 已基于本版 V3 投影库完成 Phase 0 地基修复（`channel_fee_observation` 配送费迁出、条件价与占位行清洗、`base_price_cents`、照片价新鲜度 `UNKNOWN`、标签拆分）及规格级 FSANZ PEAL 12 过敏原 / 6 蛋白 / 辣度 / 份量 / 门店画像 / 内部时间衰减评论特征挖掘，详见 [数据挖掘与忌口过敏原增强规范（V4）](data-mining-enrichment-spec.md)。
 
 ---
@@ -76,7 +76,7 @@ erDiagram
 ### 2.2 全局通用约定
 
 1. **确定性主键**：`restaurants.restaurant_id` 1:1 复用原规范库 `branch.branch_id`（UUIDv5），`menu_image_cv_annotations.menu_image_id` 1:1 复用原 `menu_image.menu_image_id`；`dishes.dish_id`、`prices.price_id` 及两张渠道表主键均使用固定命名空间的确定性 UUIDv5，重复建库完全幂等。
-2. **金额与空值口径**：沿用 [data-requirements.md](data-requirements.md) 第 2 节 — MySQL 使用 `DECIMAL(12,2)`，SQLite 使用两位小数字符串（如 `"18.50"`），货币固定 `AUD`，预算口径 `budget_scope = 'MENU_SUBTOTAL'`。**严禁**用 `"0.00"` 表示未知价；反光遮挡、无标价页与纯实拍图菜品 `base_price` 严格为 `NULL` 并配合 `price_status` 明确区分原因。
+2. **金额与空值口径**：沿用 [data-requirements.md](../../01-requirements/data-requirements.md) 第 2 节 — MySQL 使用 `DECIMAL(12,2)`，SQLite 使用两位小数字符串（如 `"18.50"`），货币固定 `AUD`，预算口径 `budget_scope = 'MENU_SUBTOTAL'`。**严禁**用 `"0.00"` 表示未知价；反光遮挡、无标价页与纯实拍图菜品 `base_price` 严格为 `NULL` 并配合 `price_status` 明确区分原因。
 3. **审核状态与证据类型**：
    - 全部记录当前保持 `workflow_state = 'DRAFT'`，**严禁**跳过人工审核直接当作 `PUBLISHED` 公开展示或纳入严格预算推荐。
    - 经 CV/OCR 从图片抽取的菜品与价格严格标记 `extraction_method = 'CV_VLM_OCR'` 或 `'CV_DISH_VISION'`、`evidence_type = 'INFERRED'`，并保留 `source_menu_image_id` 与 `confidence` 供人工核对原图。
@@ -233,7 +233,7 @@ erDiagram
 1. **优先抽检清单**：
    - 使用 `data/annotated/csv/dine_in_google_maps.csv` 过滤 `record_origin = 'MENU_IMAGE_OCR'`，按 `confidence < 0.92` 或 `price_status = 'OBSCURED_IN_IMAGE'`（145 条）优先核对 `source_image_rel_path` 对应原图。
    - 核对 `delivery_ubereats.csv` 中 18 条 `price_status = 'ZERO_REQUIRES_OPTIONS'`，补全必选加料或下架占位项。
-2. **禁止直接改状态上线**：严禁直接 `UPDATE ... SET workflow_state = 'PUBLISHED'` 跳过审阅；审核通过须按 [data-requirements.md](data-requirements.md) 第 6、8 节记录 `review_record` 与 `publication_record`。
+2. **禁止直接改状态上线**：严禁直接 `UPDATE ... SET workflow_state = 'PUBLISHED'` 跳过审阅；审核通过须按 [data-requirements.md](../../01-requirements/data-requirements.md) 第 6、8 节记录 `review_record` 与 `publication_record`。
 
 ### 6.2 后端工程师（Java / Spring Boot / MyBatis）
 

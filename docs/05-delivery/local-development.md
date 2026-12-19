@@ -1,12 +1,12 @@
 # Large-Lunch-Model：本地开发要求
 
-> 2026-12-13 更新。当前后端的 Compose、Java、FastAPI 和联调命令见 [README](../README.md) 与 [CI/CD 手册](backend-delivery.md)。下文还包含前端与后续阶段的规划。
+> 2026-12-13 更新。当前后端的 Compose、Java、FastAPI 和联调命令见 [README](../../README.md) 与 [CI/CD 手册](backend-delivery.md)。下文还包含前端与后续阶段的规划。
 
 - 文档版本：v0.5。
 - 更新日期：2026-12-12（Australia/Sydney）。
 - 状态：development contract；仓库内已落盘 Flyway `V1–V4` 迁移脚本、`services/ingestion/` 采集引擎、`services/annotation/` CV 标注建库管线与 `services/enrichment/` V4 数据挖掘增强管线（含 64 项 pytest 测试），但业务 application（Next.js / Spring Boot / FastAPI）、Compose 与 Makefile 仍待实现。
 - 本文中的业务应用目录、环境变量与 commands 是初始化时必须实现和验证的约定，采集、标注与挖掘 CLI 可在本机直接执行。
-- 上游约定：[User Stories](sprint-1-mvp-and-user-stories.md)、[总体架构](../tech-stack-requirements.md)、[数据要求](data-requirements.md)、[已采集数据格式规范](collected-data-spec.md)、[已标注数据与 CV 识别规范](annotated-data-spec.md)、[数据挖掘与忌口过敏原增强规范（V4）](data-mining-enrichment-spec.md)、[VPS 与 Cloudflare 部署要求](deployment-requirements.md)。
+- 上游约定：[User Stories](../01-requirements/sprint-1-mvp-and-user-stories.md)、[总体架构](../../tech-stack-requirements.md)、[数据要求](../01-requirements/data-requirements.md)、[已采集数据格式规范](../03-specs/data/collected-data-spec.md)、[已标注数据与 CV 识别规范](../03-specs/data/annotated-data-spec.md)、[数据挖掘与忌口过敏原增强规范（V4）](../03-specs/data/data-mining-enrichment-spec.md)、[VPS 与 Cloudflare 部署要求](deployment-requirements.md)。
 
 ## 1. 本地环境要达到什么结果
 
@@ -16,7 +16,7 @@
 
 首轮必须包含 Spring Boot 自建认证（双 Token 轮换、退出即时撤销、密码重置踢下线）、配额、并发和失败路径；线上部署采用 **VPS + Docker Compose + Cloudflare Tunnel / R2**，本地开发与线上保持高度同构。
 
-预算使用 `MENU_SUBTOTAL`：包含所选规格、必选加料、实际选择的可选加料及数量；配送费和平台 service fee 不计入预算，分别展示为已知金额或未知。Budget object 示例为 `{"amount":"25.00","currency":"AUD","scope":"MENU_SUBTOTAL"}`；金额的详细规则以[数据要求](data-requirements.md)为准。
+预算使用 `MENU_SUBTOTAL`：包含所选规格、必选加料、实际选择的可选加料及数量；配送费和平台 service fee 不计入预算，分别展示为已知金额或未知。Budget object 示例为 `{"amount":"25.00","currency":"AUD","scope":"MENU_SUBTOTAL"}`；金额的详细规则以[数据要求](../01-requirements/data-requirements.md)为准。
 
 本地 mock 通过只能说明 application contract 与自建认证链路可运行。真实 provider、真实来源数据、真实发信送达（Resend / SMTP + SPF/DKIM/DMARC）、live Turnstile Siteverify、Cloudflare WAF / Tunnel / R2、VPS 零公网端口与 R2 备份恢复仍有独立 staging 验证要求。
 
@@ -151,7 +151,7 @@ MySQL 使用 Compose named volume，不能把数据库内部文件作为普通 r
 | `AI_MAX_MESSAGE_CHARS` / `AI_MAX_REQUEST_BYTES` | `2000` Unicode code points / `32768` bytes；body 读取时即限制 | Java validation；web 同步提示 |
 | `AI_QUEUE_ENABLED` | `false`；超出容量立即拒绝，不排无限队列 | Java admission |
 
-三个 service token 名在本地与线上一致，实际值、caller identity、scope 和环境变量分环境隔离。线上部署与轮换遵循[总体架构](../tech-stack-requirements.md)和[VPS 与 Cloudflare 部署要求](deployment-requirements.md)。
+三个 service token 名在本地与线上一致，实际值、caller identity、scope 和环境变量分环境隔离。线上部署与轮换遵循[总体架构](../../tech-stack-requirements.md)和[VPS 与 Cloudflare 部署要求](deployment-requirements.md)。
 
 上述 AI 数值是首轮可配置默认值，不是已经测得的系统 capacity；quota 的唯一 contract 以总体 framework 为准，修改时同步 fixtures 与部署配置并记录 config version。每日 request quota 计入 provider 已启动或可能已启动的尝试；在启动前原子预留，仅明确未启动失败可释放。滚动 rate limit 独立计算每个新 turn 的提交尝试，验证失败也计入；同 key 查询已有状态不重复计数，不能以 provider 未启动为由无限重试。Input token 上限包含系统指令、历史与候选资料，不能只计算本轮用户文本。
 
@@ -232,7 +232,7 @@ Synthetic 自动化测试使用固定 `reference_time` 与可注入 test clock�
 
 ### 7.3 身份、chat 与 admission fixtures
 
-Flyway 首轮必须创建 User / identity mapping、AuthSession、Conversation、ChatMessage、AIRequest、QuotaBucket、AdmissionLease 和必要的 unique / foreign-key / version constraints；具体字段以[数据要求](data-requirements.md)为准。Fixtures 只使用虚构邮箱、虚构对话与测试身份，不包含真实 access token、密码、Turnstile token 或 provider key。
+Flyway 首轮必须创建 User / identity mapping、AuthSession、Conversation、ChatMessage、AIRequest、QuotaBucket、AdmissionLease 和必要的 unique / foreign-key / version constraints；具体字段以[数据要求](../01-requirements/data-requirements.md)为准。Fixtures 只使用虚构邮箱、虚构对话与测试身份，不包含真实 access token、密码、Turnstile token 或 provider key。
 
 至少提供 quota 临界值、午夜跨 bucket、已有 active request、stale lease、provider-started 但 usage unknown、已完成幂等 request、同 key 不同 payload、跨 owner 资源和 revoked token family 等状态。Request 生命周期为 `pending / running / completed / failed / cancelled`；独立 admission 生命周期为 `RESERVED / IN_FLIGHT / RECONCILIATION_REQUIRED / SETTLED / RELEASED`。两者不能用同一状态字段混淆。Test clock 只在测试 profile 注入；AI request deadline、quota time window 与 lease 测试使用受控 clock，真实 staging 配额仍使用服务端当前 UTC 时间。安全与 usage ledger 不通过导入目录数据的 ingestion API 创建，测试 fixture 入口不能在 production 暴露。
 

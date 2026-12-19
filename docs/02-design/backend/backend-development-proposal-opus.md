@@ -3,7 +3,7 @@
 - **文档版本**：v0.1（提案，待确认）
 - **日期**：2026-12-12（Australia/Sydney）
 - **作者**：Opus（基于本地仓库 `03622be` 与 `data/annotated/large_lunch_annotated.sqlite` 实测）
-- **上位规范**：[技术栈与架构要求](../tech-stack-requirements.md)、[Sprint 1 MVP 与 User Stories](sprint-1-mvp-and-user-stories.md)、[数据要求](data-requirements.md)、[数据挖掘与忌口过敏原增强规范（V4）](data-mining-enrichment-spec.md)、[Opus 数据挖掘评审版](data-mining-enrichment-design-opus.md)
+- **上位规范**：[技术栈与架构要求](../../../tech-stack-requirements.md)、[Sprint 1 MVP 与 User Stories](../../01-requirements/sprint-1-mvp-and-user-stories.md)、[数据要求](../../01-requirements/data-requirements.md)、[数据挖掘与忌口过敏原增强规范（V4）](../../03-specs/data/data-mining-enrichment-spec.md)、[Opus 数据挖掘评审版](../data-mining/data-mining-enrichment-design-opus.md)
 - **范围**：第 1 部分复核已完成的 V4 数据挖掘；第 2 部分给出 Spring Boot 业务后端（及与 FastAPI AI 服务对接）的落地方案、顺序与待决事项。
 
 ---

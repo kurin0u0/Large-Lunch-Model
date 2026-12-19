@@ -4,7 +4,7 @@
 - 开发方式：一人开发，使用 AI 辅助实现与 review。
 - 文档用途：明确第一轮产品范围，作为后续 issues、API contracts、implementation tasks 和验收的依据。
 - 当前状态：需求方案，尚未实现；本文件不代表网站已经上线、数据已收集或 provider 已验证。
-- 相关文件：[技术栈与 API contract](../tech-stack-requirements.md)、[数据要求](data-requirements.md)、[VPS 与 Cloudflare 部署要求](deployment-requirements.md)、[本地开发要求](local-development.md)、[交付规划](delivery-model-comparison-au-us-cn.md)。
+- 相关文件：[技术栈与 API contract](../../tech-stack-requirements.md)、[数据要求](data-requirements.md)、[VPS 与 Cloudflare 部署要求](../05-delivery/deployment-requirements.md)、[本地开发要求](../05-delivery/local-development.md)、[交付规划](delivery-model-comparison-au-us-cn.md)。
 - 用户已确认：采用 **VPS + Docker Compose + Cloudflare（Tunnel / WAF / Turnstile / R2）**，移除 AWS 依赖；身份认证采用 **Spring Boot 自建闭环（Spring Security 6 + 双 Token + Redis + MySQL + 邮箱 6 位验证码）**，并将注册登录后使用 AI chat、流量限制、并发控制和 Cloudflare 防护纳入首轮要求。预算为 `MENU_SUBTOTAL`，配送费与平台 service fee 另列。
 - 本版取代早期 draft 中“匿名聊天”“账号后做”“聊天只保留当前 tab”和“单道菜参考价就是预算”的假设；多 provider、收藏等仍属于后续。本文定义用户行为与验收，详细安全状态、阈值和 API 以技术栈 contract 为准。
 
@@ -239,7 +239,7 @@ Cloudflare Turnstile token 需要 Java 调用 Siteverify，chat 校验 `success`
 
 以下是首轮**可配置的设计初值，不是已经完成的 capacity test，也不是用户逐项确认的生产容量**：每用户最多 1 个 active call，全局 / 单 provider 最多各 5 个；每用户 5 次新 turn 提交尝试 / rolling 60 秒、20 次已开始或可能已开始的 provider 请求 / UTC 日；全局 100,000 input + output tokens / UTC 日；每次输入最多 6,000 tokens、输出最多 1,000 tokens、1 次 LLM call；消息 2,000 Unicode code points、request body 32,768 bytes；`AI_QUEUE_ENABLED=false`。分钟级 abuse counter 包含验证失败等被拒的新 turn 提交；同 key 查状态不算新 turn，但仍受 transport / edge rate limit。日配额在 admission 时预留、provider 开始或无法确定是否开始时计次；无候选或确认 provider 未开始的失败释放付费预留。
 
-MySQL 中的共享 admission ledger 是跨 Java / AI 实例的权威：同一短 transaction 内检查并预留 user / global / provider slots 与额度，不在 LLM 网络调用期间持锁。Redis 只能辅助快速拒绝；Redis 故障不能重置配额，MySQL 无法安全 admission 时拒绝新付费调用。Python 在调用前领取一次性的 dispatch claim；内部请求重放不能重领，未知失败不自动重新 dispatch。token usage 不明、实例崩溃、取消或 lease 到期须 reconciliation，不能把“连接断开”当成 provider 完成；exact rules 与配置名见[技术栈 contract](../tech-stack-requirements.md)。
+MySQL 中的共享 admission ledger 是跨 Java / AI 实例的权威：同一短 transaction 内检查并预留 user / global / provider slots 与额度，不在 LLM 网络调用期间持锁。Redis 只能辅助快速拒绝；Redis 故障不能重置配额，MySQL 无法安全 admission 时拒绝新付费调用。Python 在调用前领取一次性的 dispatch claim；内部请求重放不能重领，未知失败不自动重新 dispatch。token usage 不明、实例崩溃、取消或 lease 到期须 reconciliation，不能把“连接断开”当成 provider 完成；exact rules 与配置名见[技术栈 contract](../../tech-stack-requirements.md)。
 
 ## 6. Sprint 1 User Stories
 

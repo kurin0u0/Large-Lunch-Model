@@ -4,7 +4,7 @@
 - **更新日期**：2026-12-02（Australia/Sydney）
 - **数据快照批次**：`2026-12-02 UTC`（首批覆盖悉尼 **Kingsford NSW 2032** 与 **Kensington NSW 2033 / UNSW 2052**）
 - **目标读者**：数据标注与审核团队、后端工程师（Java / Spring Boot）、前端工程师（Next.js / TypeScript）、算法与 AI 工程师（Python / FastAPI / OCR）、运维工程师（DevOps / DBA）
-- **上位规范**：[数据要求](data-requirements.md)、[技术栈与架构要求](../tech-stack-requirements.md)、[本地开发要求](local-development.md)、[VPS 与 Cloudflare 部署要求](deployment-requirements.md)
+- **上位规范**：[数据要求](../../01-requirements/data-requirements.md)、[技术栈与架构要求](../../../tech-stack-requirements.md)、[本地开发要求](../../05-delivery/local-development.md)、[VPS 与 Cloudflare 部署要求](../../05-delivery/deployment-requirements.md)
 - **后续标注交付规范**：2026-12-10 已基于本批原始采集完成 722 张菜单原图 CV/OCR 识别、18 类菜品类型归类、脏数据清洗与 V3 分表（餐馆/菜品/价格 + 外卖/堂食双表）构建，详见 [已标注数据与 CV 识别规范](annotated-data-spec.md)。
 
 ---
@@ -87,7 +87,7 @@ erDiagram
 ### 3.1 `source` 与 `source_record`（来源策略与观察证据）
 
 - `source` 已登记 4 条记录：`src_google_maps_kingsford`、`src_uber_eats_kingsford`、`src_doordash_kingsford`、`src_hungrypanda_kingsford`。
-- **重要权限标记现状**：`fetch_allowed = 'ALLOWED'`、`storage_allowed = 'ALLOWED'`，但 **`display_allowed = 'UNKNOWN'`**、**`llm_processing_allowed = 'UNKNOWN'`**、`redistribution_allowed = 0`。上线公开展示或接入外部付费 LLM 前，必须由项目负责人按 [data-requirements.md](data-requirements.md) 第 3 节完成合规确认并显式更新。
+- **重要权限标记现状**：`fetch_allowed = 'ALLOWED'`、`storage_allowed = 'ALLOWED'`，但 **`display_allowed = 'UNKNOWN'`**、**`llm_processing_allowed = 'UNKNOWN'`**、`redistribution_allowed = 0`。上线公开展示或接入外部付费 LLM 前，必须由项目负责人按 [data-requirements.md](../../01-requirements/data-requirements.md) 第 3 节完成合规确认并显式更新。
 - `source_record`（147 行）：每次单店抓取生成一条观察记录，保存 `source_url`、`observed_at`、`content_sha256`、`parser_version`（如 `gmaps_playwright_v1`、`ubereats_playwright_v2`）与 `metadata_json`（含 `menu_status`、`review_dish_mentions`、`menu_external_url`、`discovery_queries`）。
 
 ### 3.2 `restaurant` 与 `branch`（品牌与实体门店，N = 99）
@@ -213,7 +213,7 @@ erDiagram
 
 ### 4.1 审核发布底线
 
-- 当前全部记录 `workflow_state = 'DRAFT'`。按 [data-requirements.md](data-requirements.md) 第 6 节，只有完成字段核对并写入 `review_record` 后才能推进至 `REVIEWED → PUBLISHED`。
+- 当前全部记录 `workflow_state = 'DRAFT'`。按 [data-requirements.md](../../01-requirements/data-requirements.md) 第 6 节，只有完成字段核对并写入 `review_record` 后才能推进至 `REVIEWED → PUBLISHED`。
 - **禁止伪造数据**：价格不清、税费口径不明、必选加料价缺失、过敏原无明确依据的项，保留 `NULL` / `UNKNOWN` 或退回 `DRAFT`，不可填 `0.00` 或猜测“不含过敏原”。
 
 ### 4.2 标注工作优先级队列
@@ -329,7 +329,7 @@ ORDER BY mir.category_name, mi.name_original;
 
 ### 7.1 数据访问边界与防 Prompt 注入
 
-1. **权限门禁**：按 [tech-stack-requirements.md](../tech-stack-requirements.md) 第 2、6 节，AI 服务不直连数据库或 `data/raw/`；只消费 Java 过滤后的候选 JSON，且只有 `source.llm_processing_allowed = 'ALLOWED'` 的字段可发送至外部 Model Provider。
+1. **权限门禁**：按 [tech-stack-requirements.md](../../../tech-stack-requirements.md) 第 2、6 节，AI 服务不直连数据库或 `data/raw/`；只消费 Java 过滤后的候选 JSON，且只有 `source.llm_processing_allowed = 'ALLOWED'` 的字段可发送至外部 Model Provider。
 2. **PII 剥离**：严禁将 `merchant_review.author_name`、`author_profile_url` 或门店联系电话原样拼进公开 Prompt 或日志追踪。
 3. **不可信文本隔离**：`merchant_review.review_text`、`menu_item_revision.description`、`name_original` 均为外部不可信文本，可能包含 Prompt Injection 文本。传入 LLM 时必须置于结构化 JSON / 明确分隔的数据块中，并由 Java 最终校验返回的 ID、版本、预算和禁忌。
 
@@ -356,14 +356,14 @@ ORDER BY mir.category_name, mi.name_original;
 
 ### 8.1 仓库与环境安全红线
 
-- 以下路径已在 [.gitignore](../.gitignore) 中强制忽略，**严禁 `git add -f` 提交**：
+- 以下路径已在 [.gitignore](../../../.gitignore) 中强制忽略，**严禁 `git add -f` 提交**：
   - `.env.local`、`.env.*.local`（本地数据库密码与密钥）
   - `data/raw/`（含 245.52 MB 原图及 `data/raw/.browser_profile` 个人登录态）
   - `data/processed/`（147 份原始抓取 JSON 与审计日志）
   - `data/exports/`（16.23 MB SQLite、19.58 MB MySQL `.sql` 及融合规范库导出）
   - `data/annotated/`（19 MB 标注 SQLite、15 MB MySQL `.sql`、CSV 与 CV 标注检查点）
   - `services/ingestion/.venv/`（Python 虚拟环境）
-- 若需向测试环境分发小规模种子数据，按 [local-development.md](local-development.md) §7.2 单独制作标记 `synthetic` 的小 fixture 放进 `data/fixtures/`。
+- 若需向测试环境分发小规模种子数据，按 [local-development.md](../../05-delivery/local-development.md) §7.2 单独制作标记 `synthetic` 的小 fixture 放进 `data/fixtures/`。
 
 ### 8.2 数据库迁移、导入与校验标准流程
 
@@ -405,4 +405,4 @@ ORDER BY mir.category_name, mi.name_original;
 - **定时调度与反爬边界**：
   - **禁止**在无人值守的 VPS cron 中盲跑高并发抓取：Google Maps 未登录会降级为 Limited View（丢菜单与评论），Uber Eats 遇到异常流量或 `/brand/` 重定向会触发 Cloudflare 验证，DoorDash 在自动化驱动下直接强拦截。
   - 所有爬虫均内置 `AntiBotBlockedError` 熔断机制与单店级 JSON + `scrape_checkpoint` 断点：触发验证即停，不重试、不绕过。
-- **保留与撤回联动**：若未来某来源被标记 `source.status = 'REVOKED'` 或授权到期，运维须按 [data-requirements.md](data-requirements.md) §3.3 联动清理对应 R2 对象、刷新 `catalog_state.catalog_revision`、并在备份恢复演练时重放删除/撤回清单。
+- **保留与撤回联动**：若未来某来源被标记 `source.status = 'REVOKED'` 或授权到期，运维须按 [data-requirements.md](../../01-requirements/data-requirements.md) §3.3 联动清理对应 R2 对象、刷新 `catalog_state.catalog_revision`、并在备份恢复演练时重放删除/撤回清单。

@@ -32,7 +32,7 @@ def check_hungrypanda_web_status() -> dict[str, Any]:
         "reason": (
             "Verified empirically: https://www.hungrypanda.co/ is a corporate/marketing site only "
             "(/en-AU and /au return 404). HungryPanda Australia ordering and restaurant menus are "
-            "mobile-app-only (iOS/Android) with no public web catalog or open query API (see docs/data-requirements.md §3.1)."
+            "mobile-app-only (iOS/Android) with no public web catalog or open query API (see docs/01-requirements/data-requirements.md §3.1)."
         ),
         "supported_workflow": (
             "Use `python -m ingestion.cli import-hungrypanda --input-json <path>` to import authorized "

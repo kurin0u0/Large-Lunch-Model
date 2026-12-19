@@ -1,9 +1,9 @@
 # 前端 UI/UX 设计与原型说明（Opus）
 
 - 版本：v0.2；日期：2026-12-19（Australia/Sydney）。v0.2 按用户反馈换配色（去掉橘红主色），并加入悉尼线稿背景。
-- 状态：设计提案，尚未实现。后端仍在改动，本文只约束前端体验，不修改任何 API contract。
-- 原型：[design/prototype-opus/index.html](../design/prototype-opus/index.html)（单文件、可点击、无依赖，浏览器直接打开）；截图在 [design/prototype-opus/screenshots/](../design/prototype-opus/screenshots/)。
-- 依据：[Sprint 1 MVP 与 User Stories](sprint-1-mvp-and-user-stories.md)、[技术栈 §4 Frontend](../tech-stack-requirements.md)、[推荐 API](recommendation-api.md)、[目录 API](catalog-api.md)、[认证 API](auth-api.md)。
+- 状态：设计说明（理由、调研与取舍）。v0.2 已由用户确认，可执行的规范见 [前端 UI/UX 设计规范 v0.2](../../03-specs/frontend/frontend-ui-ux-spec-opus.md)，两者冲突时以规范为准。
+- 原型：[prototype-opus/index.html](prototype-opus/index.html)（单文件、可点击、无依赖，浏览器直接打开）；截图在 [prototype-opus/screenshots/](prototype-opus/screenshots/)。
+- 依据：[Sprint 1 MVP 与 User Stories](../../01-requirements/sprint-1-mvp-and-user-stories.md)、[技术栈 §4 Frontend](../../../tech-stack-requirements.md)、[推荐 API](../../03-specs/api/recommendation-api.md)、[目录 API](../../03-specs/api/catalog-api.md)、[认证 API](../../03-specs/api/auth-api.md)。
 
 ## 1. 设计目标
 

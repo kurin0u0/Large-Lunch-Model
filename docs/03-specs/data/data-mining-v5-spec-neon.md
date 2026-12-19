@@ -6,7 +6,7 @@
 - **代码基线**：V5 前 `main` 为 `854395a`（历史 V4 库基线 `3733aa9`，MySQL Flyway V5 引入自 `70dc318`）；首轮 V5 合入 `85672a4`，审阅闭环合入 `bcf4c44`，本轮落地 [§8 遗留三项产品/验收决策](#8-遗留问题与后续观察)（独立盲标三轮验证与 `allergens:1.7.0`、Flyway `V10` 跨 release 核实结转、以及 `GUEST` 纳入门店 `budget_tier`）
 - **实测批次**：`run_v5_20261219_b5bb22cb`（`pipeline_version = v5.0.0-neon`，`rules_version = allergens:1.7.0|cuisines:1.0.0`，**0 次外部 LLM 调用**）
 - **目标读者**：后端工程师（Java / Spring Boot / MyBatis）、前端工程师（Next.js / TypeScript）、算法与 AI 工程师（Python / FastAPI）、数据审核与运营团队、运维与 DBA 工程师
-- **上位与同级规范**：[V4 复核与后端开发提案（Opus）](backend-development-proposal-opus.md)、[数据挖掘与忌口过敏原增强规范（V4）](data-mining-enrichment-spec.md)、[最终后端设计（Astra）](backend-final-astra.md)、[目录与发布 API](catalog-api.md)、[Agent 工作流规范](agent-workflow.md)
+- **上位与同级规范**：[V4 复核与后端开发提案（Opus）](../../02-design/backend/backend-development-proposal-opus.md)、[数据挖掘与忌口过敏原增强规范（V4）](data-mining-enrichment-spec.md)、[最终后端设计（Astra）](../../02-design/backend/backend-final-astra.md)、[目录与发布 API](../api/catalog-api.md)、[Agent 工作流规范](../../00-workflow/agent-workflow.md)
 
 ---
 
@@ -14,9 +14,9 @@
 
 ### 1.1 任务范围
 
-本规范定义并验收针对 [Opus V4 复核提案](backend-development-proposal-opus.md) 第 1 部分与 §2.4 的 **4 项 P0 缺陷**（`P0-A`、`P0-B`、`P0-C`、`P0-D`），以及两份独立同行审阅（[Astra](data-mining-v5-review-astra.md) 8 项 P0 + [Opus](data-mining-v5-review-opus.md) 3 项 P0）发现的全部阻断缺陷修复：
+本规范定义并验收针对 [Opus V4 复核提案](../../02-design/backend/backend-development-proposal-opus.md) 第 1 部分与 §2.4 的 **4 项 P0 缺陷**（`P0-A`、`P0-B`、`P0-C`、`P0-D`），以及两份独立同行审阅（[Astra](../../04-reviews/data-mining-v5-review-astra.md) 8 项 P0 + [Opus](../../04-reviews/data-mining-v5-review-opus.md) 3 项 P0）发现的全部阻断缺陷修复：
 
-1. **严格遵守迁移不可变红线**：**零修改既有 Flyway `V1`–`V9`**。在审阅闭环新增 [V9__exact_variant_key_collation.sql](../services/business-api/src/main/resources/db/migration/V9__exact_variant_key_collation.sql)（消除 MySQL `utf8mb4_0900_ai_ci` 跨大小写/重音核实碰撞与 `price_condition` 大小写约束差异）之后，本轮继续新增前向迁移 **[V10__facet_verification_carry_forward.sql](../services/business-api/src/main/resources/db/migration/V10__facet_verification_carry_forward.sql)**（为 `facet_verification` 增加 `source_release_id`/`content_fingerprint` 并新建 `facet_reverification_queue`）；SQLite 侧通过原子化 `BEGIN IMMEDIATE` 的 `V5__catalog_releases_and_strict_verification` 保持语义对齐且不改 V4/V5 校验和。
+1. **严格遵守迁移不可变红线**：**零修改既有 Flyway `V1`–`V9`**。在审阅闭环新增 [V9__exact_variant_key_collation.sql](../../../services/business-api/src/main/resources/db/migration/V9__exact_variant_key_collation.sql)（消除 MySQL `utf8mb4_0900_ai_ci` 跨大小写/重音核实碰撞与 `price_condition` 大小写约束差异）之后，本轮继续新增前向迁移 **[V10__facet_verification_carry_forward.sql](../../../services/business-api/src/main/resources/db/migration/V10__facet_verification_carry_forward.sql)**（为 `facet_verification` 增加 `source_release_id`/`content_fingerprint` 并新建 `facet_reverification_queue`）；SQLite 侧通过原子化 `BEGIN IMMEDIATE` 的 `V5__catalog_releases_and_strict_verification` 保持语义对齐且不改 V4/V5 校验和。
 2. **双端回归与全库实测**：覆盖 Python 挖掘管线、SQLite 迁移、目录导入器、多格式校验器及 Java/MySQL 8.4 Testcontainers。
 
 ### 1.2 基线审计与 V5（含审阅修复）对照总览
@@ -37,23 +37,23 @@
 - **现状与根因**：
   - V4 历史实库（`3733aa9` / `allergens:1.2.0`）漏标 35 个刺身/鱼类规格及 29 个混合海鲜规格。V5 首轮合入（`allergens:1.4.0`）修复上述 35/29 后，同行审阅进一步定位出：复数词 `shrimps`/`squids` 漏标（实库 3 规格 / 4 报价）、带冒号/列表的 `Contains: Shellfish` 在 `VEGETABLE`/`TOFU` 规格上失效、`tier2.py` 跳过 `desc_confirmed` 后未回落到 `tom yum` 规则、`Not Vegetarian` 被误判为素规格、OCR `(V)` 与肉类冲突时压制 `laksa` 风险，以及 `import_catalog.py` / `CatalogValidation.java` 粗粒度 `FISH` 正则对 `Vegan Fish` / `鱼香` / `Avocado Nigiri` 造成误改。
 - **修复与验收（全部通过）**：
-  - [allergens_and_proteins.yaml](../services/enrichment/rules/allergens_and_proteins.yaml) 升级至 **`1.5.0`**，[tier1.py](../services/enrichment/tier1.py)、[tier2.py](../services/enrichment/tier2.py)、[guard.py](../services/enrichment/guard.py)、[reduce.py](../services/enrichment/reduce.py)、[import_catalog.py](../tools/catalog-release/import_catalog.py)、[CatalogValidation.java](../services/business-api/llm-domain/src/main/java/com/largelunch/domain/catalog/CatalogValidation.java) 全部对齐。
+  - [allergens_and_proteins.yaml](../../../services/enrichment/rules/allergens_and_proteins.yaml) 升级至 **`1.5.0`**，[tier1.py](../../../services/enrichment/tier1.py)、[tier2.py](../../../services/enrichment/tier2.py)、[guard.py](../../../services/enrichment/guard.py)、[reduce.py](../../../services/enrichment/reduce.py)、[import_catalog.py](../../../tools/catalog-release/import_catalog.py)、[CatalogValidation.java](../../../services/business-api/llm-domain/src/main/java/com/largelunch/domain/catalog/CatalogValidation.java) 全部对齐。
   - **实库验收**：`protein_seafood` 阳性但三类海鲜过敏原全 `UNKNOWN` = **0**；`shrimps`/`squids` 漏标 = **0**；非素 `laksa` / `tom yum` / `california roll` 漏标 = **0**；`allergen_fish` 实库达 `761 CONFIRMED_PRESENT` + `676 LIKELY_PRESENT`（`CONFIRMED_ABSENT = 0`）；`import_catalog.py` 对 `Vegan Fish` / `鱼香` / `Avocado Nigiri` 0 误改。
   - **边界说明**：`Contains Shellfish`（无细分品种说明）统一将 `allergen_crustacea` 标为 `CONFIRMED_PRESENT`（匹配既有 `raw_map` 契约）、`allergen_mollusc` 标为 `LIKELY_PRESENT`（覆盖澳洲 PEAL 双壳/软体风险）。`LOW` OCR 阻断规则禁止的是**阴性过敏原声明（`CONFIRMED_ABSENT`）与饮食认证（`cert_*`）**，高风险阳性声明保留不静默丢弃。
 
 ### 2.2 P0-B：盲标采样、严格拒收与指标口径
 
 - **修复与验收（全部通过）**：
-  - [eval_gold_set.py](../services/enrichment/eval_gold_set.py) 实施严格白名单（顶层仅允许 10 个标准工作表键、`gold` 仅允许 4 键、禁止重复 JSON 键），解析前逐行校验 ID、列表元素与 `spice_level`/`portion_class` 枚举。
+  - [eval_gold_set.py](../../../services/enrichment/eval_gold_set.py) 实施严格白名单（顶层仅允许 10 个标准工作表键、`gold` 仅允许 4 键、禁止重复 JSON 键），解析前逐行校验 ID、列表元素与 `spice_level`/`portion_class` 枚举。
   - 区分 `format_valid`、`thresholds_met`（`protein_precision >= 0.95`、`allergen_recall >= 0.85`）与 `independence_verified = False`；**在独立人工审核未签字或任一门槛未达标前，`acceptance_passed` 恒为 `False`**。
   - CLI 默认 `evaluate` 遇到缺文件、非盲标、泄漏预测列、格式错、门槛未过或十店价格失配均返回退出码 **`2`**，并原子覆写失败报告，杜绝旧成功报告残留。独立价格复核命令为 `eval_gold_set.py price-audit`。
 
 ### 2.3 P0-C：逐属性 `facet_verification` 与精确键隔离
 
 - **修复与验收（全部通过）**：
-  - MySQL 新增 [V9__exact_variant_key_collation.sql](../services/business-api/src/main/resources/db/migration/V9__exact_variant_key_collation.sql)（不修改 `V1`–`V8`），以 `utf8mb4_0900_bin` 消除 `CHICKEN` vs `chicken`、`CAFE` vs `CAFÉ` 跨规格误放行。
-  - Java [CatalogReleaseTest.java](../services/business-api/llm-bootstrap/src/test/java/com/largelunch/catalog/CatalogReleaseTest.java) 新增两项 MySQL 8.4 集成测试：`strictAllergenModeRejectsAutoConfirmedAbsentWhenOnlyProteinIsVerified` 与 `variantVerificationIsCaseAndAccentExactAcrossItemsAndCandidates`（覆盖 `items` 与 `candidates`）。
-  - SQLite 侧提供同构 `facet_verification` 表与离线参考过滤函数 [strict_filter.py](../services/enrichment/strict_filter.py)（权威在线判定以 MySQL + Java `CatalogMapper.xml` 为准）。
+  - MySQL 新增 [V9__exact_variant_key_collation.sql](../../../services/business-api/src/main/resources/db/migration/V9__exact_variant_key_collation.sql)（不修改 `V1`–`V8`），以 `utf8mb4_0900_bin` 消除 `CHICKEN` vs `chicken`、`CAFE` vs `CAFÉ` 跨规格误放行。
+  - Java [CatalogReleaseTest.java](../../../services/business-api/llm-bootstrap/src/test/java/com/largelunch/catalog/CatalogReleaseTest.java) 新增两项 MySQL 8.4 集成测试：`strictAllergenModeRejectsAutoConfirmedAbsentWhenOnlyProteinIsVerified` 与 `variantVerificationIsCaseAndAccentExactAcrossItemsAndCandidates`（覆盖 `items` 与 `candidates`）。
+  - SQLite 侧提供同构 `facet_verification` 表与离线参考过滤函数 [strict_filter.py](../../../services/enrichment/strict_filter.py)（权威在线判定以 MySQL + Java `CatalogMapper.xml` 为准）。
 
 ### 2.4 P0-D：`price_condition` 默认 `UNKNOWN`、原子迁移与预算排除
 
@@ -106,7 +106,7 @@ erDiagram
 
 ## 3.3 跨 Release `facet_verification` 内容指纹与风险门控结转（Opus P1-3）
 
-为兼顾**食品安全优先**与**运营审核复用效率**，本轮采用**内容指纹 + 风险升级门控 + 待复核队列**方案（新增前向迁移 [V10__facet_verification_carry_forward.sql](../services/business-api/src/main/resources/db/migration/V10__facet_verification_carry_forward.sql)，`V1`–`V9` 零修改）：
+为兼顾**食品安全优先**与**运营审核复用效率**，本轮采用**内容指纹 + 风险升级门控 + 待复核队列**方案（新增前向迁移 [V10__facet_verification_carry_forward.sql](../../../services/business-api/src/main/resources/db/migration/V10__facet_verification_carry_forward.sql)，`V1`–`V9` 零修改）：
 
 1. **规格内容指纹（`ReleaseCarryForward.contentFingerprint`）**：对同一 `(dish_id, variant_key)` 下全部 Offer 的规范化菜名、中英文名、描述、菜品类型与规格标签做长度前缀帧编码后计算 `SHA-256`；价格、新鲜度、渠道与规则版本号变更不改变指纹，菜名/描述/配料变更必使指纹变化。
 2. **前向发布自动判定（`ReleaseService.publish`）**：
@@ -188,12 +188,12 @@ python3 services/enrichment/eval_gold_set.py evaluate --gold data/annotated/enri
 
 ## 7. V5 变更文件索引
 
-- **数据库迁移**：[V9__exact_variant_key_collation.sql](../services/business-api/src/main/resources/db/migration/V9__exact_variant_key_collation.sql)、[V10__facet_verification_carry_forward.sql](../services/business-api/src/main/resources/db/migration/V10__facet_verification_carry_forward.sql)（`V1`–`V9` 既有迁移零改动）
-- **Java 领域与应用层**：[CatalogValidation.java](../services/business-api/llm-domain/src/main/java/com/largelunch/domain/catalog/CatalogValidation.java)、[ReleaseCarryForward.java](../services/business-api/llm-domain/src/main/java/com/largelunch/domain/catalog/ReleaseCarryForward.java)、[ReleaseRepository.java](../services/business-api/llm-infrastructure/src/main/java/com/largelunch/infra/catalog/ReleaseRepository.java)、[ReleaseService.java](../services/business-api/llm-application/src/main/java/com/largelunch/app/catalog/ReleaseService.java)
-- **挖掘与规则**：[allergens_and_proteins.yaml](../services/enrichment/rules/allergens_and_proteins.yaml)（`1.7.0`）、[tier1.py](../services/enrichment/tier1.py)、[tier2.py](../services/enrichment/tier2.py)、[guard.py](../services/enrichment/guard.py)、[reduce.py](../services/enrichment/reduce.py)、[migrate.py](../services/enrichment/migrate.py)、[phase0.py](../services/enrichment/phase0.py)、[strict_filter.py](../services/enrichment/strict_filter.py)、[eval_gold_set.py](../services/enrichment/eval_gold_set.py)、[run_pipeline.py](../services/enrichment/run_pipeline.py)
-- **导入与校对**：[import_catalog.py](../tools/catalog-release/import_catalog.py)、[verify_db.py](../services/annotation/verify_db.py)
-- **测试**：[test_blind_review.py](../services/enrichment/tests/test_blind_review.py)、[test_guard_and_phase0.py](../services/enrichment/tests/test_guard_and_phase0.py)、[test_live_db_invariants.py](../services/enrichment/tests/test_live_db_invariants.py)、[test_v5_p0_fixes.py](../services/enrichment/tests/test_v5_p0_fixes.py)、[CatalogReleaseTest.java](../services/business-api/llm-bootstrap/src/test/java/com/largelunch/catalog/CatalogReleaseTest.java)、[CatalogSearchTest.java](../services/business-api/llm-bootstrap/src/test/java/com/largelunch/catalog/CatalogSearchTest.java)
-- **文档与审阅**：[data-mining-v5-spec-neon.md](data-mining-v5-spec-neon.md)、[data-mining-enrichment-spec.md](data-mining-enrichment-spec.md)、[data-mining-v5-review-astra.md](data-mining-v5-review-astra.md)、[data-mining-v5-review-opus.md](data-mining-v5-review-opus.md)、[README.md](../README.md)
+- **数据库迁移**：[V9__exact_variant_key_collation.sql](../../../services/business-api/src/main/resources/db/migration/V9__exact_variant_key_collation.sql)、[V10__facet_verification_carry_forward.sql](../../../services/business-api/src/main/resources/db/migration/V10__facet_verification_carry_forward.sql)（`V1`–`V9` 既有迁移零改动）
+- **Java 领域与应用层**：[CatalogValidation.java](../../../services/business-api/llm-domain/src/main/java/com/largelunch/domain/catalog/CatalogValidation.java)、[ReleaseCarryForward.java](../../../services/business-api/llm-domain/src/main/java/com/largelunch/domain/catalog/ReleaseCarryForward.java)、[ReleaseRepository.java](../../../services/business-api/llm-infrastructure/src/main/java/com/largelunch/infra/catalog/ReleaseRepository.java)、[ReleaseService.java](../../../services/business-api/llm-application/src/main/java/com/largelunch/app/catalog/ReleaseService.java)
+- **挖掘与规则**：[allergens_and_proteins.yaml](../../../services/enrichment/rules/allergens_and_proteins.yaml)（`1.7.0`）、[tier1.py](../../../services/enrichment/tier1.py)、[tier2.py](../../../services/enrichment/tier2.py)、[guard.py](../../../services/enrichment/guard.py)、[reduce.py](../../../services/enrichment/reduce.py)、[migrate.py](../../../services/enrichment/migrate.py)、[phase0.py](../../../services/enrichment/phase0.py)、[strict_filter.py](../../../services/enrichment/strict_filter.py)、[eval_gold_set.py](../../../services/enrichment/eval_gold_set.py)、[run_pipeline.py](../../../services/enrichment/run_pipeline.py)
+- **导入与校对**：[import_catalog.py](../../../tools/catalog-release/import_catalog.py)、[verify_db.py](../../../services/annotation/verify_db.py)
+- **测试**：[test_blind_review.py](../../../services/enrichment/tests/test_blind_review.py)、[test_guard_and_phase0.py](../../../services/enrichment/tests/test_guard_and_phase0.py)、[test_live_db_invariants.py](../../../services/enrichment/tests/test_live_db_invariants.py)、[test_v5_p0_fixes.py](../../../services/enrichment/tests/test_v5_p0_fixes.py)、[CatalogReleaseTest.java](../../../services/business-api/llm-bootstrap/src/test/java/com/largelunch/catalog/CatalogReleaseTest.java)、[CatalogSearchTest.java](../../../services/business-api/llm-bootstrap/src/test/java/com/largelunch/catalog/CatalogSearchTest.java)
+- **文档与审阅**：[data-mining-v5-spec-neon.md](data-mining-v5-spec-neon.md)、[data-mining-enrichment-spec.md](data-mining-enrichment-spec.md)、[data-mining-v5-review-astra.md](../../04-reviews/data-mining-v5-review-astra.md)、[data-mining-v5-review-opus.md](../../04-reviews/data-mining-v5-review-opus.md)、[README.md](../../../README.md)
 
 ---
 
