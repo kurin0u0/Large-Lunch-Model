@@ -5,3 +5,6 @@ playwright-report
 test-results
 .env.local
 .env.*.local
+
+# 根目录 .gitignore 的 Python `lib/` 规则不适用于前端源码
+!src/lib/
