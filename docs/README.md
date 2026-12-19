@@ -31,7 +31,8 @@
 
 - [前端 UI/UX 设计说明（Opus）](02-design/frontend/frontend-ui-ux-design-opus.md)：视觉方向、看板娘设定理由、参考调研
 - [可点击原型 v0.4（Opus）](02-design/frontend/prototype-opus/index.html)：浏览器直接打开；截图在 [screenshots/](02-design/frontend/prototype-opus/screenshots/)；自动检查 [check_prototype.mjs](../tools/prototype/check_prototype.mjs)
-- [暗色模式配色提案「夜港」（Opus）](02-design/frontend/dark-mode-palette-opus.md)：待确认；原型顶部「主题」可切换，截图以 `dark-` 开头
+- [暗色模式配色「夜港」（Opus）](02-design/frontend/dark-mode-palette-opus.md)：配色已确认；原型顶部「主题」可切换，截图以 `dark-` 开头
+- [看板娘改用公开 AI 娘、五位可选（Opus）](02-design/frontend/ai-chan-agents-opus.md)：提案；素材署名见 [assets/ai-chan](02-design/frontend/prototype-opus/assets/ai-chan/README.md)
 
 **后端**
 

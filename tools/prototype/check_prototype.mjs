@@ -83,6 +83,7 @@ for (const [theme, phone] of [['light', false], ['light', true], ['dark', false]
     if (r.on !== 's-' + s) fail(`${dev} ${s}: screen not shown`);
     if (r.overflow > 1) fail(`${dev} ${s}: horizontal overflow ${r.overflow}px`);
     if (r.unnamed.length) fail(`${dev} ${s}: controls without accessible name ${JSON.stringify(r.unnamed)}`);
+    await p.waitForFunction(() => [...document.images].every((i) => i.complete));
     if (shots && ['home', 'search', 'store', 'chat', 'login', 'account', 'dishes', 'dish'].includes(s)) {
       await p.addStyleTag({ content: '*{animation:none!important}.proto{display:none!important}' });
       await (await p.$('#device')).screenshot({ path: `${shots}/${pre}${s}.png` });
@@ -113,6 +114,45 @@ for (const [theme, phone] of [['light', false], ['light', true], ['dark', false]
   if (!deliv) fail(`${dev} delivery mode does not swap store actions`);
   if (shots) { await p.addStyleTag({ content: '.proto{display:none!important}' }); await (await p.$('#device')).screenshot({ path: `${shots}/${pre}store-delivery.png` }); }
   if (errors.length) fail(`${dev} script errors: ${errors.join(' | ')}`);
+  await ctx.close();
+}
+// AI 娘 personas: every agent's art loads in each slot, names follow the pick, and the pick survives a reload.
+{
+  const agents = ['gpt', 'claude', 'gemini', 'grok', 'deepseek'];
+  const ctx = await browser.newContext({ viewport: { width: 1360, height: 900 } });
+  const p = await ctx.newPage();
+  await p.goto(url + '#home');
+  for (const a of agents) {
+    for (const s of ['home', 'chat', 'login', 'store']) {
+      checks++;
+      await p.evaluate(([h, ag]) => { location.hash = h + '?agent=' + ag; }, [s, a]);
+      await p.waitForFunction(() => [...document.images].every((i) => i.complete));
+      const r = await p.evaluate((ag) => {
+        const imgs = [...document.querySelectorAll('.screen.on img.mascot')].filter((i) => i.offsetParent !== null);
+        return { n: imgs.length, broken: imgs.filter((i) => !i.naturalWidth || !i.src.includes('/' + ag + '/')).map((i) => i.src), names: [...document.querySelectorAll('.screen.on .agent-name')].filter((e) => e.offsetParent !== null).map((e) => e.textContent) };
+      }, a);
+      if (!r.n || r.broken.length) fail(`agent ${a} on ${s}: art missing ${JSON.stringify(r)}`);
+      if (r.names.some((n) => !n.toLowerCase().replace(/\s/g, '').startsWith(a))) fail(`agent ${a} on ${s}: names ${r.names}`);
+      if (shots && (s === 'home' || s === 'chat')) {
+        await p.addStyleTag({ content: '*{animation:none!important}.proto{display:none!important}' });
+        await (await p.$('#device')).screenshot({ path: `${shots}/agent-${a}-${s}.png` });
+      }
+    }
+  }
+  for (const st of ['thinking', 'speaking', 'quota']) {
+    checks++;
+    await p.evaluate((v) => { location.hash = 'chat?agent=claude&state=' + v; }, st);
+    await p.waitForFunction(() => [...document.images].every((i) => i.complete));
+    const src = await p.evaluate(() => document.querySelector('.stagebox img.mascot').src);
+    const want = { thinking: 'thinking', speaking: 'speaking', quota: 'error' }[st];
+    if (!src.endsWith('/claude/' + want + '.webp')) fail(`chat ${st}: expression ${src}`);
+  }
+  checks++;
+  await p.evaluate(() => { location.hash = 'account'; });
+  await p.click('.agent-pick[data-group="agentAcct"] input[value="grok"] + img');
+  await p.reload();
+  const kept = await p.evaluate(() => [document.documentElement.getAttribute('data-agent'), document.querySelector('input[name="agentAcct"]:checked').value]);
+  if (kept[0] !== 'grok' || kept[1] !== 'grok') fail(`saved agent not restored: ${kept}`);
   await ctx.close();
 }
 // Theme preference: follows the system until the user picks one, and the pick survives a reload.
