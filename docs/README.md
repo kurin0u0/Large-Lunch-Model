@@ -32,7 +32,7 @@
 - [前端 UI/UX 设计说明（Opus）](02-design/frontend/frontend-ui-ux-design-opus.md)：视觉方向、看板娘设定理由、参考调研
 - [可点击原型 v0.4（Opus）](02-design/frontend/prototype-opus/index.html)：浏览器直接打开；截图在 [screenshots/](02-design/frontend/prototype-opus/screenshots/)；自动检查 [check_prototype.mjs](../tools/prototype/check_prototype.mjs)
 - [暗色模式配色「夜港」（Opus）](02-design/frontend/dark-mode-palette-opus.md)：配色已确认；原型顶部「主题」可切换，截图以 `dark-` 开头
-- [看板娘改用公开 AI 娘、五位可选（Opus）](02-design/frontend/ai-chan-agents-opus.md)：提案；素材署名见 [assets/ai-chan](02-design/frontend/prototype-opus/assets/ai-chan/README.md)
+- [看板娘改用公开 AI 娘、五位可选（Opus）](02-design/frontend/ai-chan-agents-opus.md)：已确认，只换形象不换模型；素材署名见 [assets/ai-chan](02-design/frontend/prototype-opus/assets/ai-chan/README.md)
 
 **后端**
 
@@ -47,7 +47,7 @@
 
 **前端**
 
-- [前端 UI/UX 设计规范 v0.3（Opus）](03-specs/frontend/frontend-ui-ux-spec-opus.md)
+- [前端 UI/UX 设计规范 v0.4（Opus）](03-specs/frontend/frontend-ui-ux-spec-opus.md)
 
 **接口**
 
@@ -80,6 +80,7 @@
 
 - [后端双评审修复](backend-review/spec-astra.md) · [AC](backend-review/ac-astra.md) · [TDD](backend-review/tdd-astra.md) · [HLD](backend-review/hld-astra.md) · [LLD](backend-review/lld-astra.md) · [API](backend-review/api-astra.md)
 - [前端 UI/UX 设计](frontend-ui-ux/spec-opus.md) · [AC](frontend-ui-ux/ac-opus.md) · [TDD](frontend-ui-ux/tdd-opus.md) · [HLD](frontend-ui-ux/hld-opus.md) · [LLD](frontend-ui-ux/lld-opus.md) · [API](frontend-ui-ux/api-opus.md)
+- [暗色主题与 AI 娘看板娘](frontend-theme-persona/spec-opus.md) · [AC](frontend-theme-persona/ac-opus.md) · [TDD](frontend-theme-persona/tdd-opus.md) · [HLD](frontend-theme-persona/hld-opus.md) · [LLD](frontend-theme-persona/lld-opus.md) · [API](frontend-theme-persona/api-opus.md)
 - [ADR](adr/) · [CHANGELOG](../CHANGELOG.md) · [项目入口](../README.md)
 
 ## 新文档放哪里

@@ -1,6 +1,8 @@
 # 前端 UI/UX 设计与原型说明（Opus）
 
 - 版本：v0.3；日期：2026-12-19（Australia/Sydney）。v0.2 按用户反馈换配色（去掉橘红主色），并加入悉尼线稿背景；v0.3 补齐页面与状态，主色微调为 `#3272B6`。
+
+> **v0.4 更新（2026-12-19）**：Owner 决定看板娘改用公开的 AI 娘形象，提供五位可选（只换形象、不切换模型），见 [ai-chan-agents-opus.md](ai-chan-agents-opus.md)；新增暗色主题「夜港」，见 [dark-mode-palette-opus.md](dark-mode-palette-opus.md)。本文 §3 关于原创「小午」的内容保留作历史记录，现行规则以[规范 v0.4](../../03-specs/frontend/frontend-ui-ux-spec-opus.md) 为准。
 - 状态：设计说明（理由、调研与取舍）。v0.2 已由用户确认，可执行的规范见 [前端 UI/UX 设计规范 v0.2](../../03-specs/frontend/frontend-ui-ux-spec-opus.md)，两者冲突时以规范为准。
 - 原型：[prototype-opus/index.html](prototype-opus/index.html)（单文件、可点击、无依赖，浏览器直接打开）；截图在 [prototype-opus/screenshots/](prototype-opus/screenshots/)。
 - 依据：[Sprint 1 MVP 与 User Stories](../../01-requirements/sprint-1-mvp-and-user-stories.md)、[技术栈 §4 Frontend](../../../tech-stack-requirements.md)、[推荐 API](../../03-specs/api/recommendation-api.md)、[目录 API](../../03-specs/api/catalog-api.md)、[认证 API](../../03-specs/api/auth-api.md)。
@@ -208,7 +210,7 @@ v0.1 的柿子橘红偏硬，用户反馈动漫站一般不用这么橘红的主
 
 ## 7. 待用户确认
 
-1. 看板娘采用原创「小午」，还是希望联系 ZipZipPipe 取得授权使用其 AI 娘形象？（推荐原创；授权形象可作为后续 Persona。）
+1. ~~看板娘采用原创「小午」，还是希望联系 ZipZipPipe 取得授权使用其 AI 娘形象？~~（2026-12-19 已定：改用 lmy414/ai-chan-sheets 的公开 AI 娘，见 v0.4。）（推荐原创；授权形象可作为后续 Persona。）
 2. 正式立绘的来源：约稿、自己画，还是先用原型里的 SVG 占位上线？
 3. 首版是否需要暗色模式？（本稿未设计，建议推后。）
 

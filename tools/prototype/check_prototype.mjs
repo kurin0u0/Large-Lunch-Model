@@ -132,6 +132,7 @@ for (const [theme, phone] of [['light', false], ['light', true], ['dark', false]
         return { n: imgs.length, broken: imgs.filter((i) => !i.naturalWidth || !i.src.includes('/' + ag + '/')).map((i) => i.src), names: [...document.querySelectorAll('.screen.on .agent-name')].filter((e) => e.offsetParent !== null).map((e) => e.textContent) };
       }, a);
       if (!r.n || r.broken.length) fail(`agent ${a} on ${s}: art missing ${JSON.stringify(r)}`);
+      if (await p.evaluate(() => document.body.innerText.includes('模型：'))) fail(`agent ${a} on ${s}: page claims a model`);
       if (r.names.some((n) => !n.toLowerCase().replace(/\s/g, '').startsWith(a))) fail(`agent ${a} on ${s}: names ${r.names}`);
       if (shots && (s === 'home' || s === 'chat')) {
         await p.addStyleTag({ content: '*{animation:none!important}.proto{display:none!important}' });

@@ -1,6 +1,6 @@
 # 暗色模式配色提案「夜港」（Opus）
 
-- 状态：Owner 已确认配色（2026-12-19）。之后并入 [UI/UX 规范](../../03-specs/frontend/frontend-ui-ux-spec-opus.md)（v0.4），并补齐开发节点文档后再合入 `main`
+- 状态：Owner 已确认（2026-12-19），已写入 [UI/UX 规范](../../03-specs/frontend/frontend-ui-ux-spec-opus.md) v0.4 §2.1 和 §2.5；决定记录在 [ADR 0012](../../adr/0012-dark-theme-tokens-opus.md)
 - 日期：2026-12-19
 - 原型：[prototype-opus/index.html](prototype-opus/index.html)。打开后在顶部「主题」下拉框里切换；也可以在地址后面加 `#home?theme=dark`，或者在「我的 → 外观」里选
 - 截图：[screenshots/](prototype-opus/screenshots/) 里文件名以 `dark-` 开头的就是暗色版本
