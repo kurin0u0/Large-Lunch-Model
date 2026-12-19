@@ -1,5 +1,6 @@
 """Private Java ↔ AI boundary. Reject unknown data before creating any provider request."""
 
+import json
 from typing import Annotated, Literal, Self
 
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, SecretStr, model_validator
@@ -21,7 +22,7 @@ RequestId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,80}$")]
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(hide_input_in_errors=True)
-    app_env: str = "local"
+    app_env: str = "prod"
     java_base_url: AnyHttpUrl = AnyHttpUrl("http://127.0.0.1:8080")
     java_to_ai_token: SecretStr
     ai_to_java_token: SecretStr
@@ -47,12 +48,18 @@ class Settings(BaseSettings):
             raise ValueError("JAVA_BASE_URL must be the Java service origin")
         for token in (self.java_to_ai_token, self.ai_to_java_token):
             raw = token.get_secret_value()
+            if self.app_env not in ("local", "ci") and raw.startswith(("local-", "CHANGE_ME")):
+                raise ValueError("Use production service credentials")
             if len(raw) < 32 or not raw.isascii() or not raw.isprintable() or " " in raw:
                 raise ValueError("Use a random ASCII service credential of at least 32 characters")
         if self.java_to_ai_token == self.ai_to_java_token:
             raise ValueError("Directional service credentials must differ")
         if self.openai_model not in self.openai_model_allowlist:
             raise ValueError("OPENAI_MODEL must match an approved OPENAI_MODEL_ALLOWLIST snapshot")
+        if self.openai_api_key is not None:
+            key = self.openai_api_key.get_secret_value()
+            if not key or not key.isascii() or not key.isprintable() or " " in key:
+                raise ValueError("OPENAI_API_KEY must be a non-empty credential without spaces")
         if self.ai_provider == "openai" and not (self.ai_allow_external and self.openai_api_key):
             raise ValueError("External inference requires explicit opt-in and provider credentials")
         if (self.ai_mock_barrier or self.ai_mock_delay_ms) and (
@@ -84,6 +91,11 @@ class Turn(WireModel):
 
     @model_validator(mode="after")
     def validate_snapshot(self) -> Self:
+        # The user payload is JSON embedded in the provider request's JSON string.
+        # Exclude both pairs of enclosing quotes, which are part of the framing allowance.
+        inner = json.dumps(self.message, ensure_ascii=False)[1:-1]
+        if len(json.dumps(inner, ensure_ascii=False)[1:-1].encode()) > 4000:
+            raise ValueError("Message exceeds its encoded byte budget")
         if len({item.id for item in self.candidates}) != len(self.candidates):
             raise ValueError("A candidate must identify exactly one offer")
         if any(item.cents > self.budgetCents for item in self.candidates):
@@ -92,8 +104,9 @@ class Turn(WireModel):
 
 
 class Usage(WireModel):
-    inputTokens: Annotated[int, Field(ge=0, le=INPUT_LIMIT)]
-    outputTokens: Annotated[int, Field(ge=0, le=OUTPUT_LIMIT)]
+    # Reservations cap requests, never discard actual receipts above the estimate.
+    inputTokens: Annotated[int, Field(ge=0, le=2_147_483_647)]
+    outputTokens: Annotated[int, Field(ge=0, le=2_147_483_647)]
 
 
 class Choice(WireModel):

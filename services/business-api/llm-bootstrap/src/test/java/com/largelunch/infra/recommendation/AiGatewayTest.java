@@ -6,11 +6,15 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.largelunch.common.error.BizException;
+import com.largelunch.domain.recommendation.Turn;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -44,6 +48,20 @@ class AiGatewayTest {
                         exchange.getResponseHeaders().set("Content-Type", "application/json");
                         exchange.sendResponseHeaders(status, bytes.length);
                         exchange.getResponseBody().write(bytes);
+                    }
+                });
+        server.createContext(
+                "/internal/v1/recommendations/stream",
+                exchange -> {
+                    try (exchange) {
+                        exchange.getRequestBody().readAllBytes();
+                        byte[] data = body.getBytes(StandardCharsets.UTF_8);
+                        exchange.getResponseHeaders()
+                                .set(
+                                        "Content-Type",
+                                        status == 200 ? "text/event-stream" : "application/json");
+                        exchange.sendResponseHeaders(status, data.length);
+                        exchange.getResponseBody().write(data);
                     }
                 });
         server.start();
@@ -142,5 +160,98 @@ class AiGatewayTest {
         advance(5);
         status = 401;
         assertUnavailable();
+    }
+
+    private AiGateway.Choice call() {
+        var turn =
+                new Turn(
+                        UUID.randomUUID().toString(),
+                        0,
+                        "test",
+                        new Turn.Budget("12", "AUD", "MENU_SUBTOTAL"),
+                        Map.of("mode", "DINE_IN"),
+                        null);
+        return gateway.call("ticket", turn, List.of(), List.of(), ignored -> {});
+    }
+
+    @Test
+    void propagatesKnownClaimErrorsButNeverForwardsUntrustedDetails() {
+        for (var entry :
+                Map.of("DATA_CHANGED", 409, "SESSION_REVOKED", 401, "SOURCE_NOT_PERMITTED", 403)
+                        .entrySet()) {
+            status = entry.getValue();
+            body =
+                    new ObjectMapper()
+                            .valueToTree(Map.of("code", entry.getKey(), "detail", "private"))
+                            .toString();
+            assertThatThrownBy(this::call)
+                    .isInstanceOfSatisfying(
+                            BizException.class,
+                            error -> {
+                                assertThat(error.code()).isEqualTo(entry.getKey());
+                                assertThat(error.status()).isEqualTo(status);
+                                assertThat(error.getMessage()).doesNotContain("private");
+                            });
+        }
+        status = 409;
+        body = new ObjectMapper().valueToTree(Map.of("code", "untrusted")).toString();
+        assertThatThrownBy(this::call)
+                .isInstanceOfSatisfying(
+                        BizException.class,
+                        error -> assertThat(error.code()).isEqualTo("AI_TEMPORARILY_UNAVAILABLE"));
+    }
+
+    @Test
+    void retainsActualUsageButRejectsNegativeAndOverflowReceipts() {
+        String result =
+                """
+            event: result
+            data: {"requestId":"ticket","seq":1,"id":"demo","quantity":1,"reason":"value","model":"sample","truncated":false,"usage":{"inputTokens":6150,"outputTokens":1200}}
+
+            """;
+        body = result;
+        assertThat(call().input()).isEqualTo(6150);
+        for (String invalid : List.of("-1", "2147483648", "0.5")) {
+            body = result.replace("6150", invalid);
+            assertThatThrownBy(this::call)
+                    .isInstanceOfSatisfying(
+                            BizException.class,
+                            error -> assertThat(error.code()).isEqualTo("INVALID_MODEL_OUTPUT"));
+        }
+    }
+
+    @Test
+    void requiresTrustedOriginsAndNeverSilentlyDropsACancellationTarget() {
+        for (String invalid :
+                List.of(
+                        "ftp://ai",
+                        "https://name:pass@api",
+                        "http://ai/path",
+                        "https://ai?token=bad",
+                        "https://ai#fragment",
+                        "https://ai:99999",
+                        "https://ai:0",
+                        "http://one,http://two,http://three,http://four,http://five")) {
+            assertThatThrownBy(
+                            () ->
+                                    new AiGateway(
+                                            "http://api",
+                                            "a".repeat(40),
+                                            "b".repeat(40),
+                                            "mock",
+                                            invalid,
+                                            new ObjectMapper()))
+                    .isInstanceOf(IllegalStateException.class);
+        }
+        assertThatThrownBy(
+                        () ->
+                                new AiGateway(
+                                        "http://ai/path",
+                                        "a".repeat(40),
+                                        "b".repeat(40),
+                                        "mock",
+                                        "",
+                                        new ObjectMapper()))
+                .isInstanceOf(IllegalStateException.class);
     }
 }

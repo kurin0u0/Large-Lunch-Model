@@ -11,7 +11,10 @@ import com.largelunch.common.error.BizException;
 import com.largelunch.domain.catalog.Candidate;
 import com.largelunch.domain.recommendation.Turn;
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.InputStreamReader;
+import java.net.URI;
+import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.*;
@@ -20,7 +23,8 @@ import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.http.client.ClientHttpResponse;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.ResourceAccessException;
@@ -29,6 +33,14 @@ import org.springframework.web.client.RestClientException;
 
 @Component
 public class AiGateway {
+    // HttpURLConnection can discard a 401 JSON body for streamed POSTs. Preserve the
+    // upstream business code and never redirect service credentials to another origin.
+    private final HttpClient transport =
+            HttpClient.newBuilder()
+                    .connectTimeout(Duration.ofSeconds(3))
+                    .followRedirects(HttpClient.Redirect.NEVER)
+                    .version(HttpClient.Version.HTTP_1_1)
+                    .build();
     private final RestClient client;
     private final RestClient control;
     private final List<RestClient> peers;
@@ -63,6 +75,7 @@ public class AiGateway {
             throw new IllegalStateException("Invalid AI service configuration");
         this.provider = provider;
         this.json = json;
+        url = origin(url);
         this.client = client(url, token, 70000);
         this.control = client(url, token, 3000);
         // Separate the retry interval from the hard deadline on the last successful response.
@@ -81,20 +94,40 @@ public class AiGateway {
                         .maximumSize(1)
                         .expireAfterWrite(Duration.ofMinutes(5))
                         .build();
-        this.peers =
-                java.util.stream.Stream.concat(
-                                java.util.stream.Stream.of(url), Arrays.stream(peerUrls.split(",")))
-                        .map(String::trim)
-                        .filter(s -> !s.isBlank())
-                        .distinct()
-                        .limit(5)
-                        .map(s -> client(s, token, 2000))
-                        .toList();
+        Set<String> targets = new LinkedHashSet<>();
+        targets.add(url);
+        if (!peerUrls.isBlank()) {
+            for (String peer : peerUrls.split(",", -1)) targets.add(origin(peer.trim()));
+        }
+        if (targets.size() > 5)
+            throw new IllegalStateException("At most five AI service origins are supported");
+        this.peers = targets.stream().map(target -> client(target, token, 2000)).toList();
+    }
+
+    // An internal bearer token may only be sent to explicitly configured service origins.
+    private static String origin(String raw) {
+        try {
+            var uri = URI.create(raw);
+            if (uri.getHost() != null
+                    && uri.getScheme() != null
+                    && Set.of("http", "https").contains(uri.getScheme())
+                    && uri.getRawUserInfo() == null
+                    && uri.getRawQuery() == null
+                    && uri.getRawFragment() == null
+                    && Set.of("", "/").contains(uri.getRawPath())
+                    && !uri.getRawAuthority().endsWith(":")
+                    && uri.getPort() != 0
+                    && uri.getPort() <= 65535) {
+                return uri.getScheme() + "://" + uri.getRawAuthority().toLowerCase(Locale.ROOT);
+            }
+        } catch (IllegalArgumentException invalid) {
+            // Avoid including a potentially sensitive malformed URL in the startup error.
+        }
+        throw new IllegalStateException("AI_BASE_URL and AI_CONTROL_URLS must be HTTP(S) origins");
     }
 
     private RestClient client(String url, String token, int timeout) {
-        var factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(3000);
+        var factory = new JdkClientHttpRequestFactory(transport);
         factory.setReadTimeout(timeout);
         return RestClient.builder()
                 .baseUrl(url)
@@ -223,9 +256,8 @@ public class AiGateway {
                     .body(body)
                     .exchange(
                             (request, response) -> {
-                                if (response.getStatusCode().value() == 422) throw Turn.invalid();
                                 if (!response.getStatusCode().is2xxSuccessful())
-                                    throw unavailable();
+                                    throw upstreamError(response);
                                 try (var reader =
                                         new BufferedReader(
                                                 new InputStreamReader(
@@ -249,8 +281,10 @@ public class AiGateway {
                                                 var usage = data.path("usage");
                                                 if (!data.path("quantity").isInt()
                                                         || !usage.path("inputTokens").isInt()
-                                                        || !usage.path("outputTokens").isInt())
-                                                    throw Turn.invalidOutput();
+                                                        || !usage.path("outputTokens").isInt()
+                                                        || usage.path("inputTokens").intValue() < 0
+                                                        || usage.path("outputTokens").intValue()
+                                                                < 0) throw Turn.invalidOutput();
                                                 return new Choice(
                                                         data.path("id").asText(),
                                                         data.path("quantity").asInt(),
@@ -284,6 +318,30 @@ public class AiGateway {
         } catch (RestClientException ex) {
             throw unavailable();
         }
+    }
+
+    private BizException upstreamError(ClientHttpResponse response) throws IOException {
+        int status = response.getStatusCode().value();
+        if (status == 422) return Turn.invalid();
+        if (status == 401 || status == 403 || status == 409 || status == 503) {
+            // Only preserve agreed status/code pairs, never arbitrary remote messages.
+            JsonNode error = json.readTree(response.getBody().readNBytes(4096));
+            if (error != null) {
+                String code = error.path("code").asText();
+                return switch (status + ":" + code) {
+                    case "409:DATA_CHANGED" ->
+                            new BizException(status, code, "Menu or source permission changed");
+                    case "401:SESSION_REVOKED" ->
+                            new BizException(status, code, "Session no longer active");
+                    case "403:SOURCE_NOT_PERMITTED" ->
+                            new BizException(status, code, "Source not permitted");
+                    case "503:AI_CAPACITY_EXHAUSTED" ->
+                            new BizException(status, code, "AI capacity exhausted");
+                    default -> unavailable();
+                };
+            }
+        }
+        return unavailable();
     }
 
     private static BizException unavailable() {
