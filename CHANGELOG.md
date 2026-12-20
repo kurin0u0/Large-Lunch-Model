@@ -8,6 +8,20 @@
 - 节点文档：docs/<node>/
 ```
 
+## 2026-12-20 · React 前端应用 · opus
+
+- 新增：`apps/web/` 前端应用，实现规范 v0.4 的全部页面：首页、搜索（门店 / 菜品）、门店、菜品、问 AI 娘、登录、注册、找回密码、我的，桌面与手机两种布局，浅色与暗色「夜港」，五位 AI 娘。
+- 决定：技术栈改为 React 19 + Rsbuild（Rspack）+ React Router 7 + Ant Design 6 + TanStack Query 5 + Zustand + Axios + i18next，贴近国内大厂实践（[ADR 0015](docs/adr/0015-react-frontend-stack-opus.md)）；首版是 CSR SPA，不做 SSR，附 Nginx 参考配置（[ADR 0016](docs/adr/0016-csr-spa-opus.md)）；先对 MSW mock 开发，后端代码不动（[ADR 0017](docs/adr/0017-msw-mock-first-opus.md)）。
+- 评审：合入前请 Codex 和 Antigravity 各做一轮 CR（[Codex](docs/04-reviews/frontend-web-review-astra.md)、[Antigravity](docs/04-reviews/frontend-web-review-neon.md)），52 条意见全部处理，逐条记在[评审处理记录](docs/frontend-web/review-resolution-opus.md)。
+- 修复：会话与身份。换账号会清空上一个账号的私人缓存、聊天内容和草稿；续期后发现换了账号时不重放旧请求；多个 tab 用 Web Locks 排队续期，用 `BroadcastChannel` 共享新 token；退出没送达时提示风险，下次登录前补发（[ADR 0018](docs/adr/0018-session-identity-coordination-opus.md)）。
+- 修复：收费请求。幂等键绑定“账号 + 会话 + 消息 + 条件 + 版本”，断网重试沿用同一个键；多轮对话每轮取最新版本；断流后只用 GET 查原请求，查不到终态时显示待查卡片；所有发送入口经过同一个闸门（[ADR 0019](docs/adr/0019-paid-request-idempotency-recovery-opus.md)）。
+- 修复：目录。没人工核实的“不含”不再显示成已核实；规格之间过敏原不同时分开列；起价不算会员价、促销价和加料；门店按距离排序时带参考点；门店菜单和菜品规格支持分页；只有 404 才显示“已下架”。
+- 新增：生产构建防护。缺 Turnstile site key 时构建失败；`check:dist` 检查产物里没有 MSW 和 mock 数据、没有内联脚本，JS gzip 不超过 380 KB；Nginx 配置加上 CSP 和安全头，并屏蔽内部路径（[ADR 0020](docs/adr/0020-production-build-guards-opus.md)）。
+- 变更：dev server 端口改为 3000，在 Java local 的 Origin 允许列表里；手机端增加历史会话入口，点击目标统一到 44 px；AI 娘小头像改用 112 px 裁切图；移除未使用的 `dayjs`。
+- 新增：Mock 场景面板，可逐一复现聊天、目录和账号的各种状态。mock 按 Java 规则模拟幂等 replay、会话版本、refresh 轮换和空结果不扣额度，数据全部虚构。
+- 测试：Vitest 268 项（覆盖率语句 82%、分支 75%），Playwright 端到端 58 项（桌面 + 手机，浅色和暗色 axe，规范 AC 10 键盘全流程）；CI 的 `web` 任务增加构建防护和产物检查。
+- 说明：本节点没有后端、迁移或 API 变更。需要后端确认的缺口见 [API 说明](docs/frontend-web/api-opus.md)，要连真实后端才能确认的项列在 [AC](docs/frontend-web/ac-opus.md) 最后一节。节点文档：[docs/frontend-web/](docs/frontend-web/spec-opus.md)。
+
 ## 2026-12-19 · 暗色主题与 AI 娘看板娘 · opus
 
 - 新增：暗色主题「夜港」。原型里写死的颜色全部改成语义 token，暗色只覆盖 token 的值，浅色效果不变。默认跟随系统设置，也可以在「我的 → 外观」里手动选，选择存在本机（[ADR 0012](docs/adr/0012-dark-theme-tokens-opus.md)）。

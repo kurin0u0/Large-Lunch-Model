@@ -47,7 +47,7 @@
 
 **前端**
 
-- [前端 UI/UX 设计规范 v0.4（Opus）](03-specs/frontend/frontend-ui-ux-spec-opus.md)
+- [前端 UI/UX 设计规范 v0.4（Opus）](03-specs/frontend/frontend-ui-ux-spec-opus.md)；实现在 [apps/web/](../apps/web/README.md)
 
 **接口**
 
@@ -66,6 +66,7 @@
 
 - [Claude Code 后端 CR（Opus）](04-reviews/backend-code-review-opus.md)、[Antigravity 后端 CR（Gemini Neon）](04-reviews/backend-code-review-neon.md)
 - [逐项验收结论（Astra）](backend-review/ac-astra.md)
+- [Codex React 前端 CR（Astra）](04-reviews/frontend-web-review-astra.md)、[Antigravity React 前端 CR（Gemini Neon）](04-reviews/frontend-web-review-neon.md)；处理结果见[评审处理记录（Opus）](frontend-web/review-resolution-opus.md)
 
 - [数据挖掘 V5 审阅（Astra）](04-reviews/data-mining-v5-review-astra.md)
 - [数据挖掘 V5 评审（Opus）](04-reviews/data-mining-v5-review-opus.md)
@@ -81,6 +82,7 @@
 - [后端双评审修复](backend-review/spec-astra.md) · [AC](backend-review/ac-astra.md) · [TDD](backend-review/tdd-astra.md) · [HLD](backend-review/hld-astra.md) · [LLD](backend-review/lld-astra.md) · [API](backend-review/api-astra.md)
 - [前端 UI/UX 设计](frontend-ui-ux/spec-opus.md) · [AC](frontend-ui-ux/ac-opus.md) · [TDD](frontend-ui-ux/tdd-opus.md) · [HLD](frontend-ui-ux/hld-opus.md) · [LLD](frontend-ui-ux/lld-opus.md) · [API](frontend-ui-ux/api-opus.md)
 - [暗色主题与 AI 娘看板娘](frontend-theme-persona/spec-opus.md) · [AC](frontend-theme-persona/ac-opus.md) · [TDD](frontend-theme-persona/tdd-opus.md) · [HLD](frontend-theme-persona/hld-opus.md) · [LLD](frontend-theme-persona/lld-opus.md) · [API](frontend-theme-persona/api-opus.md)
+- [React 前端应用](frontend-web/spec-opus.md) · [AC](frontend-web/ac-opus.md) · [TDD](frontend-web/tdd-opus.md) · [HLD](frontend-web/hld-opus.md) · [LLD](frontend-web/lld-opus.md) · [API](frontend-web/api-opus.md) · [评审处理记录](frontend-web/review-resolution-opus.md)
 - [ADR](adr/) · [CHANGELOG](../CHANGELOG.md) · [项目入口](../README.md)
 
 ## 新文档放哪里
