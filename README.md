@@ -4,22 +4,23 @@
 
 面向悉尼 CBD 及周边的门店和菜品目录，以可追溯的菜单事实支持预算内选餐，逐步扩展不同 Model、Persona 与 Skill。
 
-## 2026-12-19 · React 前端应用（Opus）
+## 2026-12-20 · React 前端应用（Opus）
 
 前端应用写好了，在 [apps/web/](apps/web/README.md)。目前先连 mock 数据，后端接口稳定后可以直接联调。
 
 - **页面**：首页、搜门店、搜菜品、门店详情、菜品详情、问 AI 娘、登录、注册、找回密码、我的，桌面和手机两种布局，浅色和暗色两种主题，五位 AI 娘可选，与 [规范 v0.4](docs/03-specs/frontend/frontend-ui-ux-spec-opus.md) 和原型一致。
 - **技术栈**：React 19、TypeScript、Rsbuild（字节 Rspack）、React Router 7、Ant Design 6、TanStack Query、Zustand、Axios、i18next，测试用 Vitest、React Testing Library、Playwright。选型理由见 [ADR 0015](docs/adr/0015-react-frontend-stack-opus.md)。
-- **安全**：登录 token 只放在内存里；收费的 AI 请求从不自动重发；界面不显示模型名。
-- **验证**：178 项单元与组件测试、32 项端到端测试（桌面 1280 与手机 390、无横向滚动、axe 无障碍、暗色首屏无闪烁、键盘走完整条流程），CI 新增 `web` 任务。
+- **评审**：合入前由 Codex 和 Antigravity 各做了一轮 CR，52 条意见全部处理，见[评审处理记录](docs/frontend-web/review-resolution-opus.md)。
+- **安全**：登录 token 只放在内存里，换账号会清掉上一个账号的内容；收费的 AI 请求从不自动重发，断线后只查原请求；生产构建缺 Turnstile site key 会直接失败，产物里没有 mock；Nginx 配置带 CSP。界面不显示模型名。
+- **验证**：268 项单元与组件测试、58 项端到端测试（桌面 1280 与手机 390、无横向滚动、浅色和暗色 axe 无障碍、暗色首屏无闪烁、键盘走完整条流程），CI 的 `web` 任务还检查生产构建和产物。要连真实后端才能确认的项列在 [AC](docs/frontend-web/ac-opus.md) 最后一节。
 
 试用：
 
 ```sh
-cd apps/web && pnpm install && pnpm dev:mock   # 打开 http://localhost:5173，账号 demo@example.com / lunch1234
+cd apps/web && pnpm install && pnpm dev:mock   # 打开 http://localhost:3000，账号 demo@example.com / lunch1234
 ```
 
-右下角的「Mock 场景」可以切换各种状态。本节点的文档有 [Spec](docs/frontend-web/spec-opus.md)、[AC](docs/frontend-web/ac-opus.md)、[TDD](docs/frontend-web/tdd-opus.md)、[HLD](docs/frontend-web/hld-opus.md)、[LLD](docs/frontend-web/lld-opus.md)、[ADR 0015–0017](docs/adr/)、[API 说明](docs/frontend-web/api-opus.md)（没有后端接口变更，列出了联调前要确认的缺口）和 [CHANGELOG](CHANGELOG.md)。
+右下角的「Mock 场景」可以切换各种状态。本节点的文档有 [Spec](docs/frontend-web/spec-opus.md)、[AC](docs/frontend-web/ac-opus.md)、[TDD](docs/frontend-web/tdd-opus.md)、[HLD](docs/frontend-web/hld-opus.md)、[LLD](docs/frontend-web/lld-opus.md)、[ADR 0015–0020](docs/adr/)、[API 说明](docs/frontend-web/api-opus.md)（没有后端接口变更，列出了联调前要确认的缺口）、[评审处理记录](docs/frontend-web/review-resolution-opus.md)和 [CHANGELOG](CHANGELOG.md)。
 
 ## 2026-12-19 · 暗色主题与 AI 娘看板娘（Opus）
 
