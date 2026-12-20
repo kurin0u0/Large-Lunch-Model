@@ -12,6 +12,8 @@
     "dev:mock": "cross-env PUBLIC_API_MOCK=true rsbuild dev",
     "build": "rsbuild build",
     "build:mock": "cross-env PUBLIC_API_MOCK=true rsbuild build",
+    "build:check": "cross-env PUBLIC_TURNSTILE_SITE_KEY=1x00000000000000000000AA rsbuild build",
+    "check:dist": "node scripts/check-dist.mjs",
     "preview": "rsbuild preview",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint . --max-warnings=0",
@@ -21,7 +23,7 @@
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "e2e": "playwright test",
-    "verify": "pnpm lint && pnpm format:check && pnpm typecheck && pnpm test:coverage && pnpm build"
+    "verify": "pnpm lint && pnpm format:check && pnpm typecheck && pnpm test:coverage && pnpm build:check && pnpm check:dist"
   },
   "msw": {
     "workerDirectory": [
@@ -32,7 +34,6 @@
     "@tanstack/react-query": "^5.108.9",
     "antd": "^6.7.4",
     "axios": "^1.22.0",
-    "dayjs": "^1.11.23",
     "i18next": "^27.2.15",
     "lucide-react": "^1.94.0",
     "react": "^19.3.1",

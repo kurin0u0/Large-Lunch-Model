@@ -356,8 +356,16 @@ jobs:
           pnpm typecheck
       - name: Unit and component tests with coverage
         run: pnpm test:coverage
-      - name: Production build (real API)
-        run: pnpm build
+      - name: Production build needs a Turnstile site key
+        run: |
+          if PUBLIC_TURNSTILE_SITE_KEY= pnpm build > /tmp/no-key.log 2>&1; then
+            echo "pnpm build without PUBLIC_TURNSTILE_SITE_KEY must fail"; exit 1
+          fi
+          grep -q PUBLIC_TURNSTILE_SITE_KEY /tmp/no-key.log
+      - name: Production build (real API, Cloudflare test site key) and artifact check
+        run: |
+          pnpm build:check
+          pnpm check:dist
       - name: Install Playwright Chromium
         run: pnpm exec playwright install --with-deps chromium
       - name: End-to-end (builds the mock bundle, desktop + phone)

@@ -8,24 +8,8 @@
       content="悉尼 Kingsford / Kensington 午餐目录与 AI 选餐。每个价格都带来源和更新时间。"
     />
     <title>百模百味 · Large Lunch Model</title>
-    <!-- 规范 §2.5 T-3：首屏渲染前同步设置主题，避免浅色闪烁 -->
-    <script>
-      (function () {
-        var pref = 'system';
-        try {
-          var raw = localStorage.getItem('llm-theme');
-          if (raw === 'light' || raw === 'dark' || raw === 'system') pref = raw;
-        } catch (e) {}
-        var dark =
-          pref === 'dark' ||
-          (pref === 'system' &&
-            window.matchMedia &&
-            window.matchMedia('(prefers-color-scheme: dark)').matches);
-        var root = document.documentElement;
-        root.setAttribute('data-theme', dark ? 'dark' : 'light');
-        root.style.colorScheme = dark ? 'dark' : 'light';
-      })();
-    </script>
+    <!-- 规范 §2.5 T-3：首屏渲染前同步设置主题（外部同源脚本，CSP 不需要 'unsafe-inline'） -->
+    <script src="/theme-init.js"></script>
   </head>
   <body>
     <div id="root"></div>
