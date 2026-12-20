@@ -13,7 +13,10 @@ interface Props {
 const BUDGET_MIN = 8;
 const BUDGET_MAX = 40;
 
-/** 搜索筛选（规范 §5.2）：区域、门店类型、菜系、菜品小计上限、排除食材、忌口模式、只看营业。 */
+/**
+ * 搜索筛选（规范 §5.2）：区域、门店类型、菜系、菜品小计上限、排除食材、不吃的肉类 / 海鲜、
+ * 忌口模式、只看营业。可选项只列 /taxonomy 返回的值。
+ */
 export function FilterPanel({ value, onChange }: Props) {
   const { t } = useTranslation();
   const tax = useTaxonomy();
@@ -83,6 +86,13 @@ export function FilterPanel({ value, onChange }: Props) {
         tax.data?.allergens ?? [],
         value.allergens,
         'allergens',
+        allergenLabel,
+      )}
+      {group(
+        t('search.excludeProteins'),
+        tax.data?.proteins ?? [],
+        value.proteins,
+        'proteins',
         allergenLabel,
       )}
       <h4 id={`${uid}-am`}>{t('search.allergenMode')}</h4>

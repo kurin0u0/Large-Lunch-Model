@@ -16,6 +16,7 @@ export function isAgentKey(v: string): v is AgentKey {
 /** 立绘路径：public/persona/<agent>/{full,idle,thinking,speaking,error}.webp */
 export function mascotSrc(agent: AgentKey, state: MascotState, kind: MascotKind): string {
   if (kind === 'full') return `/persona/${agent}/full.webp`;
-  if (kind === 'avatar') return `/persona/${agent}/idle.webp`;
+  // 圆形小头像用 112px 裁切图（约 4KB），不再拿 640px 半身像缩小显示（P3-02）
+  if (kind === 'avatar') return `/persona/${agent}/avatar.webp`;
   return `/persona/${agent}/${state}.webp`;
 }

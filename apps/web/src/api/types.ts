@@ -17,8 +17,11 @@ export interface Money {
   currency: string;
 }
 
+/** Java CatalogService.fees：配送费可能已知；服务费、小额订单费目前恒为未知（amount=null） */
+export type FeeType = 'DELIVERY_FEE' | 'SERVICE_FEE' | 'SMALL_ORDER_FEE';
+
 export interface Fee {
-  type: string;
+  type: FeeType | string;
   amount: Money | null;
   observedAt?: string | null;
 }
@@ -84,15 +87,24 @@ export interface RestaurantVO {
   sample?: ItemVO | null;
 }
 
+/**
+ * CatalogValidation：allergen_* 取 CONFIRMED_PRESENT / LIKELY_PRESENT / UNKNOWN / CONFIRMED_ABSENT；
+ * protein_* 取 PRESENT / LIKELY_PRESENT / UNKNOWN（人工核实可为 CONFIRMED_ABSENT）；
+ * cert_* 另有 OPTION_AVAILABLE。是否人工核实只看 verifiedAttributes。
+ */
 export type FacetValue =
   | 'CONFIRMED_PRESENT'
   | 'PRESENT'
   | 'LIKELY_PRESENT'
   | 'CONFIRMED_ABSENT'
-  | 'ABSENT'
   | 'OPTION_AVAILABLE'
   | 'UNKNOWN'
   | string;
+
+/** CatalogValidation：价格状态、价格条件、证据来源 */
+export type PriceStatus = 'VALID' | 'ZERO_REQUIRES_OPTIONS' | 'UNPRICED' | 'OBSCURED_IN_IMAGE';
+export type PriceCondition =
+  'STANDARD' | 'BEFORE_4PM' | 'AFTER_4PM' | 'GUEST' | 'MEMBER_ONLY' | 'PROMO' | 'UNKNOWN';
 
 export interface ItemVO {
   priceId: string;
@@ -111,9 +123,11 @@ export interface ItemVO {
   mode: Mode | string;
   channel: string;
   price: Money | null;
-  priceStatus: string;
-  priceCondition: string;
-  evidence: string;
+  priceStatus: PriceStatus | string;
+  priceCondition: PriceCondition | string;
+  /** OBSERVED 实际观测；INFERRED 照片推断（不显示价格、不进预算） */
+  evidence: 'OBSERVED' | 'INFERRED' | string;
+  /** FRESH / STALE / UNKNOWN（堂食 7 天、外卖 24 小时内为 FRESH） */
   freshness: string;
   observedAt?: string | null;
   budgetScope?: string;
@@ -130,7 +144,7 @@ export interface Page<T> {
   items: T[];
   cursor?: string | null;
   emptyReason?: EmptyReason | string | null;
-  /** mock 与后续后端可返回总数；缺省时界面只显示已加载数量 */
+  /** Java 目前不返回总数（见 API 说明缺口）；缺省时界面只显示已加载数量 */
   total?: number | null;
 }
 
@@ -164,6 +178,11 @@ export interface Conversation {
   expiresAt: string;
 }
 
+/**
+ * Java RecommendationService.execute 组装的 result。variantLabel / observedAt / distanceMeters
+ * Java 目前不返回（API 说明 §3 缺口），前端按可选处理：缺失时显示规格 key 与“观测时间未知”。
+ * `model` 字段即使存在也不展示（ADR 0014）。
+ */
 export interface RecommendationResult {
   priceId?: string;
   dishId?: string;
@@ -174,6 +193,7 @@ export interface RecommendationResult {
   dishName?: string;
   mode?: string;
   channel?: string;
+  catalogRevision?: number;
   quantity?: number;
   warnings?: string[];
   verificationRevision?: number;
@@ -217,5 +237,7 @@ export interface ChatConditions {
   /** 菜品小计上限（AUD，两位小数字符串）。推荐接口必须带 budget */
   budget: string;
   allergens: string[];
+  /** 不吃的肉类 / 海鲜（Java excludeProteins：pork、beef、chicken、lamb_goat、seafood、other_poultry） */
+  excludeProteins: string[];
   allergenMode: AllergenMode;
 }

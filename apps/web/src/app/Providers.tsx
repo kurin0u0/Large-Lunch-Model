@@ -5,8 +5,10 @@ import zhCN from 'antd/locale/zh_CN';
 import { I18nextProvider } from 'react-i18next';
 import i18n from '@/i18n';
 import { refreshSession } from '@/api/http';
-import { listenLogout } from '@/features/auth/sessionActions';
+import { retryPendingLogout, watchSession } from '@/features/auth/sessionActions';
+import { useReducedMotion } from '@/features/theme/useReducedMotion';
 import { useThemeSync } from '@/features/theme/useThemeSync';
+import { isLogoutPending } from '@/stores/logoutPending';
 import { useSession } from '@/stores/session';
 import { createQueryClient } from './queryClient';
 
@@ -30,6 +32,8 @@ const TOKENS = {
 
 function ThemedAntd({ children }: { children: ReactNode }) {
   const resolved = useThemeSync();
+  // 规范 A-5：prefers-reduced-motion 下关闭 antd 动画（CSS 动画由 app.css 的媒体查询关闭）
+  const reduced = useReducedMotion();
   return (
     <ConfigProvider
       locale={zhCN}
@@ -40,7 +44,7 @@ function ThemedAntd({ children }: { children: ReactNode }) {
           borderRadius: 14,
           fontFamily: "'Noto Sans SC','PingFang SC','Microsoft YaHei',system-ui,sans-serif",
           fontSize: 15,
-          motion: true,
+          motion: !reduced,
         },
       }}
     >
@@ -49,11 +53,22 @@ function ThemedAntd({ children }: { children: ReactNode }) {
   );
 }
 
-/** 页面加载或新开 tab：静默 refresh 换内存 Access Token；同时监听其他 tab 的退出广播 */
+/**
+ * 页面加载或新开 tab：静默 refresh 换内存 Access Token；上次退出没送达时先补发退出、保持未登录。
+ * 同时协调同源其他 tab 的登录、退出和身份变化（ADR 0018）。
+ */
 function SessionBootstrap({ client }: { client: QueryClient }) {
   useEffect(() => {
-    if (useSession.getState().status === 'unknown') void refreshSession();
-    return listenLogout(client);
+    const stop = watchSession(client);
+    if (useSession.getState().status === 'unknown') {
+      if (isLogoutPending()) {
+        useSession.getState().clear();
+        void retryPendingLogout();
+      } else {
+        void refreshSession();
+      }
+    }
+    return stop;
   }, [client]);
   return null;
 }

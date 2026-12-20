@@ -3,9 +3,12 @@ import type { AiUsage, Profile, TokenVO } from './types';
 
 export type CodePurpose = 'REGISTER' | 'RESET_PASSWORD' | 'VERIFY_EMAIL';
 
+/** Java `ApiResult<Void>` 的 data 恒为 null；成功与否只看 HTTP 状态与 code */
+type Void = null;
+
 export const authApi = {
   sendCode: (email: string, purpose: CodePurpose, turnstileToken: string) =>
-    post<boolean>(
+    post<Void>(
       '/auth/email-codes',
       { email, purpose, turnstileToken },
       { skipAuth: purpose !== 'VERIFY_EMAIL' },
@@ -19,9 +22,9 @@ export const authApi = {
     password: string;
     code: string;
     turnstileToken: string;
-  }) => post<boolean>('/auth/password/reset', body, { skipAuth: true }),
-  verifyEmail: (code: string) => post<boolean>('/auth/email/verify', { code }),
-  logout: () => post<boolean>('/auth/logout', undefined, { skipAuth: true }),
+  }) => post<Void>('/auth/password/reset', body, { skipAuth: true }),
+  verifyEmail: (code: string) => post<Void>('/auth/email/verify', { code }),
+  logout: () => post<Void>('/auth/logout', undefined, { skipAuth: true }),
   me: () => get<Profile>('/me'),
   usage: () => get<AiUsage>('/me/ai-usage'),
 };

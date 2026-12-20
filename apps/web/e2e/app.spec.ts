@@ -4,13 +4,25 @@ import { expect, test, type Page } from '@playwright/test';
 const PAGES = [
   '/',
   '/search?tab=dishes',
+  '/search?tab=restaurants',
   '/restaurants/menya-kaze',
   '/menu-items/shoyu-ramen',
   '/chat',
   '/login',
   '/register',
+  '/forgot-password',
   '/account',
 ];
+
+async function seriousAxeViolations(page: Page) {
+  const axe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa'])
+    .exclude('.mock-panel')
+    .analyze();
+  return axe.violations
+    .filter((v) => v.impact === 'serious' || v.impact === 'critical')
+    .map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`);
+}
 
 async function noHorizontalScroll(page: Page) {
   const overflow = await page.evaluate(
@@ -27,24 +39,54 @@ test.describe('所有页面', () => {
       await page.waitForLoadState('networkidle');
       await noHorizontalScroll(page);
       await expect(page.locator('body')).not.toContainText(/模型[:：]/);
-      const axe = await new AxeBuilder({ page })
-        .withTags(['wcag2a', 'wcag2aa'])
-        .exclude('.mock-panel')
-        .analyze();
-      const serious = axe.violations.filter(
-        (v) => v.impact === 'serious' || v.impact === 'critical',
-      );
-      expect(
-        serious.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).join(', ')}`),
-      ).toEqual([]);
+      expect(await seriousAxeViolations(page)).toEqual([]);
+    });
+
+    // 暗色单独扫一遍（对比度在两套配色下分别计算，P2-12）
+    test(`${path}：暗色无严重无障碍问题`, async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem('llm-theme', 'dark'));
+      await page.goto(path);
+      await expect(page.locator('main')).toBeVisible();
+      await page.waitForLoadState('networkidle');
+      expect(await page.evaluate(() => document.documentElement.dataset.theme)).toBe('dark');
+      expect(await seriousAxeViolations(page)).toEqual([]);
     });
   }
 });
 
-test('暗色：首屏无闪烁（首帧前已设置 data-theme）', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('llm-theme', 'dark'));
-  await page.goto('/', { waitUntil: 'commit' });
-  const theme = await page.evaluate(() => document.documentElement.dataset.theme);
+test('手机：聊天页能看到历史会话入口和状态朗读区', async ({ page, isMobile }) => {
+  test.skip(!isMobile, '只看手机布局');
+  await page.goto('/login');
+  await page.getByLabel('邮箱').fill('demo@example.com');
+  await page.getByLabel('密码').fill('lunch1234');
+  await page.getByLabel('密码').press('Enter');
+  await expect(page).not.toHaveURL(/\/login/);
+  await page.goto('/chat');
+  const hist = page.locator('details.mobile-hist');
+  await expect(hist).toBeVisible();
+  await hist.locator('summary').click();
+  await expect(hist.getByRole('link', { name: /不想吃辣/ })).toBeVisible();
+  // 侧栏在手机上隐藏，但统一的 aria-live 状态区仍在可访问树里
+  await expect(page.getByTestId('state-line')).toHaveAttribute('aria-live', 'polite');
+  const box = await hist.locator('summary').boundingBox();
+  expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+});
+
+test('暗色：首屏无闪烁（body 出现之前已设置 data-theme）', async ({ page }) => {
+  // 记下解析器创建 <body> 那一刻的主题：head 里的同步脚本 /theme-init.js 必须已经执行
+  await page.addInitScript(() => {
+    localStorage.setItem('llm-theme', 'dark');
+    const w = window as unknown as { __themeAtBody?: string };
+    new MutationObserver((_, obs) => {
+      if (!document.body) return;
+      w.__themeAtBody = document.documentElement.dataset.theme ?? 'unset';
+      obs.disconnect();
+    }).observe(document, { childList: true, subtree: true });
+  });
+  await page.goto('/');
+  const theme = await page.evaluate(
+    () => (window as unknown as { __themeAtBody?: string }).__themeAtBody,
+  );
   expect(theme).toBe('dark');
   await expect(page.locator('main')).toBeVisible();
   const canvas = await page.evaluate(() =>
@@ -145,9 +187,9 @@ test('AC 10 键盘流程：切换模式 → 搜索 → 门店 → 菜品 → 返
   await page.keyboard.press('ArrowLeft');
   await expect(page.getByRole('radio', { name: '堂食' }).first()).toBeChecked();
 
-  // 搜索
+  // 搜索：Java 的门店关键词只匹配门店名，这里用店名搜（P2-12）
   await page.locator('#home-q').focus();
-  await page.keyboard.type('ramen');
+  await page.keyboard.type('Menya');
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL(/\/search/);
 

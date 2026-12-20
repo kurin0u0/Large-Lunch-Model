@@ -19,8 +19,24 @@ describe('SSE 解析', () => {
       { event: 'x', data: '1\n2' },
     ]);
   });
-  it('没有 event 字段时为 message；流末尾未空行也分发', () => {
-    expect(collect(['data: hi'])).toEqual([{ event: 'message', data: 'hi' }]);
+  it('没有 event 字段时为 message', () => {
+    expect(collect(['data: hi\n\n'])).toEqual([{ event: 'message', data: 'hi' }]);
+  });
+  it('流在事件中途结束：不完整的事件不分发（WHATWG），交给调用方查原请求', () => {
+    expect(collect(['event: done\ndata: {"a":1}'])).toEqual([]);
+    expect(collect(['event: done\ndata: {"a":1}\r'])).toEqual([]);
+  });
+  it('CRLF 在任意字符边界被切开都得到同样的结果（P2-05）', () => {
+    const full =
+      'event: result\r\ndata: {"request_id":"r","seq":1,"data":{}}\r\n\r\n' +
+      ': hb\r\n\r\nevent: done\r\ndata: {"request_id":"r","seq":2,"data":{}}\r\n\r\n';
+    const expected = collect([full]);
+    expect(expected.map((m) => m.event)).toEqual(['result', 'done']);
+    for (let i = 1; i < full.length; i++) {
+      expect(collect([full.slice(0, i), full.slice(i)])).toEqual(expected);
+    }
+    // 逐字符输入
+    expect(collect([...full])).toEqual(expected);
   });
   it('只有 event 没有 data 不分发', () => {
     expect(collect(['event: x\n\n'])).toEqual([]);

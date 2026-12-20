@@ -22,6 +22,8 @@ export function Mascot({ agent, state = 'idle', kind, className }: Props) {
       data-state={kind === 'full' ? 'idle' : state}
       data-kind={kind}
       decoding="async"
+      // 全身像在首屏，立即加载；半身像和头像可能在手机端被隐藏的侧栏里，延迟到可见时再加载（P3-02）
+      loading={kind === 'full' ? 'eager' : 'lazy'}
       draggable={false}
     />
   );

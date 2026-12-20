@@ -39,13 +39,16 @@ export function ConditionDialog({ open, value, onCancel, onConfirm }: Props) {
   };
 
   const allergens = tax.data?.allergens ?? ['peanut', 'crustacea', 'fish', 'gluten'];
+  const proteins = tax.data?.proteins ?? ['pork', 'beef', 'chicken', 'lamb_goat', 'seafood'];
+  const toggle = (list: string[], k: string) =>
+    list.includes(k) ? list.filter((x) => x !== k) : [...list, k];
 
   return (
     <Modal
       open={open}
       title={<span id={`${uid}-title`}>{t('chat.dialog.title')}</span>}
       onCancel={onCancel}
-      maskClosable
+      mask={{ closable: true }}
       keyboard
       destroyOnHidden
       afterOpenChange={(o) => {
@@ -125,16 +128,24 @@ export function ConditionDialog({ open, value, onCancel, onConfirm }: Props) {
               <input
                 type="checkbox"
                 checked={draft.allergens.includes(a)}
-                onChange={() =>
-                  setDraft({
-                    ...draft,
-                    allergens: draft.allergens.includes(a)
-                      ? draft.allergens.filter((x) => x !== a)
-                      : [...draft.allergens, a],
-                  })
-                }
+                onChange={() => setDraft({ ...draft, allergens: toggle(draft.allergens, a) })}
               />
               {allergenLabel(a)}
+            </label>
+          ))}
+        </fieldset>
+        <fieldset>
+          <legend>{t('chat.dialog.excludeProteins')}</legend>
+          {proteins.map((p) => (
+            <label key={p}>
+              <input
+                type="checkbox"
+                checked={draft.excludeProteins.includes(p)}
+                onChange={() =>
+                  setDraft({ ...draft, excludeProteins: toggle(draft.excludeProteins, p) })
+                }
+              />
+              {allergenLabel(p)}
             </label>
           ))}
         </fieldset>

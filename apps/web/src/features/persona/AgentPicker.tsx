@@ -1,7 +1,7 @@
 import { useId } from 'react';
 import { useTranslation } from 'react-i18next';
 import { usePrefs } from '@/stores/prefs';
-import { AGENT_KEYS } from './agents';
+import { AGENT_KEYS, mascotSrc } from './agents';
 
 /** AI 娘头像组：radio group，选择存本机 llm-agent，不上传（规范 §3.5）。 */
 export function AgentPicker({ labelledBy, label }: { labelledBy?: string; label?: string }) {
@@ -26,7 +26,15 @@ export function AgentPicker({ labelledBy, label }: { labelledBy?: string; label?
             onChange={() => setAgent(key)}
             aria-label={t(`persona.agents.${key}.name`)}
           />
-          <img src={`/persona/${key}/idle.webp`} alt="" aria-hidden="true" />
+          <img
+            src={mascotSrc(key, 'idle', 'avatar')}
+            alt=""
+            aria-hidden="true"
+            width={40}
+            height={40}
+            loading="lazy"
+            decoding="async"
+          />
         </label>
       ))}
     </span>

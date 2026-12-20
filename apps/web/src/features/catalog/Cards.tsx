@@ -1,7 +1,8 @@
+import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import type { ItemVO, Mode, RestaurantVO } from '@/api/types';
-import { classifyFacets, isPriceKnown, unknownKeys } from '@/lib/facets';
+import { classifyFacets, facetStatus, isPriceKnown, type FacetEntry } from '@/lib/facets';
 import {
   allergenLabel,
   areaLabel,
@@ -13,6 +14,7 @@ import {
 import { formatDistance, formatMoney } from '@/lib/money';
 import { formatDate } from '@/lib/time';
 import { useNow } from '@/lib/useCountdown';
+import { dishLink, hasExclusions, type Exclusions } from './links';
 
 /** 价格：已知用主色，未知用 ink-2 粗体“价格未知”，不显示 0（规范 P2、§5.3） */
 export function Price({ item, suffix }: { item: ItemVO; suffix?: string }) {
@@ -22,32 +24,47 @@ export function Price({ item, suffix }: { item: ItemVO; suffix?: string }) {
   return <span className="price">{suffix ? `${text} ${suffix}` : text}</span>;
 }
 
-/** 已选排除项在该规格上的状态 chip */
-export function AllergenChips({ item, selected }: { item: ItemVO; selected?: string[] }) {
+interface Chip {
+  cls: 'ok' | 'maybe' | 'unk';
+  text: string;
+  key: string;
+}
+
+function chipFor(e: FacetEntry, t: TFunction): Chip {
+  const name = allergenLabel(e.key);
+  if (e.bucket === 'verified' && e.present === false)
+    return { cls: 'ok', text: t('status.absentVerified', { name }), key: e.attr };
+  if (e.bucket === 'verified')
+    return { cls: 'maybe', text: t('status.containsVerified', { name }), key: e.attr };
+  if (e.bucket === 'maybe') return { cls: 'maybe', text: t('status.maybe', { name }), key: e.attr };
+  if (e.present === false)
+    return { cls: 'unk', text: t('status.absentUnverified', { name }), key: e.attr };
+  return { cls: 'unk', text: t('status.unknownItem', { name }), key: e.attr };
+}
+
+/**
+ * 该规格上的过敏原 / 肉类状态 chip。
+ * - 选了排除项：每一项都显示（含“未知”），不截断（规范 §5.2、P2-01）；
+ * - 没选：只提示含 / 可能含 / 已核实不含，最多 4 个。
+ */
+export function AllergenChips({ item, exclude }: { item: ItemVO; exclude?: Exclusions }) {
   const { t } = useTranslation();
-  const entries = classifyFacets(item);
-  const unknown = new Set(unknownKeys(item.warnings));
-  const chips: { cls: string; text: string; key: string }[] = [];
-  for (const e of entries) {
-    if (selected && selected.length && !selected.includes(e.key)) continue;
-    const name = allergenLabel(e.key);
-    if (e.bucket === 'verified' && e.present === false)
-      chips.push({ cls: 'ok', text: t('status.absentVerified', { name }), key: e.attr });
-    else if (e.bucket === 'verified' && e.present)
-      chips.push({ cls: 'ok', text: t('status.containsVerified', { name }), key: e.attr });
-    else if (e.bucket === 'maybe')
-      chips.push({ cls: 'maybe', text: t('status.maybe', { name }), key: e.attr });
+  let chips: Chip[];
+  if (hasExclusions(exclude)) {
+    chips = [
+      ...exclude.allergens.map((k) => chipFor(facetStatus(item, 'allergen', k), t)),
+      ...exclude.proteins.map((k) => chipFor(facetStatus(item, 'protein', k), t)),
+    ];
+  } else {
+    chips = classifyFacets(item)
+      .filter((e) => e.bucket !== 'unknown')
+      .map((e) => chipFor(e, t))
+      .slice(0, 4);
   }
-  for (const k of unknown)
-    chips.push({
-      cls: 'unk',
-      text: t('status.unknownItem', { name: allergenLabel(k) }),
-      key: `u-${k}`,
-    });
   if (!chips.length) return null;
   return (
     <>
-      {chips.slice(0, 4).map((c) => (
+      {chips.map((c) => (
         <span key={c.key} className={`st ${c.cls}`}>
           {c.text}
         </span>
@@ -63,11 +80,11 @@ function thumbChar(name: string, zh?: string | null) {
 export function RestaurantCard({
   r,
   mode,
-  selected,
+  exclude,
 }: {
   r: RestaurantVO;
   mode: Mode;
-  selected: string[];
+  exclude: Exclusions;
 }) {
   const { t } = useTranslation();
   const p = r.profile;
@@ -83,7 +100,7 @@ export function RestaurantCard({
       <div>
         <h3 id={`r-${p.restaurantId}`}>
           {p.name}{' '}
-          {p.nameZh && (
+          {p.nameZh && p.nameZh !== p.name && (
             <span className="muted" style={{ fontWeight: 400 }}>
               {p.nameZh}
             </span>
@@ -111,7 +128,7 @@ export function RestaurantCard({
           <div className="match">
             {t('search.matchCount', { count: r.matchCount })} <b>{sample.dishName}</b>{' '}
             {sample.variantLabel} <Price item={sample} />{' '}
-            <AllergenChips item={sample} selected={selected} />
+            <AllergenChips item={sample} exclude={exclude} />
           </div>
         )}
         <div className="src" style={{ marginTop: 6 }}>
@@ -137,24 +154,23 @@ export function RestaurantCard({
   );
 }
 
-export function DishCard({ item, selected }: { item: ItemVO; selected: string[] }) {
+export function DishCard({ item, exclude }: { item: ItemVO; exclude: Exclusions }) {
   const { t } = useTranslation();
   const dist = formatDistance(item.distanceMeters);
+  const meta = [
+    item.nameZh && item.nameZh !== item.dishName ? item.nameZh : null,
+    item.variantLabel ?? item.variantKey,
+    modeLabel(item.mode),
+  ].filter(Boolean);
   return (
     <article className="card dcard" aria-labelledby={`d-${item.priceId}`}>
       <div className="top">
         <h3 id={`d-${item.priceId}`}>{item.dishName}</h3>
         <Price item={item} />
       </div>
-      <div className="muted">
-        {t('search.dishMeta', {
-          zh: item.nameZh ?? item.dishName,
-          variant: item.variantLabel ?? item.variantKey,
-          channel: modeLabel(item.mode),
-        })}
-      </div>
+      <div className="muted">{meta.join(' · ')}</div>
       <div className="meta">
-        <AllergenChips item={item} selected={selected} />
+        <AllergenChips item={item} exclude={exclude} />
       </div>
       <div className="src">
         {t('search.dishSrc', {
@@ -167,7 +183,7 @@ export function DishCard({ item, selected }: { item: ItemVO; selected: string[] 
       <div className="acts">
         <Link
           className="btn sm primary"
-          to={`/menu-items/${encodeURIComponent(item.dishId)}`}
+          to={dishLink(item.dishId, item.priceId)}
           aria-label={`${t('search.viewDish')} ${item.dishName}`}
         >
           {t('search.viewDish')}

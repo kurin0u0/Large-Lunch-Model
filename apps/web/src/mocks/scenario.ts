@@ -38,6 +38,9 @@ export const CHAT_SCENARIOS = [
   'invalid',
   'botunavailable',
   'toolarge',
+  // 流在中途断开：dropped 后台照常完成（查状态能拿到结果）；lost 一直没有终态
+  'dropped',
+  'lost',
 ] as const;
 export const AUTH_SCENARIOS = [
   'normal',

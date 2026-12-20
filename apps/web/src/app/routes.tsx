@@ -1,4 +1,5 @@
 import { lazy, Suspense, type ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Outlet, type RouteObject } from 'react-router';
 import { AppShell } from '@/components/AppShell';
 import { NotFoundPage } from '@/components/NotFoundPage';
@@ -35,18 +36,17 @@ const ForgotPasswordPage = lazy(() =>
   import('@/features/auth/AuthPages').then((m) => ({ default: m.ForgotPasswordPage })),
 );
 
-function Page({ children }: { children: ReactNode }) {
+function PageFallback() {
+  const { t } = useTranslation();
   return (
-    <Suspense
-      fallback={
-        <p className="src wrap" role="status">
-          正在加载……
-        </p>
-      }
-    >
-      {children}
-    </Suspense>
+    <p className="src wrap" role="status">
+      {t('common.loading')}
+    </p>
   );
+}
+
+function Page({ children }: { children: ReactNode }) {
+  return <Suspense fallback={<PageFallback />}>{children}</Suspense>;
 }
 
 function Layout() {

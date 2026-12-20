@@ -34,16 +34,21 @@ export function createSseParser(onMessage: (m: SseMessage) => void) {
       buffer += chunk;
       let idx: number;
       while ((idx = buffer.search(/\r\n|\r|\n/)) !== -1) {
+        // chunk 恰好以 CR 结尾：可能是被拆开的 CRLF，等下一块到了再决定（P2-05 / P3-1）
+        if (buffer[idx] === '\r' && idx === buffer.length - 1) break;
         const l = buffer.slice(0, idx);
         const sep = buffer[idx] === '\r' && buffer[idx + 1] === '\n' ? 2 : 1;
         buffer = buffer.slice(idx + sep);
         line(l);
       }
     },
+    /** 流结束：剩下的 CR 按行尾处理；没有以空行结束的事件按规范丢弃 */
     end() {
+      if (buffer.endsWith('\r')) buffer = buffer.slice(0, -1);
       if (buffer) line(buffer);
       buffer = '';
-      dispatch();
+      event = '';
+      data = [];
     },
   };
 }

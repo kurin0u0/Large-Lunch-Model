@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
 import { Drawer } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router';
@@ -97,6 +97,11 @@ export function SearchPage() {
       label: t('search.chipExclude', { name: allergenLabel(a), mode: modeShort }),
       remove: () => apply({ ...filters, allergens: filters.allergens.filter((x) => x !== a) }),
     })),
+    ...filters.proteins.map((a) => ({
+      key: `p-${a}`,
+      label: t('search.chipExcludeProtein', { name: allergenLabel(a), mode: modeShort }),
+      remove: () => apply({ ...filters, proteins: filters.proteins.filter((x) => x !== a) }),
+    })),
     ...(filters.openOnly
       ? [
           {
@@ -110,6 +115,21 @@ export function SearchPage() {
   const condText = [modeLabel(mode), ...applied.map((a) => a.label)].join(' · ');
 
   const setTab = (tab: Kind) => apply({ ...filters, tab });
+  const exclude = { allergens: filters.allergens, proteins: filters.proteins };
+  // tablist 键盘交互：左右方向键切换并聚焦，Home / End 到首尾（WAI-ARIA Tabs，P2-10）
+  const onTabKey = (e: KeyboardEvent<HTMLButtonElement>) => {
+    const order: Kind[] = ['restaurants', 'dishes'];
+    const i = order.indexOf(filters.tab);
+    let next: Kind | null = null;
+    if (e.key === 'ArrowRight') next = order[(i + 1) % order.length] ?? null;
+    else if (e.key === 'ArrowLeft') next = order[(i + order.length - 1) % order.length] ?? null;
+    else if (e.key === 'Home') next = order[0] ?? null;
+    else if (e.key === 'End') next = order[order.length - 1] ?? null;
+    if (!next) return;
+    e.preventDefault();
+    setTab(next);
+    document.getElementById(`tab-${next}`)?.focus();
+  };
   const rCount = countLabel(
     restaurants.total,
     restaurants.items.length,
@@ -224,17 +244,12 @@ export function SearchPage() {
     const list =
       filters.tab === 'restaurants' ? (
         (items as RestaurantVO[]).map((r) => (
-          <RestaurantCard
-            key={r.profile.restaurantId}
-            r={r}
-            mode={mode}
-            selected={filters.allergens}
-          />
+          <RestaurantCard key={r.profile.restaurantId} r={r} mode={mode} exclude={exclude} />
         ))
       ) : (
         <div className="dish-grid">
           {(items as ItemVO[]).map((i) => (
-            <DishCard key={i.priceId} item={i} selected={filters.allergens} />
+            <DishCard key={i.priceId} item={i} exclude={exclude} />
           ))}
         </div>
       );
@@ -281,6 +296,8 @@ export function SearchPage() {
           id="tab-restaurants"
           aria-selected={filters.tab === 'restaurants'}
           aria-controls="search-panel"
+          tabIndex={filters.tab === 'restaurants' ? 0 : -1}
+          onKeyDown={onTabKey}
           onClick={() => setTab('restaurants')}
         >
           {t('search.tabCount', { label: t('search.tabRestaurants'), count: rCount })}
@@ -291,6 +308,8 @@ export function SearchPage() {
           id="tab-dishes"
           aria-selected={filters.tab === 'dishes'}
           aria-controls="search-panel"
+          tabIndex={filters.tab === 'dishes' ? 0 : -1}
+          onKeyDown={onTabKey}
           onClick={() => setTab('dishes')}
         >
           {t('search.tabCount', { label: t('search.tabDishes'), count: dCount })}
@@ -354,7 +373,10 @@ export function SearchPage() {
           </div>
         }
       >
-        <FilterPanel value={draft} onChange={setDraft} />
+        {/* 与桌面侧栏共用 .filters 样式（点击目标 ≥ 44px） */}
+        <div className="filters drawer-filters">
+          <FilterPanel value={draft} onChange={setDraft} />
+        </div>
       </Drawer>
     </div>
   );

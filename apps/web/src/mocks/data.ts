@@ -22,10 +22,27 @@ interface DishSeed {
     dine?: string | null;
     delivery?: string | null;
     condition?: string;
+    /** OBSERVED（默认）或 INFERRED（照片推断） */
     evidence?: string;
+    /** 默认 VALID；也可以是 UNPRICED / OBSCURED_IN_IMAGE / ZERO_REQUIRES_OPTIONS */
     priceStatus?: string;
+    /** 该规格自己的过敏原结论（人工核实按规格记录，P0-04） */
+    facets?: Record<string, string>;
+    verified?: string[];
   }[];
 }
+
+/** 每家店菜单的观测天数：堂食 7 天内算新鲜（Java CatalogMapper），Phở Kensington 故意超期 */
+const MENU_DAYS: Record<string, number> = {
+  'menya-kaze': 3,
+  'donburi-ya': 5,
+  'little-sushi': 2,
+  'lanzhou-house': 4,
+  'pho-kensington': 10,
+};
+const DELIVERY_DAYS = 0.3;
+const maps = (q: string) =>
+  `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}`;
 
 export const restaurantsSeed: RestaurantVO[] = [
   {
@@ -40,7 +57,7 @@ export const restaurantsSeed: RestaurantVO[] = [
       dineIn: true,
       delivery: true,
       deliveryUrl: 'https://www.ubereats.com/au/store/example-menya-kaze',
-      mapsUrl: 'https://maps.google.com/?q=Menya+Kaze+Kingsford',
+      mapsUrl: maps('Menya Kaze Kingsford'),
       deliveryFee: null,
       observedAt: ago(21),
     },
@@ -75,8 +92,8 @@ export const restaurantsSeed: RestaurantVO[] = [
       cuisine: 'JAPANESE',
       venueType: 'restaurant',
       dineIn: true,
-      delivery: null,
-      mapsUrl: 'https://maps.google.com/?q=Donburi+Ya',
+      delivery: false,
+      mapsUrl: maps('Donburi Ya Kingsford'),
       observedAt: ago(9),
     },
     distanceMeters: 700,
@@ -97,7 +114,7 @@ export const restaurantsSeed: RestaurantVO[] = [
       dineIn: true,
       delivery: true,
       deliveryUrl: 'https://www.ubereats.com/au/store/example-little-sushi',
-      mapsUrl: 'https://maps.google.com/?q=Little+Sushi+Bar',
+      mapsUrl: maps('Little Sushi Bar Kingsford'),
       deliveryFee: '4.99',
       feeObservedAt: ago(0.2),
       observedAt: ago(17),
@@ -124,7 +141,7 @@ export const restaurantsSeed: RestaurantVO[] = [
       dineIn: true,
       delivery: true,
       deliveryUrl: 'https://www.ubereats.com/au/store/example-lanzhou',
-      mapsUrl: 'https://maps.google.com/?q=Lan+Zhou+Noodle+House',
+      mapsUrl: maps('Lan Zhou Noodle House Kingsford'),
       observedAt: ago(9),
     },
     distanceMeters: 900,
@@ -144,7 +161,7 @@ export const restaurantsSeed: RestaurantVO[] = [
       venueType: 'restaurant',
       dineIn: true,
       delivery: false,
-      mapsUrl: 'https://maps.google.com/?q=Pho+Kensington',
+      mapsUrl: maps('Pho Kensington'),
       observedAt: ago(5),
     },
     distanceMeters: 1300,
@@ -181,8 +198,7 @@ const dishSeeds: DishSeed[] = [
         key: 'large',
         label: '大份 Large',
         dine: '19.90',
-        delivery: null,
-        evidence: 'PHOTO_INFERRED',
+        evidence: 'INFERRED',
       },
     ],
   },
@@ -200,6 +216,7 @@ const dishSeeds: DishSeed[] = [
     variants: [
       { key: 'regular', label: '常规 Regular', dine: '17.90', delivery: '20.40' },
       { key: 'large', label: '大份 Large', dine: '20.90', delivery: '23.40' },
+      { key: 'lunch', label: '午市 Lunch', dine: '15.90', condition: 'BEFORE_4PM' },
     ],
   },
   {
@@ -214,7 +231,21 @@ const dishSeeds: DishSeed[] = [
       allergen_gluten: 'PRESENT',
     },
     verified: ['allergen_sesame', 'allergen_peanut'],
-    variants: [{ key: 'regular', label: '常规 Regular', dine: '18.50', delivery: '21.00' }],
+    variants: [
+      { key: 'regular', label: '常规 Regular', dine: '18.50', delivery: '21.00' },
+      {
+        // 同一道菜的沙爹汤底规格：人工核实含花生，和常规规格结论相反
+        key: 'satay',
+        label: '沙爹汤底 Satay',
+        dine: '19.50',
+        facets: {
+          allergen_sesame: 'CONFIRMED_PRESENT',
+          allergen_peanut: 'CONFIRMED_PRESENT',
+          allergen_gluten: 'PRESENT',
+        },
+        verified: ['allergen_sesame', 'allergen_peanut'],
+      },
+    ],
   },
   {
     dishId: 'veg-ramen',
@@ -224,7 +255,13 @@ const dishSeeds: DishSeed[] = [
     dishType: 'NOODLES',
     facets: { allergen_peanut: 'UNKNOWN', allergen_gluten: 'UNKNOWN' },
     variants: [
-      { key: 'regular', label: '常规 Regular', dine: null, delivery: null, priceStatus: 'UNKNOWN' },
+      {
+        key: 'regular',
+        label: '常规 Regular',
+        dine: null,
+        delivery: null,
+        priceStatus: 'UNPRICED',
+      },
     ],
   },
   {
@@ -247,7 +284,7 @@ const dishSeeds: DishSeed[] = [
     nameZh: '三文鱼盖饭',
     dishType: 'RICE_BOWL',
     facets: { allergen_fish: 'PRESENT', allergen_peanut: 'UNKNOWN', protein_seafood: 'PRESENT' },
-    variants: [{ key: 'regular', label: '常规 Regular', dine: '17.50', condition: 'MEMBER' }],
+    variants: [{ key: 'regular', label: '常规 Regular', dine: '17.50', condition: 'MEMBER_ONLY' }],
   },
   {
     dishId: 'avocado-roll',
@@ -270,10 +307,17 @@ const dishSeeds: DishSeed[] = [
     nameZh: '牛腩面',
     dishType: 'NOODLES',
     facets: { allergen_peanut: 'UNKNOWN', allergen_gluten: 'PRESENT', protein_beef: 'PRESENT' },
-    variants: [
-      { key: 'regular', label: '常规 Regular', dine: '15.80', delivery: '18.30' },
-      { key: 'egg', label: '加溏心蛋', dine: '2.50', condition: 'ADDON_SIDE' },
-    ],
+    variants: [{ key: 'regular', label: '常规 Regular', dine: '15.80', delivery: '18.30' }],
+  },
+  {
+    // 加料是单独的一道菜（Java dishType = ADDON_SIDE），不进预算、不当起价
+    dishId: 'soft-egg',
+    restaurantId: 'lanzhou-house',
+    dishName: 'Soft-boiled Egg (add-on)',
+    nameZh: '加溏心蛋',
+    dishType: 'ADDON_SIDE',
+    facets: { allergen_egg: 'PRESENT' },
+    variants: [{ key: 'one', label: '1 个', dine: '2.50' }],
   },
   {
     dishId: 'hand-pulled',
@@ -315,11 +359,14 @@ function restaurantName(id: string) {
   return restaurantsSeed.find((r) => r.profile.restaurantId === id)?.profile.name ?? id;
 }
 
-function distance(id: string) {
-  return restaurantsSeed.find((r) => r.profile.restaurantId === id)?.distanceMeters ?? null;
+/** Java 的新鲜度：堂食 7 天、外卖 24 小时内为 FRESH */
+function freshness(mode: string, observedAt: string, known: boolean) {
+  if (!known) return 'UNKNOWN';
+  const age = now() - Date.parse(observedAt);
+  return age <= (mode === 'DINE_IN' ? 7 * DAY : DAY) ? 'FRESH' : 'STALE';
 }
 
-/** 展开成“每个渠道每个规格一条报价” */
+/** 展开成“每个渠道每个规格一条报价”（字段与 Java CatalogMapper 一致；没有距离） */
 export function allOffers(): ItemVO[] {
   const out: ItemVO[] = [];
   for (const d of dishSeeds) {
@@ -331,7 +378,11 @@ export function allOffers(): ItemVO[] {
       for (const [mode, channel, amount] of channels) {
         if (amount === undefined) continue;
         const evidence = v.evidence ?? 'OBSERVED';
-        const known = amount !== null && evidence === 'OBSERVED' && v.priceStatus !== 'UNKNOWN';
+        const priceStatus = v.priceStatus ?? (amount === null ? 'UNPRICED' : 'VALID');
+        const known = amount !== null && priceStatus === 'VALID';
+        const observedAt = ago(
+          mode === 'DINE_IN' ? (MENU_DAYS[d.restaurantId] ?? 3) : DELIVERY_DAYS,
+        );
         out.push({
           priceId: `${d.dishId}:${v.key}:${mode}`,
           dishId: d.dishId,
@@ -342,21 +393,21 @@ export function allOffers(): ItemVO[] {
           dishType: d.dishType,
           variantKey: v.key,
           variantLabel: v.label,
+          portion: 'SINGLE',
           mode,
           channel,
-          price: known ? { amount, currency: 'AUD' } : { amount: null, currency: 'AUD' },
-          priceStatus: known ? 'KNOWN' : 'UNKNOWN',
+          price: known ? { amount, currency: 'AUD' } : null,
+          priceStatus,
           priceCondition: v.condition ?? 'STANDARD',
           evidence,
-          freshness: known ? 'FRESH' : 'UNKNOWN',
-          observedAt: mode === 'DINE_IN' ? ago(21) : ago(0.3),
+          freshness: freshness(mode, observedAt, known && evidence === 'OBSERVED'),
+          observedAt,
           budgetScope: 'MENU_SUBTOTAL',
           excludedFees: mode === 'DELIVERY' ? [{ type: 'DELIVERY_FEE', amount: null }] : [],
-          facets: d.facets,
-          verifiedAttributes: d.verified ?? [],
+          facets: v.facets ?? d.facets,
+          verifiedAttributes: v.verified ?? d.verified ?? [],
           warnings: v.condition === 'GUEST' ? ['GUEST_ENTRY_CONDITIONS'] : [],
           catalogRevision: 1218,
-          distanceMeters: distance(d.restaurantId),
         });
       }
     }
@@ -364,10 +415,32 @@ export function allOffers(): ItemVO[] {
   return out;
 }
 
+/** Java CatalogData 的取值（只列 mock 用到的区域与菜系） */
 export const taxonomy = {
   areas: ['sydney_kingsford', 'sydney_kensington'],
   cuisines: ['CHINESE', 'JAPANESE', 'VIETNAMESE', 'KOREAN', 'THAI'],
+  subCuisines: ['NORTHWEST_XINJIANG'],
   venueTypes: ['restaurant', 'pub_bistro', 'food_court', 'fast_food'],
+  dishTypes: [
+    'NOODLES',
+    'RICE_BOWL',
+    'STIR_FRY_MAIN',
+    'SOUP_STEW',
+    'HOTPOT_MALATANG_ODEN',
+    'BBQ_GRILL_SKEWER',
+    'CURRY',
+    'SUSHI_SASHIMI',
+    'BURGER_SANDWICH_WRAP',
+    'PIZZA_PASTA',
+    'DIM_SUM_DUMPLING',
+    'APPETIZER_SNACK',
+    'SALAD_LIGHT',
+    'SET_COMBO',
+    'DESSERT',
+    'BEVERAGE',
+    'ADDON_SIDE',
+    'OTHER',
+  ],
   allergens: [
     'peanut',
     'tree_nut',
@@ -378,9 +451,12 @@ export const taxonomy = {
     'crustacea',
     'mollusc',
     'soy',
+    'lupin',
     'wheat',
     'gluten',
   ],
   proteins: ['pork', 'beef', 'chicken', 'lamb_goat', 'seafood', 'other_poultry'],
   diet: ['vegetarian', 'vegan', 'halal', 'gluten_free'],
+  spice: ['NONE', 'MILD', 'MEDIUM', 'HOT'],
+  portion: ['SINGLE', 'SHARED'],
 };

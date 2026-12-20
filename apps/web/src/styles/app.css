@@ -168,7 +168,8 @@ textarea {
 .mode input {
   position: absolute;
   opacity: 0;
-  inset: 0;
+  /* 视觉上是 34px 的胶囊，点击区域向上下各扩 5px，铺满 44px 高的整个开关（规范 A-3） */
+  inset: -5px 0;
   cursor: pointer;
   margin: 0;
 }
@@ -488,6 +489,7 @@ button.chip {
 }
 .seg span {
   display: block;
+  min-height: 44px;
   border: 1.5px solid var(--line);
   border-radius: 10px;
   padding: 8px 10px;
@@ -527,7 +529,7 @@ button.chip {
 .theme-seg span {
   display: flex;
   align-items: center;
-  min-height: 38px;
+  min-height: 44px;
   padding: 4px 14px;
   border-radius: 999px;
   font-size: 14px;
@@ -866,7 +868,7 @@ img.mascot.avatar {
   display: flex;
   gap: 8px;
   align-items: center;
-  min-height: 32px;
+  min-height: 44px;
   font-size: 14px;
 }
 .filters input[type='checkbox'] {
@@ -990,7 +992,7 @@ img.mascot.avatar {
   text-decoration: none;
   border-bottom: 1px solid var(--line);
   display: inline-flex;
-  min-height: 32px;
+  min-height: 44px;
   align-items: center;
 }
 .store-head {
@@ -1091,6 +1093,39 @@ th {
 .tbl {
   overflow-x: auto;
 }
+/* 菜品页：从推荐卡进来时选中的那个规格 */
+tr.sel > td {
+  background: var(--primary-soft);
+}
+tr.sel > td:first-child {
+  box-shadow: inset 4px 0 0 var(--primary);
+  font-weight: 700;
+}
+/* 规格之间过敏原不同：按规格分组列出 */
+.facet-group {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1.5px dashed var(--line);
+}
+.facet-group-title {
+  margin: 0 0 10px;
+  font-size: 15px;
+  font-weight: 700;
+}
+.fee-list {
+  margin: 0;
+  padding-left: 18px;
+}
+.fee-list li + li {
+  margin-top: 2px;
+}
+/* 只有条件价（午市、会员、促销等）：条件写在价格前，字号比普通价小一号 */
+.price-cond {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink-2);
+  text-align: right;
+}
 .allergen {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1160,17 +1195,46 @@ th {
   margin: 0;
   padding: 0;
 }
-.hist a {
+.hist a,
+.mobile-hist a {
   display: flex;
   align-items: center;
-  min-height: 40px;
+  min-height: 44px;
   padding: 4px 10px;
   border-radius: 6px;
   text-decoration: none;
 }
-.hist a[aria-current='page'] {
+.hist a[aria-current='page'],
+.mobile-hist a[aria-current='page'] {
   background: var(--surface);
   border: 1.5px solid var(--border);
+}
+.new-chat {
+  margin-top: 10px;
+  width: 100%;
+}
+/* 手机端侧栏隐藏后的历史会话入口 */
+.mobile-hist {
+  display: none;
+  padding: 0 14px;
+  border-bottom: 2px solid var(--border);
+  background: var(--paper-2);
+  font-size: 14px;
+}
+.mobile-hist summary {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.mobile-hist nav {
+  padding-bottom: 12px;
+}
+.mobile-hist ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }
 .chat-main {
   display: flex;
@@ -1576,6 +1640,9 @@ th {
   }
   .mini-who {
     display: flex;
+  }
+  .mobile-hist {
+    display: block;
   }
   .msgs {
     padding: 14px;

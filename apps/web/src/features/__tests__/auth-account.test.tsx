@@ -1,5 +1,8 @@
 import { screen } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
+import { server } from '@/mocks/node';
 import { setScenario } from '@/mocks/scenario';
+import { isLogoutPending } from '@/stores/logoutPending';
 import { useSession } from '@/stores/session';
 import { renderRoute } from '@/test/render';
 
@@ -28,6 +31,35 @@ describe('登录', () => {
     await user.type(screen.getByLabelText('密码'), 'wrongpass1');
     await user.click(screen.getByRole('button', { name: '登录' }));
     expect(await screen.findByText('邮箱或密码不对。')).toBeInTheDocument();
+  });
+
+  it('限流：显示还要等多久，等待期间登录按钮禁用', async () => {
+    setScenario({ auth: 'authlimit' });
+    const { user } = renderRoute('/login');
+    await user.type(await screen.findByLabelText('邮箱'), 'demo@example.com');
+    await user.type(screen.getByLabelText('密码'), 'lunch1234');
+    await user.click(screen.getByRole('button', { name: '登录' }));
+    expect(await screen.findByText('尝试太频繁了。')).toBeInTheDocument();
+    expect(screen.getByTestId('rate-wait')).toHaveTextContent(/还要等/);
+    expect(screen.getByRole('button', { name: '登录' })).toBeDisabled();
+  });
+
+  it('退出没送达时：先补发退出，再登录', async () => {
+    localStorage.setItem('llm-logout-pending', '1');
+    let logouts = 0;
+    server.use(
+      http.post('*/api/v1/auth/logout', () => {
+        logouts += 1;
+        return HttpResponse.json({ code: 'OK', data: null });
+      }),
+    );
+    const { user } = renderRoute('/login');
+    await user.type(await screen.findByLabelText('邮箱'), 'demo@example.com');
+    await user.type(screen.getByLabelText('密码'), 'lunch1234');
+    await user.click(screen.getByRole('button', { name: '登录' }));
+    await vi.waitFor(() => expect(useSession.getState().status).toBe('authenticated'));
+    expect(logouts).toBe(1);
+    expect(isLogoutPending()).toBe(false);
   });
 
   it('邮箱格式不对不发请求', async () => {
@@ -96,6 +128,15 @@ describe('我的', () => {
     await user.click(await screen.findByRole('button', { name: '退出登录' }));
     await vi.waitFor(() => expect(useSession.getState().accessToken).toBeNull());
     expect(sessionStorage.getItem('llm-chat-draft')).toBeNull();
+  });
+
+  it('服务器没确认退出：本机照样清掉，提示风险，下次打开不静默恢复', async () => {
+    server.use(http.post('*/api/v1/auth/logout', () => HttpResponse.error()));
+    const { user } = renderRoute('/account', { loggedIn: true });
+    await user.click(await screen.findByRole('button', { name: '退出登录' }));
+    expect(await screen.findByTestId('logout-unconfirmed')).toBeInTheDocument();
+    expect(useSession.getState().accessToken).toBeNull();
+    expect(isLogoutPending()).toBe(true);
   });
 
   it('未登录显示引导', async () => {

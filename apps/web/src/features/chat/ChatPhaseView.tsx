@@ -12,9 +12,14 @@ interface Props {
   tz: string;
   onEditConds: () => void;
   onKeep: () => void;
-  /** reuseKey：admission 前失败的重试沿用原幂等键 */
-  onResend: (reuseKey: boolean) => void;
-  onStopActive: () => void;
+  /** 用户点击后重发本轮消息；用不用原幂等键由发送函数按请求快照决定（P1-07） */
+  onResend: () => void;
+  /** 停止进行中或待查的请求（以服务端返回的状态为准） */
+  onStop: () => void;
+  /** 只 GET 再查一次原请求 */
+  onCheckAgain: () => void;
+  /** 并发限制：现在就查一次用量 */
+  onCheckConcurrency: () => void;
   onFocusInput: () => void;
 }
 
@@ -56,7 +61,9 @@ export function ChatPhaseView({
   onEditConds,
   onKeep,
   onResend,
-  onStopActive,
+  onStop,
+  onCheckAgain,
+  onCheckConcurrency,
   onFocusInput,
 }: Props) {
   const { t } = useTranslation();
@@ -81,6 +88,39 @@ export function ChatPhaseView({
           </span>
           <span className="delta">{t('chat.thinkingText')}</span>
         </span>,
+      );
+    case 'recovering':
+      return aiBubble(
+        <span>
+          <span className="typing" aria-hidden="true">
+            <i />
+            <i />
+            <i />
+          </span>
+          <span className="delta" data-testid="recovering">
+            {t('chat.recoveringText')}
+          </span>
+          {state.delta && <div className="delta">{state.delta}</div>}
+        </span>,
+      );
+    case 'pending':
+      return (
+        <NoticeCard
+          testId="pending-card"
+          title={t('chat.card.pendingTitle')}
+          actions={
+            <>
+              <button className="btn sm primary" type="button" onClick={onCheckAgain}>
+                {t('chat.card.checkAgain')}
+              </button>
+              <button className="btn sm" type="button" onClick={onStop}>
+                {t('chat.card.concStop')}
+              </button>
+            </>
+          }
+        >
+          <p>{t('chat.card.pendingBody')}</p>
+        </NoticeCard>
       );
     case 'speaking':
       return aiBubble(
@@ -158,7 +198,7 @@ export function ChatPhaseView({
           testId="cancelled-card"
           title={t('chat.card.cancelledTitle')}
           actions={
-            <button className="btn sm" type="button" onClick={() => onResend(false)}>
+            <button className="btn sm" type="button" onClick={onResend}>
               {t('chat.card.resend')}
             </button>
           }
@@ -166,7 +206,10 @@ export function ChatPhaseView({
           <p>{t('chat.card.cancelledBody')}</p>
         </NoticeCard>
       );
-    case 'dataChanged':
+    case 'dataChanged': {
+      // Java 的流内 error 只有错误码：没有具体门店时给真实可做的“去搜索”（P2-06）
+      const store = state.result?.restaurantId;
+      const dish = state.result?.dishName;
       return (
         <NoticeCard
           error
@@ -174,25 +217,25 @@ export function ChatPhaseView({
           title={t('chat.card.changedTitle')}
           actions={
             <>
-              <button className="btn sm primary" type="button" onClick={() => onResend(false)}>
+              <button className="btn sm primary" type="button" onClick={onResend}>
                 {t('chat.card.changedRetry')}
               </button>
-              <Link
-                className="btn sm"
-                to={
-                  state.result?.restaurantId
-                    ? `/restaurants/${state.result.restaurantId}`
-                    : '/search'
-                }
-              >
-                {t('chat.card.changedStore')}
-              </Link>
+              {store ? (
+                <Link className="btn sm" to={`/restaurants/${encodeURIComponent(store)}`}>
+                  {t('chat.card.changedStore')}
+                </Link>
+              ) : (
+                <Link className="btn sm" to="/search">
+                  {t('chat.card.goSearch')}
+                </Link>
+              )}
             </>
           }
         >
-          <p>{t('chat.card.changedBody', { dish: state.result?.dishName ?? '所选的菜' })}</p>
+          <p>{dish ? t('chat.card.changedBody', { dish }) : t('chat.card.changedBodyUnknown')}</p>
         </NoticeCard>
       );
+    }
     case 'authRequired':
       return (
         <NoticeCard
@@ -224,7 +267,7 @@ export function ChatPhaseView({
           testId="challenge-card"
           title={t('chat.card.challengeTitle')}
           actions={
-            <button className="btn sm" type="button" onClick={() => onResend(true)}>
+            <button className="btn sm" type="button" onClick={onResend}>
               {t('chat.card.reverify')}
             </button>
           }
@@ -254,24 +297,28 @@ export function ChatPhaseView({
         </NoticeCard>
       );
     case 'concurrency':
+      // 429 没有对方请求的 id，这里不能替用户停掉别处的请求；用 GET 查用量，结束后再让用户自己发
       return (
         <NoticeCard
           testId="concurrency-card"
-          title={t('chat.card.concTitle')}
+          title={
+            state.concurrencyCleared ? t('chat.card.concClearedTitle') : t('chat.card.concTitle')
+          }
           actions={
-            <>
-              <Link className="btn sm" to="/account">
-                {t('chat.card.concView')}
-              </Link>
-              {state.requestId && (
-                <button className="btn sm" type="button" onClick={onStopActive}>
-                  {t('chat.card.concStop')}
-                </button>
-              )}
-            </>
+            state.concurrencyCleared ? (
+              <button className="btn sm primary" type="button" onClick={onResend}>
+                {t('chat.card.resend')}
+              </button>
+            ) : (
+              <button className="btn sm" type="button" onClick={onCheckConcurrency}>
+                {t('chat.card.concCheck')}
+              </button>
+            )
           }
         >
-          <p>{t('chat.card.concBody')}</p>
+          <p>
+            {state.concurrencyCleared ? t('chat.card.concClearedBody') : t('chat.card.concBody')}
+          </p>
         </NoticeCard>
       );
     case 'quota':
@@ -287,13 +334,13 @@ export function ChatPhaseView({
           }
         >
           <p>
-            {t('chat.card.quotaBody', {
-              limit,
-              time: state.blockedUntil
-                ? formatClock(new Date(state.blockedUntil).toISOString())
-                : t('common.unknown'),
-              tz,
-            })}
+            {state.blockedUntil
+              ? t('chat.card.quotaBody', {
+                  limit,
+                  time: formatClock(new Date(state.blockedUntil).toISOString()),
+                  tz,
+                })
+              : t('chat.card.quotaBodyUnknown', { limit })}
           </p>
         </NoticeCard>
       );
@@ -306,7 +353,7 @@ export function ChatPhaseView({
           actions={
             <>
               {retry && (
-                <button className="btn sm" type="button" onClick={() => onResend(true)}>
+                <button className="btn sm" type="button" onClick={onResend}>
                   {t('chat.card.later')}
                 </button>
               )}
@@ -343,22 +390,22 @@ export function ChatPhaseView({
             );
           case 'CONVERSATION_BUSY':
           case 'VERSION_CONFLICT':
-            return null; // 已自动重读会话，不自动重发
           case 'IDEMPOTENCY_CONFLICT':
+            // 已重读会话；是否重发由用户决定，发送时会取最新版本、换新幂等键
             return (
-              <button className="btn sm" type="button" onClick={() => onResend(false)}>
+              <button className="btn sm" type="button" onClick={onResend}>
                 {t('chat.card.resend')}
               </button>
             );
           case 'BOT_VERIFICATION_UNAVAILABLE':
             return retry ? (
-              <button className="btn sm" type="button" onClick={() => onResend(true)}>
+              <button className="btn sm" type="button" onClick={onResend}>
                 {t('chat.card.later')}
               </button>
             ) : null;
           default:
             return retry ? (
-              <button className="btn sm" type="button" onClick={() => onResend(false)}>
+              <button className="btn sm" type="button" onClick={onResend}>
                 {t('common.retry')}
               </button>
             ) : null;

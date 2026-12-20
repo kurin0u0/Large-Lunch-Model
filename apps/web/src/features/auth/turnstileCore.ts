@@ -19,14 +19,19 @@ declare global {
 }
 
 let scriptPromise: Promise<void> | null = null;
+/** 加载 Cloudflare 脚本；失败时清掉缓存的 Promise 并移除脚本标签，下次可以重新加载（P2-3） */
 export function loadTurnstileScript(): Promise<void> {
   if (window.turnstile) return Promise.resolve();
-  scriptPromise ??= new Promise((resolve, reject) => {
+  scriptPromise ??= new Promise<void>((resolve, reject) => {
     const s = document.createElement('script');
     s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
     s.async = true;
     s.onload = () => resolve();
-    s.onerror = () => reject(new Error('turnstile'));
+    s.onerror = () => {
+      s.remove();
+      scriptPromise = null;
+      reject(new Error('turnstile'));
+    };
     document.head.appendChild(s);
   });
   return scriptPromise;

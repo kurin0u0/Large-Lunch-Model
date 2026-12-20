@@ -8,11 +8,14 @@ import { Mascot } from '@/features/persona/Mascot';
 import { maskEmail } from '@/lib/text';
 import { useCountdown } from '@/lib/useCountdown';
 import { loadDraft } from '@/stores/draft';
+import { isLogoutPending } from '@/stores/logoutPending';
 import { usePrefs } from '@/stores/prefs';
 import { useSession } from '@/stores/session';
+import { Banner } from './AuthBanner';
 import { authErrorView, EMAIL_RE, passwordOk, type AuthErrorView } from './authErrors';
 import { OtpInput, type OtpHandle } from './OtpInput';
-import { clearPrivateState } from './sessionActions';
+import { adoptLogin, expireSession, retryPendingLogout } from './sessionActions';
+import { useRateLimited } from './useRateLimited';
 import { useTurnstile } from './useTurnstile';
 
 /** 登录 / 注册 / 找回密码共用布局：桌面左侧看板娘插图，手机隐藏（规范 §5.6） */
@@ -30,18 +33,6 @@ function AuthLayout({ bubble, children }: { bubble: string; children: ReactNode 
   );
 }
 
-function Banner({ view, extra }: { view: AuthErrorView | null; extra?: ReactNode }) {
-  const left = useCountdown(view?.retryUntil ?? null);
-  if (!view?.banner) return null;
-  return (
-    <div className="banner err" role="alert">
-      {view.banner}
-      {view.retryAfter != null && left > 0 && <span className="num"> （{left}s）</span>}
-      {extra}
-    </div>
-  );
-}
-
 /** 登录后去哪：有未发送草稿回聊天（不自动发送），否则回来源页 */
 function useAfterLogin() {
   const navigate = useNavigate();
@@ -55,7 +46,6 @@ function useAfterLogin() {
 
 export function LoginPage() {
   const { t } = useTranslation();
-  const setSession = useSession((s) => s.setSession);
   const after = useAfterLogin();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -64,20 +54,23 @@ export function LoginPage() {
   const [busy, setBusy] = useState(false);
   const [touched, setTouched] = useState(false);
   const ts = useTurnstile('auth_login', true);
+  const limited = useRateLimited(error);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setTouched(true);
-    if (!EMAIL_RE.test(email.trim()) || !password) return;
+    if (!EMAIL_RE.test(email.trim()) || !password || limited) return;
     setBusy(true);
     setError(null);
     try {
+      // 上次退出没送达：先补发一次，尽量吊销旧的 Refresh 会话（失败不影响本次登录）
+      if (isLogoutPending()) await retryPendingLogout();
       const tok = await authApi.login({
         email: email.trim(),
         password,
         turnstileToken: needBot ? (ts.consume() ?? undefined) : undefined,
       });
-      setSession(tok.accessToken, tok.user);
+      adoptLogin(tok);
       after();
     } catch (err) {
       const v = authErrorView(err, 'login');
@@ -128,7 +121,11 @@ export function LoginPage() {
             {ts.element}
           </>
         )}
-        <button className="btn primary" type="submit" disabled={busy || (needBot && !ts.ready)}>
+        <button
+          className="btn primary"
+          type="submit"
+          disabled={busy || limited || (needBot && !ts.ready)}
+        >
           {t('auth.login')}
         </button>
         <p className="src" style={{ margin: 0 }}>
@@ -166,7 +163,6 @@ function EmailCodeFlow({
 }) {
   const { t } = useTranslation();
   const qc = useQueryClient();
-  const setSession = useSession((s) => s.setSession);
   const after = useAfterLogin();
   const register = purpose === 'REGISTER';
   const [step, setStep] = useState<1 | 2 | 3>(1);
@@ -176,7 +172,9 @@ function EmailCodeFlow({
   const [error, setError] = useState<AuthErrorView | null>(null);
   const [resendAt, setResendAt] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
-  const [touched, setTouched] = useState(false);
+  // 每一步各自记“碰过”，进入第 3 步时空密码框不会一上来就标红（P2-3）
+  const [emailTouched, setEmailTouched] = useState(false);
+  const [pwTouched, setPwTouched] = useState(false);
   const [done, setDone] = useState(false);
   const otp = useRef<OtpHandle>(null);
   const codeLabel = useId();
@@ -184,14 +182,15 @@ function EmailCodeFlow({
   const resendLeft = useCountdown(resendAt);
   const codeTs = useTurnstile('auth_email_code');
   const submitTs = useTurnstile(register ? 'auth_register' : 'auth_password_reset');
+  const limited = useRateLimited(error);
 
   useEffect(() => {
     if (step === 2) otp.current?.focusFirst();
   }, [step]);
 
   const sendCode = async () => {
-    setTouched(true);
-    if (!EMAIL_RE.test(email.trim())) return;
+    setEmailTouched(true);
+    if (!EMAIL_RE.test(email.trim()) || limited) return;
     const token = codeTs.consume();
     if (!token) return;
     setBusy(true);
@@ -220,8 +219,8 @@ function EmailCodeFlow({
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    setTouched(true);
-    if (!passwordOk(password)) return;
+    setPwTouched(true);
+    if (!passwordOk(password) || limited) return;
     const token = submitTs.consume();
     if (!token) return;
     setBusy(true);
@@ -234,12 +233,13 @@ function EmailCodeFlow({
           code,
           turnstileToken: token,
         });
-        setSession(tok.accessToken, tok.user);
+        adoptLogin(tok);
         after();
       } else {
         await authApi.resetPassword({ email: email.trim(), password, code, turnstileToken: token });
-        // 重设后所有设备的登录都失效，本地也一并清掉
-        clearPrivateState(qc);
+        // 重设后该账号在所有设备上的登录都失效；本机正登录着同一账号时一并清掉内存会话与私人缓存
+        const me = useSession.getState().user;
+        if (me && me.email.toLowerCase() === email.trim().toLowerCase()) expireSession(qc);
         setDone(true);
       }
     } catch (err) {
@@ -305,14 +305,14 @@ function EmailCodeFlow({
               autoComplete="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              aria-invalid={touched && !EMAIL_RE.test(email.trim()) ? true : undefined}
+              aria-invalid={emailTouched && !EMAIL_RE.test(email.trim()) ? true : undefined}
             />
-            {touched && !EMAIL_RE.test(email.trim()) && (
+            {emailTouched && !EMAIL_RE.test(email.trim()) && (
               <div className="err-text">{t('auth.invalidEmail')}</div>
             )}
           </div>
           {codeTs.element}
-          <button className="btn primary" type="submit" disabled={busy || !codeTs.ready}>
+          <button className="btn primary" type="submit" disabled={busy || limited || !codeTs.ready}>
             {t('auth.sendCode')}
           </button>
         </>
@@ -347,7 +347,7 @@ function EmailCodeFlow({
               <button
                 className="btn sm ghost"
                 type="button"
-                disabled={busy || !codeTs.ready}
+                disabled={busy || limited || !codeTs.ready}
                 onClick={() => void sendCode()}
               >
                 {t('auth.resend')}
@@ -376,14 +376,16 @@ function EmailCodeFlow({
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               aria-invalid={
-                (touched && !passwordOk(password)) || error?.field === 'password' ? true : undefined
+                (pwTouched && !passwordOk(password)) || error?.field === 'password'
+                  ? true
+                  : undefined
               }
               aria-describedby={`${purpose}-pw-rule`}
             />
             <div
               id={`${purpose}-pw-rule`}
               className={
-                (touched && !passwordOk(password)) || error?.field === 'password'
+                (pwTouched && !passwordOk(password)) || error?.field === 'password'
                   ? 'err-text'
                   : 'src'
               }
@@ -392,7 +394,11 @@ function EmailCodeFlow({
             </div>
           </div>
           {submitTs.element}
-          <button className="btn primary" type="submit" disabled={busy || !submitTs.ready}>
+          <button
+            className="btn primary"
+            type="submit"
+            disabled={busy || limited || !submitTs.ready}
+          >
             {register ? t('auth.finishRegister') : t('auth.resetSubmit')}
           </button>
           {!register && (

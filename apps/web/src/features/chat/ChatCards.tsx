@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 import type { RecommendationResult } from '@/api/types';
+import { dishLink } from '@/features/catalog/links';
 import { parseWarning } from '@/lib/facets';
 import { allergenLabel, modeLabel, sourceLabel } from '@/lib/labels';
 import { formatDistance, formatMoney } from '@/lib/money';
@@ -36,13 +37,17 @@ export function NoticeCard({
   );
 }
 
-/** 推荐卡片：只有 Java 复核后的 result 才渲染；模型字段即使存在也不显示（ADR 0014） */
+/**
+ * 推荐卡片：只有 Java 复核后的 result 才渲染；模型字段即使存在也不显示（ADR 0014）。
+ * Java 目前不返回 variantLabel / observedAt / distanceMeters（API 说明 §3 缺口）：
+ * 规格退回显示 variantKey，观测时间写“以菜品页为准”并链接到所推荐的那一个规格，不显示距离。
+ */
 export function RecommendationCard({ r }: { r: RecommendationResult }) {
   const { t } = useTranslation();
   const subtotal = r.subtotal
     ? formatMoney({ amount: r.subtotal.amount, currency: r.subtotal.currency })
     : null;
-  const dist = formatDistance(r.distanceMeters);
+  const dist = r.distanceMeters != null ? formatDistance(r.distanceMeters) : null;
   const warnings = (r.warnings ?? []).map(parseWarning);
   return (
     <article className="card rec" aria-labelledby={`rec-${r.priceId}`} data-testid="rec-card">
@@ -91,11 +96,13 @@ export function RecommendationCard({ r }: { r: RecommendationResult }) {
         return null;
       })}
       <div className="src">
-        {t('chat.rec.source', { source: sourceLabel(r.channel), date: formatDate(r.observedAt) })}
+        {r.observedAt
+          ? t('chat.rec.source', { source: sourceLabel(r.channel), date: formatDate(r.observedAt) })
+          : t('chat.rec.sourceNoDate', { source: sourceLabel(r.channel) })}
       </div>
       <div className="acts">
         {r.dishId && (
-          <Link className="btn sm primary" to={`/menu-items/${encodeURIComponent(r.dishId)}`}>
+          <Link className="btn sm primary" to={dishLink(r.dishId, r.priceId)}>
             {t('chat.rec.viewDish')}
           </Link>
         )}

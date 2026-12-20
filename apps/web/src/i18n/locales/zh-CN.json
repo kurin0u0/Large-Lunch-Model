@@ -42,7 +42,8 @@
     "distanceUnknown": "距离未知",
     "km": "{{value}}",
     "source": "来源：{{source}} · 更新于 {{date}}",
-    "backToSearch": "返回搜索"
+    "backToSearch": "返回搜索",
+    "listSep": "、"
   },
   "channel": {
     "GOOGLE_MAPS": "堂食",
@@ -108,10 +109,11 @@
     "orderableDineIn": "✓ 堂食可点",
     "orderableDelivery": "✓ 外卖可点",
     "notOrderable": "? 当前方式不可点或未知",
-    "containsVerified": "✓ 含{{name}}（已核实）",
-    "absentVerified": "✓ 不含{{name}}",
+    "containsVerified": "! 含{{name}}（已核实）",
+    "absentVerified": "✓ 不含{{name}}（已核实）",
     "maybe": "! 可能含{{name}}",
-    "unknownItem": "? {{name}}未知"
+    "unknownItem": "? {{name}}未知",
+    "absentUnverified": "? {{name}}：资料写不含，未核实"
   },
   "home": {
     "coverageTag": "{{areas}} · 已收录 {{count}} 家门店",
@@ -205,7 +207,9 @@
     "viewDish": "查看菜品",
     "viewStore": "查看门店",
     "dishMeta": "{{zh}} · {{variant}} · {{channel}}",
-    "dishSrc": "{{store}} · {{distance}} · {{source}} {{date}}"
+    "dishSrc": "{{store}} · {{distance}} · {{source}} {{date}}",
+    "chipExcludeProtein": "不吃{{name}} · {{mode}}",
+    "excludeProteins": "不吃的肉类（有资料的才筛）"
   },
   "restaurant": {
     "back": "← 返回搜索结果",
@@ -251,7 +255,20 @@
     "factDistanceVal": "{{distance}}（直线，参考点 UNSW 正门）",
     "factSource": "菜单来源",
     "notFoundTitle": "找不到这家店，可能已下架",
-    "loading": "正在加载门店……"
+    "loading": "正在加载门店……",
+    "feeKnown": "{{name}} {{amount}}",
+    "feeUnknown": "{{name}}未知",
+    "feesLine": "另计：{{list}}；最终价格以平台为准",
+    "noMaps": "暂无已核验的地图链接",
+    "priceStale": "· 价格可能已过期",
+    "dateRange": "{{from}} 至 {{to}}",
+    "modeUnsupportedTitle": "这家店不支持当前就餐方式",
+    "modeUnsupportedBody": "门店资料里没有这种就餐方式，或者还没有已核验的外卖平台链接。切换就餐方式后可以看对应的菜单。",
+    "menuShown": "已显示 {{count}} 道菜",
+    "variantsDiffer": "! 各规格过敏信息不同",
+    "aiSourcesLabel": "概览依据的来源",
+    "factFeeKnown": "{{name}}：{{amount}}（观测于 {{date}}）",
+    "factFeesNone": "无（门店不提供外卖）"
   },
   "dish": {
     "back": "← 返回 {{store}}",
@@ -270,7 +287,7 @@
     "colVerified": "✓ 已核实",
     "colMaybe": "! 可能含",
     "colUnknown": "? 未知",
-    "verifiedSrc": "人工核实",
+    "verifiedSrc": "人工核实（核实日期暂未提供）",
     "maybeSrc": "来源：菜单文字与规则推断",
     "unknownSrc": "资料里没有提到；未知不代表不含",
     "contains": "含{{name}}",
@@ -283,12 +300,24 @@
     "guestNote": "访客价：需按门店规定入场，16:00 前后价格分段",
     "deliveryFee": "配送费另计",
     "notBudget": "不进预算",
-    "addon": "+ {{price}}"
+    "addon": "+ {{price}}",
+    "selectedVariant": "· 你选的规格",
+    "timedNote": "分时价：按点单时间适用",
+    "stale": "· 价格可能已过期",
+    "maybe": "可能含{{name}}",
+    "noOffersTitle": "这道菜暂时没有可显示的规格",
+    "noOffersBody": "菜品还在目录里，但现在没有可以显示的价格行。",
+    "loadMoreOffers": "加载更多规格",
+    "variantsDiffer": "各规格的过敏原与食材不完全相同，下面按规格分开列出。",
+    "appliesTo": "适用于：{{variants}}",
+    "variantInMode": "{{variant}}（{{mode}}）"
   },
   "priceCondition": {
     "STANDARD": "标准价",
     "GUEST": "访客价",
-    "MEMBER": "会员价",
+    "BEFORE_4PM": "16:00 前价格",
+    "AFTER_4PM": "16:00 后价格",
+    "MEMBER_ONLY": "会员价",
     "PROMO": "优惠价",
     "PHOTO": "照片推断",
     "ADDON_SIDE": "可选加料",
@@ -364,7 +393,8 @@
       "unknownWarn": "? {{name}}未知：资料里没写，未知不代表不含。过敏请改用严格模式或问门店。",
       "guestWarn": "! 访客价：需按门店规定入场",
       "spiceWarn": "? 辣度未知",
-      "conflictWarn": "! 资料来源之间有冲突，已排除冲突项"
+      "conflictWarn": "! 资料来源之间有冲突，已排除冲突项",
+      "sourceNoDate": "来源：{{source}} · 观测时间见菜品页"
     },
     "line": {
       "idle": "在听。",
@@ -385,7 +415,9 @@
       "concurrency": "上一条还在处理。",
       "quota": "今天的额度用完了。",
       "busy": "现在太忙了。",
-      "error": "出了点问题。"
+      "error": "出了点问题。",
+      "recovering": "在查结果……",
+      "pending": "还没查到结果。"
     },
     "card": {
       "confirmTitle": "条件变更待确认",
@@ -421,8 +453,7 @@
       "rateTitle": "发得有点快",
       "rateBody": "一分钟内最多发 5 次，60 秒后可以再发。",
       "concTitle": "上一条还在处理",
-      "concBody": "同一时间只能有 1 个进行中的请求（包括其他标签页）。",
-      "concView": "查看进行中的请求",
+      "concBody": "同一时间只能有 1 个进行中的请求（包括其他标签页）。我会每隔几秒看一下，结束后告诉你，不会自动发送。",
       "concStop": "停止它",
       "quotaTitle": "今天的额度用完了",
       "quotaBody": "今天的 {{limit}} 次已用完，{{time}}（{{tz}}）重置。搜索和浏览不受影响。",
@@ -441,7 +472,15 @@
       "unreliable": "这次没整理出可靠的结果。",
       "botUnavailable": "人机验证服务暂时不可用，稍后再发。输入已保留。",
       "generic": "这次请求没有完成。你的输入还在。",
-      "network": "网络断了。请求可能已经在处理，我先不重发；可以稍后看看结果或再试一次。"
+      "network": "网络断了。请求可能已经在处理，我先不重发；可以稍后看看结果或再试一次。",
+      "concCheck": "现在再看一次",
+      "concClearedTitle": "上一条已经结束",
+      "concClearedBody": "现在可以重新发送了。需要你自己点一下，不会自动发送。",
+      "pendingTitle": "还没查到这次的结果",
+      "pendingBody": "请求可能还在处理，也可能已经完成。我不会重新发送，避免重复扣额度；可以再查一次，或者停止它。",
+      "checkAgain": "再查一次",
+      "changedBodyUnknown": "所选的菜在核对时价格或资料刚刚更新，这条结果作废。重新推荐会计 1 次额度。",
+      "quotaBodyUnknown": "今天的 {{limit}} 次已用完，重置时间暂时查不到。搜索和浏览不受影响。"
     },
     "dialog": {
       "title": "本次条件",
@@ -454,14 +493,21 @@
       "normal": "普通：排除已知含有，未知会标出",
       "strict": "严格：只要人工核实过“不含”",
       "note": "这些条件由你确认后才会用于推荐；{{name}}不会从聊天里自己改条件。改条件不会自动发送消息。",
-      "confirm": "确认条件"
+      "confirm": "确认条件",
+      "excludeProteins": "不吃的肉类"
     },
     "draftRestored": "草稿已恢复，确认后再发送。",
     "turnstileManaged": "需要完成人机验证（Cloudflare Turnstile）后再发送",
     "turnstileDone": "人机验证已完成（Cloudflare Turnstile）",
     "turnstileCheck": "我不是机器人",
     "concLink": "我的",
-    "noHistory": "还没有会话"
+    "noHistory": "还没有会话",
+    "chipExcludeProtein": "不吃{{name}} · {{mode}}",
+    "quotaBlocked": "今日额度已用完",
+    "recoveringText": "连接断了。我在查这次请求的结果，不会重新发送。",
+    "historyCancelled": "这一轮已停止。",
+    "historyFailed": "这一轮没有完成，没有结果。",
+    "historyRunning": "这一轮还在处理中（可能在别的标签页）。"
   },
   "auth": {
     "email": "邮箱",
@@ -495,13 +541,13 @@
     "toLogin": "去登录",
     "hasAccount": "已有账号？",
     "invalidEmail": "请输入有效的邮箱地址",
-    "passwordRule": "密码至少 8 位，同时包含字母和数字，最长 72 字节",
+    "passwordRule": "密码至少 8 个字符，同时包含字母和数字，最长 72 字节",
     "required": "必填",
     "codeIncomplete": "请填满 6 位验证码",
     "turnstileNeeded": "多次失败后需要人机验证（Cloudflare Turnstile）",
     "errors": {
-      "AUTH_RATE_LIMITED": "尝试太频繁了，请 {{wait}}后再试。",
-      "AUTH_RATE_LIMITED_CODE": "发送太频繁了，请 {{wait}}后再发。每个邮箱每天最多 10 次。",
+      "AUTH_RATE_LIMITED": "尝试太频繁了。",
+      "AUTH_RATE_LIMITED_CODE": "发送太频繁了，每个邮箱每天最多 10 次。",
       "EMAIL_DELIVERY_UNAVAILABLE": "验证码邮件没发出去，没有扣你的发送次数。请稍后重新发送。",
       "BOT_VERIFICATION_FAILED": "人机验证没通过，请重新验证。输入的邮箱还在。",
       "INVALID_VERIFICATION_CODE": "验证码不对",
@@ -511,7 +557,9 @@
       "WEAK_PASSWORD": "密码太弱：至少 8 位，同时包含字母和数字。",
       "BOT_VERIFICATION_UNAVAILABLE": "人机验证服务暂时不可用，请稍后再试。",
       "generic": "请求没有成功，请稍后再试。"
-    }
+    },
+    "rateWait": "还要等 {{wait}}。",
+    "rateReady": "现在可以再试了。"
   },
   "account": {
     "title": "我的",
@@ -540,7 +588,8 @@
     "verifyTitle": "验证邮箱",
     "verifySend": "发送验证码",
     "verifySubmit": "验证",
-    "verifyDone": "邮箱已验证。"
+    "verifyDone": "邮箱已验证。",
+    "logoutUnconfirmed": "本机的登录信息已清除，但服务器还没确认退出（可能是网络问题）。下次打开本站时会自动再退出一次；在公用电脑上请联网后重新打开本站，或直接关闭浏览器。"
   },
   "notFound": {
     "title": "这个页面不存在",
@@ -566,10 +615,35 @@
     "PIZZA_PASTA": "披萨意面",
     "DIM_SUM_DUMPLING": "点心饺子",
     "APPETIZER_SNACK": "小食",
+    "SALAD_LIGHT": "沙拉轻食",
+    "SET_COMBO": "套餐",
+    "DESSERT": "甜品",
+    "BEVERAGE": "饮品",
+    "ADDON_SIDE": "加料配菜",
     "OTHER": "其他"
   },
   "source": {
     "GOOGLE_MAPS": "门店菜单",
     "UBER_EATS": "Uber Eats 页面"
+  },
+  "time": {
+    "seconds": "{{s}} 秒",
+    "minutesSeconds": "{{m}} 分 {{s}} 秒",
+    "zone": {
+      "Australia_Sydney": "悉尼时间",
+      "Asia_Shanghai": "北京时间",
+      "UTC": "UTC"
+    }
+  },
+  "fee": {
+    "DELIVERY_FEE": "配送费",
+    "SERVICE_FEE": "服务费",
+    "SMALL_ORDER_FEE": "小额订单费"
+  },
+  "priceStatus": {
+    "VALID": "有效价格",
+    "ZERO_REQUIRES_OPTIONS": "需先选必选项",
+    "UNPRICED": "未标价",
+    "OBSCURED_IN_IMAGE": "照片里看不清价格"
   }
 }

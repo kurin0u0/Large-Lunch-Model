@@ -23,10 +23,16 @@ export type ChatPhase =
   | 'concurrency'
   | 'quota'
   | 'busy'
-  | 'error';
+  | 'error'
+  /** 流断了、已拿到 requestId：只用 GET 查原请求（不重发） */
+  | 'recovering'
+  /** 查了一阵还没终态：给“再查一次 / 停止它” */
+  | 'pending';
 
 export interface ChatState {
   phase: ChatPhase;
+  /** 本轮发出的消息（显示在“我”的气泡里；重试也用它） */
+  message: string | null;
   requestId: string | null;
   delta: string;
   result: RecommendationResult | null;
@@ -35,27 +41,41 @@ export interface ChatState {
   retryable: boolean;
   /** 发送按钮禁用到这个时间点（毫秒时间戳） */
   blockedUntil: number | null;
+  /** 禁用的原因：限流（显示秒数）或额度用完（显示重置时刻） */
+  blockKind: 'rate' | 'quota' | null;
+  /** 额度用完且查不到重置时间：保持禁用，不伪造时间（P2-1） */
+  quotaBlocked: boolean;
+  /** 并发限制后，用量接口确认之前的请求已经结束（P1-09） */
+  concurrencyCleared: boolean;
   /** 待确认条件的消息（条件变更待确认） */
   pendingMessage: string | null;
   /** 条件变更提示里列出的关键词 */
   confirmHint: string | null;
+  /** 本轮属于哪个会话；路由切到别的会话时据此复位（P1-08） */
+  convId: string | null;
 }
 
 export const initialChatState: ChatState = {
   phase: 'idle',
+  message: null,
   requestId: null,
   delta: '',
   result: null,
   errorCode: null,
   retryable: false,
   blockedUntil: null,
+  blockKind: null,
+  quotaBlocked: false,
+  concurrencyCleared: false,
   pendingMessage: null,
   confirmHint: null,
+  convId: null,
 };
 
 export type ChatAction =
   | { type: 'reset' }
-  | { type: 'sent' }
+  | { type: 'sent'; convId: string | null; message: string }
+  | { type: 'bound'; convId: string }
   | { type: 'status'; requestId: string }
   | { type: 'delta'; text: string }
   | { type: 'result'; result: RecommendationResult }
@@ -69,13 +89,15 @@ export type ChatAction =
       resetAt?: string | null;
     }
   | { type: 'cancelled' }
-  | { type: 'done'; state: string }
+  | { type: 'recovering'; requestId: string }
+  | { type: 'pending'; requestId: string }
   | { type: 'needConfirm'; message: string; hint: string }
   | { type: 'confirmDismissed' }
   | { type: 'needVerify' }
   | { type: 'tooLong' }
   | { type: 'authRequired' }
-  | { type: 'unblock' };
+  | { type: 'unblock' }
+  | { type: 'concurrencyCleared' };
 
 /** 在事件处理里构造 httpError 动作（取当前时间用于倒计时） */
 export function httpErrorAction(
@@ -115,14 +137,35 @@ export function phaseForCode(code: string): ChatPhase {
   }
 }
 
-const inFlight = (p: ChatPhase) => p === 'thinking' || p === 'speaking';
+/** 有请求在途（发送按钮变成“停止”） */
+export const inFlight = (p: ChatPhase) =>
+  p === 'thinking' || p === 'speaking' || p === 'recovering';
+
+/** 发送后、新一轮开始前要沿用的限制：限流倒计时与额度用完不因为换了一条消息就解除 */
+function carryLimits(
+  state: ChatState,
+): Pick<ChatState, 'blockedUntil' | 'blockKind' | 'quotaBlocked'> {
+  return {
+    blockedUntil: state.blockedUntil,
+    blockKind: state.blockKind,
+    quotaBlocked: state.quotaBlocked,
+  };
+}
 
 export function chatReducer(state: ChatState, action: ChatAction): ChatState {
   switch (action.type) {
     case 'reset':
-      return initialChatState;
+      return { ...initialChatState, ...carryLimits(state) };
     case 'sent':
-      return { ...initialChatState, phase: 'thinking' };
+      return {
+        ...initialChatState,
+        ...carryLimits(state),
+        phase: 'thinking',
+        convId: action.convId,
+        message: action.message,
+      };
+    case 'bound':
+      return { ...state, convId: action.convId };
     case 'status':
       return { ...state, requestId: action.requestId };
     case 'delta':
@@ -136,6 +179,7 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return { ...state, phase: 'result', result: r };
     }
     case 'streamError':
+      // 流内错误：请求已准入并失败。重试是新的一次收费请求，由用户点击
       return {
         ...state,
         phase: phaseForCode(action.code),
@@ -144,16 +188,21 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       };
     case 'httpError': {
       const phase = phaseForCode(action.code);
-      let blockedUntil: number | null = null;
+      let blockedUntil: number | null = state.blockedUntil;
+      let blockKind = state.blockKind;
+      let quotaBlocked = state.quotaBlocked;
       if (phase === 'rateLimited') {
         blockedUntil = action.now + (action.retryAfter ?? 60) * 1000;
+        blockKind = 'rate';
       } else if (phase === 'quota') {
+        blockKind = 'quota';
         const reset = action.resetAt ? Date.parse(action.resetAt) : NaN;
         blockedUntil = Number.isFinite(reset)
           ? reset
           : action.retryAfter != null
             ? action.now + action.retryAfter * 1000
             : null;
+        quotaBlocked = blockedUntil == null;
       }
       return {
         ...state,
@@ -161,46 +210,70 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         errorCode: action.code,
         retryable: action.retryable,
         blockedUntil,
+        blockKind,
+        quotaBlocked,
+        concurrencyCleared: false,
       };
     }
     case 'cancelled':
       return { ...state, phase: 'cancelled' };
-    case 'done':
-      // 流结束但没收到 result / error：按终态兜底
-      if (!inFlight(state.phase)) return state;
-      if (action.state === 'CANCELLED') return { ...state, phase: 'cancelled' };
-      return {
-        ...state,
-        phase: 'error',
-        errorCode: action.state || 'INTERNAL_ERROR',
-        retryable: true,
-      };
+    case 'recovering':
+      return { ...state, phase: 'recovering', requestId: action.requestId };
+    case 'pending':
+      return { ...state, phase: 'pending', requestId: action.requestId };
     case 'needConfirm':
       return {
         ...initialChatState,
+        ...carryLimits(state),
         phase: 'confirm',
         pendingMessage: action.message,
         confirmHint: action.hint,
+        convId: state.convId,
       };
     case 'confirmDismissed':
       return { ...state, phase: 'idle', pendingMessage: null, confirmHint: null };
     case 'needVerify':
-      return { ...initialChatState, phase: 'verify' };
+      return { ...initialChatState, ...carryLimits(state), phase: 'verify', convId: state.convId };
     case 'tooLong':
-      return { ...initialChatState, phase: 'tooLong', errorCode: 'VALIDATION_ERROR' };
+      return {
+        ...initialChatState,
+        ...carryLimits(state),
+        phase: 'tooLong',
+        errorCode: 'VALIDATION_ERROR',
+        convId: state.convId,
+      };
     case 'authRequired':
       return { ...initialChatState, phase: 'authRequired', errorCode: 'AUTH_REQUIRED' };
     case 'unblock':
-      return { ...state, blockedUntil: null };
+      return { ...state, blockedUntil: null, blockKind: null };
+    case 'concurrencyCleared':
+      return state.phase === 'concurrency' ? { ...state, concurrencyCleared: true } : state;
     default:
       return state;
   }
+}
+
+/**
+ * 统一的发送资格（P1-09）：输入框、Enter、历史卡、错误卡上的重试都先过这一关。
+ * 有请求在途、待查状态、并发未解除、限流或额度倒计时中都不能发。
+ */
+export function sendBlockedNow(state: ChatState): boolean {
+  return sendBlocked(state, Date.now());
+}
+
+export function sendBlocked(state: ChatState, now: number): boolean {
+  if (inFlight(state.phase) || state.phase === 'pending') return true;
+  if (state.phase === 'concurrency' && !state.concurrencyCleared) return true;
+  if (state.quotaBlocked) return true;
+  return state.blockedUntil != null && state.blockedUntil > now;
 }
 
 /** 规范 §6.1 “立绘状态”列 */
 export function mascotStateFor(phase: ChatPhase): MascotState {
   switch (phase) {
     case 'thinking':
+    case 'recovering':
+    case 'pending':
     case 'concurrency':
       return 'thinking';
     case 'speaking':
@@ -238,6 +311,8 @@ export function statusLineKey(phase: ChatPhase): string {
     quota: 'quota',
     busy: 'busy',
     error: 'error',
+    recovering: 'recovering',
+    pending: 'pending',
   };
   return `chat.line.${map[phase]}`;
 }
@@ -248,20 +323,22 @@ export type SendButton =
   | { kind: 'waiting' }
   | { kind: 'loginFirst' }
   | { kind: 'countdown'; until: number }
-  | { kind: 'until'; until: number };
+  | { kind: 'until'; until: number }
+  /** 额度用完且不知道重置时间：只写“今日额度已用完”，不显示伪造的时间 */
+  | { kind: 'quotaBlocked' };
 
-/** 规范 §6.1 “发送按钮”列 */
+/** 规范 §6.1 “发送按钮”列。blocked：倒计时是否还没走完 */
 export function sendButtonFor(state: ChatState, tooLong: boolean, blocked: boolean): SendButton {
   if (inFlight(state.phase)) return { kind: 'stop' };
-  if (state.phase === 'concurrency') return { kind: 'waiting' };
+  if (state.phase === 'pending') return { kind: 'waiting' };
+  if (state.phase === 'concurrency' && !state.concurrencyCleared) return { kind: 'waiting' };
   if (state.phase === 'authRequired') return { kind: 'loginFirst' };
+  if (state.quotaBlocked) return { kind: 'quotaBlocked' };
   if (state.blockedUntil && blocked) {
-    return state.phase === 'quota'
+    return state.blockKind === 'quota'
       ? { kind: 'until', until: state.blockedUntil }
       : { kind: 'countdown', until: state.blockedUntil };
   }
-  // 额度用完但不知道重置时间：保持禁用，不自动重试
-  if (state.phase === 'quota' && state.blockedUntil == null) return { kind: 'until', until: 0 };
   return { kind: 'send', disabled: tooLong };
 }
 

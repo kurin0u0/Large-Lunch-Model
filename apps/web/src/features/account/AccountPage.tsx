@@ -1,17 +1,23 @@
-import { useId, useState, type FormEvent } from 'react';
+import { useId, useRef, useState, type FormEvent } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate } from 'react-router';
 import { authApi } from '@/api/account';
 import { isApiError } from '@/api/errors';
-import { authErrorView } from '@/features/auth/authErrors';
-import { OtpInput } from '@/features/auth/OtpInput';
-import { logout } from '@/features/auth/sessionActions';
+import { Banner } from '@/features/auth/AuthBanner';
+import { authErrorView, type AuthErrorView } from '@/features/auth/authErrors';
+import { OtpInput, type OtpHandle } from '@/features/auth/OtpInput';
+import { logout, privateKeys } from '@/features/auth/sessionActions';
+import { useRateLimited } from '@/features/auth/useRateLimited';
 import { useTurnstile } from '@/features/auth/useTurnstile';
 import { AgentPicker } from '@/features/persona/AgentPicker';
 import { formatClock, timeZoneLabel } from '@/lib/time';
+import { useCountdown } from '@/lib/useCountdown';
 import { usePrefs, type ThemePref } from '@/stores/prefs';
 import { useSession } from '@/stores/session';
+
+/** 重新发送验证码的冷却时间，与注册流程一致 */
+const RESEND_MS = 60_000;
 
 function ThemeSeg({ labelledBy }: { labelledBy: string }) {
   const { t } = useTranslation();
@@ -41,6 +47,10 @@ function ThemeSeg({ labelledBy }: { labelledBy: string }) {
   );
 }
 
+/**
+ * 验证邮箱（规范 §6.3）：与注册流程一致——发码后 60 秒冷却；限流按 retryUntil 禁用并倒计时；
+ * 验证码错误或过期时清空六格、聚焦第一格并行内提示（P2-08）。
+ */
 function VerifyEmail() {
   const { t } = useTranslation();
   const qc = useQueryClient();
@@ -48,55 +58,105 @@ function VerifyEmail() {
   const setUser = useSession((s) => s.setUser);
   const [sent, setSent] = useState(false);
   const [code, setCode] = useState('');
-  const [msg, setMsg] = useState<string | null>(null);
+  const [error, setError] = useState<AuthErrorView | null>(null);
+  const [done, setDone] = useState(false);
+  const [resendAt, setResendAt] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
   const ts = useTurnstile('auth_email_code');
+  const otp = useRef<OtpHandle>(null);
   const labelId = useId();
-  if (!user || user.emailVerified) return null;
+  const errId = useId();
+  const resendLeft = useCountdown(resendAt);
+  const limited = useRateLimited(error);
+  if (!user || (user.emailVerified && !done)) return null;
   const send = async () => {
+    if (limited || resendLeft > 0) return;
     const tk = ts.consume();
     if (!tk) return;
+    setBusy(true);
     try {
       await authApi.sendCode(user.email, 'VERIFY_EMAIL', tk);
       setSent(true);
-      setMsg(null);
+      setError(null);
+      setCode('');
+      setResendAt(Date.now() + RESEND_MS);
+      requestAnimationFrame(() => otp.current?.focusFirst());
     } catch (e) {
-      setMsg(authErrorView(e, 'code').banner);
+      setError(authErrorView(e, 'code'));
+    } finally {
+      setBusy(false);
     }
   };
   const verify = async (e: FormEvent) => {
     e.preventDefault();
+    if (code.length !== 6 || busy) return;
+    setBusy(true);
     try {
       await authApi.verifyEmail(code);
       setUser({ ...user, emailVerified: true });
+      setDone(true);
+      setError(null);
       await qc.invalidateQueries({ queryKey: ['me'] });
-      setMsg(t('account.verifyDone'));
     } catch (err) {
-      setMsg(authErrorView(err, 'submit').inline ?? authErrorView(err, 'submit').banner);
+      const v = authErrorView(err, 'submit');
+      setError(v);
+      if (v.field === 'code') {
+        setCode('');
+        otp.current?.focusFirst();
+      }
+    } finally {
+      setBusy(false);
     }
   };
+  if (done)
+    return (
+      <div className="card" style={{ padding: 18, marginTop: 14 }}>
+        <div className="banner" role="status">
+          {t('account.verifyDone')}
+        </div>
+      </div>
+    );
   return (
     <form
       className="card"
       style={{ padding: 18, display: 'grid', gap: 10, marginTop: 14 }}
       onSubmit={verify}
+      noValidate
     >
       <h2 style={{ margin: 0, fontSize: 18 }}>{t('account.verifyTitle')}</h2>
-      {msg && (
-        <div className="banner" role="status">
-          {msg}
-        </div>
-      )}
+      <Banner view={error?.field ? null : error} />
       {ts.element}
-      <button className="btn sm" type="button" onClick={() => void send()} disabled={!ts.ready}>
-        {t('account.verifySend')}
-      </button>
+      {resendLeft > 0 ? (
+        <span className="muted num">{t('auth.resendIn', { seconds: resendLeft })}</span>
+      ) : (
+        <button
+          className="btn sm"
+          type="button"
+          onClick={() => void send()}
+          disabled={busy || limited || !ts.ready}
+        >
+          {sent ? t('auth.resend') : t('account.verifySend')}
+        </button>
+      )}
       {sent && (
         <>
           <span className="label" id={labelId}>
             {t('auth.codeLabel')}
           </span>
-          <OtpInput value={code} onChange={setCode} labelId={labelId} />
-          <button className="btn sm primary" type="submit" disabled={code.length !== 6}>
+          <OtpInput
+            ref={otp}
+            value={code}
+            onChange={setCode}
+            labelId={labelId}
+            invalid={error?.field === 'code'}
+            describedBy={error?.field === 'code' ? errId : undefined}
+          />
+          {error?.field === 'code' && (
+            <div className="err-text" id={errId} role="alert">
+              {error.inline}
+            </div>
+          )}
+          <button className="btn sm primary" type="submit" disabled={busy || code.length !== 6}>
             {t('account.verifySubmit')}
           </button>
         </>
@@ -113,13 +173,20 @@ export function AccountPage() {
   const status = useSession((s) => s.status);
   const user = useSession((s) => s.user);
   const authed = status === 'authenticated';
-  const usage = useQuery({ queryKey: ['usage'], queryFn: authApi.usage, enabled: authed });
+  const usage = useQuery({
+    queryKey: privateKeys.usage(user?.id ?? null),
+    queryFn: authApi.usage,
+    enabled: authed,
+  });
   const agentId = useId();
   const themeId = useId();
+  const [logoutUnconfirmed, setLogoutUnconfirmed] = useState(false);
 
   const doLogout = async () => {
-    await logout(qc);
-    navigate('/', { replace: true });
+    const { serverOk } = await logout(qc);
+    // 服务端没确认：本机已清空，但留在本页明确告诉用户（P1-04）
+    if (serverOk) navigate('/', { replace: true });
+    else setLogoutUnconfirmed(true);
   };
 
   const prefs = (
@@ -146,6 +213,11 @@ export function AccountPage() {
       <h1 className="h-serif" style={{ margin: '0 0 16px', fontSize: 30 }}>
         {t('account.title')}
       </h1>
+      {logoutUnconfirmed && (
+        <div className="banner err" role="alert" data-testid="logout-unconfirmed">
+          {t('account.logoutUnconfirmed')}
+        </div>
+      )}
       {!authed && status !== 'unknown' && (
         <div className="notice" style={{ marginBottom: 16 }}>
           <div>
