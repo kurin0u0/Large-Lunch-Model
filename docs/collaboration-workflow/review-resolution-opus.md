@@ -42,4 +42,12 @@
 
 ## 复查
 
-改完后发回 Antigravity 复查，结论贴在 PR #8 的评论里。
+改完后发回 Antigravity 复查，对象是 `e9fde45`。结论是**批准**：第一轮 15 条都已解决，没有新的 P0–P2。原文见 [docs/04-reviews/collaboration-workflow-rereview-neon.md](../04-reviews/collaboration-workflow-rereview-neon.md)。
+
+另有 3 条 P3 建议，审阅方写明不阻塞批准，留给以后的单：
+
+1. PR 模板里 CHANGELOG 那一项，注明不上线部署的节点直接写在节点标题下。
+2. 检查脚本的三处边界：`## 自查` 也算必需小节；传入仓库外的 Markdown 时不报 `ValueError`；PR 模板缺失时捕获 `OSError`。
+3. 契约单合入了三份方案原稿时，写过方案原稿的角色算不算“在这个 PR 里提交过代码”，在 LLD 第 4 节写清楚。这一条涉及第 11 节第 5 条，由 Owner 定。
+
+批准以后，本 PR 只补了审阅记录（复查原文、本节、Spec、CHANGELOG、README 和文档索引里的审阅说明，AC 和 TDD 里的结果与文件数），没有改规则、模板和脚本。

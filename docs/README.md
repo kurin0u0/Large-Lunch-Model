@@ -70,7 +70,7 @@
 - [Claude Code 后端 CR（Opus）](04-reviews/backend-code-review-opus.md)、[Antigravity 后端 CR（Gemini Neon）](04-reviews/backend-code-review-neon.md)
 - [逐项验收结论（Astra）](backend-review/ac-astra.md)
 - [Codex React 前端 CR（Astra）](04-reviews/frontend-web-review-astra.md)、[Antigravity React 前端 CR（Gemini Neon）](04-reviews/frontend-web-review-neon.md)；处理结果见[评审处理记录（Opus）](frontend-web/review-resolution-opus.md)
-- [Antigravity 协作流程 v2 审阅（Gemini Neon）](04-reviews/collaboration-workflow-review-neon.md)；处理结果见[审阅意见处理记录（Opus）](collaboration-workflow/review-resolution-opus.md)
+- [Antigravity 协作流程 v2 审阅（Gemini Neon）](04-reviews/collaboration-workflow-review-neon.md)、[复查（Gemini Neon）](04-reviews/collaboration-workflow-rereview-neon.md)；处理结果见[审阅意见处理记录（Opus）](collaboration-workflow/review-resolution-opus.md)
 
 - [数据挖掘 V5 审阅（Astra）](04-reviews/data-mining-v5-review-astra.md)
 - [数据挖掘 V5 评审（Opus）](04-reviews/data-mining-v5-review-opus.md)

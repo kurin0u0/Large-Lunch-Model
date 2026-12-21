@@ -12,7 +12,7 @@
 - **每张单**：一单一个短分支，一两天内合。作者开 PR，审阅方一每次都要，高风险加审阅方二，写过代码的人不能审；意见打架由 Claude 裁决，拿不准或是当事方时交 Owner。自动检查全绿后作者自己合进 `main`。
 - **发布**：预发冒烟，高危操作（改库、动防火墙、删数据）由 Owner 手动批准，任何时候都不能跳过；Owner 在预发上验收，然后灰度、全量、核实线上，最后交发布报告。
 - **节点文档**改为按需求算（[规则 4](docs/00-workflow/agent-workflow.md#规则-4开发节点按需求算)）。需求、数据需求单和派活单用 GitHub Issue 模板开，PR 用 [PR 模板](.github/pull_request_template.md)。
-- **审阅**：合入前由 Antigravity（Gemini，审阅方一）审阅。第一轮 15 条意见全部处理，见[审阅处理记录](docs/collaboration-workflow/review-resolution-opus.md)；文档检查脚本 `tools/docs/check_workflow_docs.py` 逐字核对原图的 132 处文字。
+- **审阅**：合入前由 Antigravity（Gemini，审阅方一）审阅。第一轮 15 条意见全部处理，第二轮复查批准，见[审阅处理记录](docs/collaboration-workflow/review-resolution-opus.md)；文档检查脚本 `tools/docs/check_workflow_docs.py` 逐字核对原图的 132 处文字。
 - 安全扫描、评测集回归、灰度和监控等还没有，缺口清单在流程文档的 6.4 和 7.1。节点文档：[docs/collaboration-workflow/](docs/collaboration-workflow/spec-opus.md)。
 
 ## 2026-12-20 · React 前端应用（Opus）

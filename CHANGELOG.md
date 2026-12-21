@@ -21,7 +21,7 @@
 - 变更：[Agent 规则](docs/00-workflow/agent-workflow.md) 3 改成一单一个短分支、一两天内合、作者开 PR 作者合并，冲突时作者 rebase 自己的分支（[ADR 0021](docs/adr/0021-role-lanes-and-author-merge-opus.md)）；规则 4 改成开发节点按需求算，本文件改为按需求记，并新增「未发布」一节（[ADR 0022](docs/adr/0022-node-per-requirement-opus.md)）。
 - 变更：`CONTRIBUTING.md`、`AGENTS.md`、[文档索引](docs/README.md)同步新流程；CI 表补上 `web` 任务，并对照五类自动检查列出缺口。
 - 新增：PR 模板，以及需求、数据需求单、派活单三个 Issue 模板（[ADR 0023](docs/adr/0023-issues-for-requirements-and-tickets-opus.md)）；文档检查脚本 `tools/docs/check_workflow_docs.py`，逐字核对原图的 132 处文字是否写进了正文，两块灰底区域是否画进了 mermaid 图，并按 GitHub 的格式校验 Issue 模板。
-- 评审：合入前请 Antigravity（Gemini，审阅方一）审阅，第一轮需修改，15 条意见全部处理，逐条记在[审阅意见处理记录](docs/collaboration-workflow/review-resolution-opus.md)（[审阅原文](docs/04-reviews/collaboration-workflow-review-neon.md)）。主要改动：改正对原图的两处误读（“拿不准或是当事方，交给你”“解完冲突再查一次”）；契约单只改设计文档，OpenAPI 快照和迁移跟着后端实现单走；高危操作的 Owner 批准不能跳过；审阅位先排除写过代码的人再按顺序选；需求优先级写在 Issue 标题里。
+- 评审：合入前请 Antigravity（Gemini，审阅方一）审阅。第一轮需修改，15 条意见全部处理，逐条记在[审阅意见处理记录](docs/collaboration-workflow/review-resolution-opus.md)（[第一轮原文](docs/04-reviews/collaboration-workflow-review-neon.md)）；第二轮复查批准（[第二轮原文](docs/04-reviews/collaboration-workflow-rereview-neon.md)），3 条 P3 建议留给以后的单。主要改动：改正对原图的两处误读（“拿不准或是当事方，交给你”“解完冲突再查一次”）；契约单只改设计文档，OpenAPI 快照和迁移跟着后端实现单走；高危操作的 Owner 批准不能跳过；审阅位先排除写过代码的人再按顺序选；需求优先级写在 Issue 标题里。
 - 说明：本节点没有业务代码、迁移或 API 变更。安全扫描、评测集回归、前端契约测试、前端预发、高危操作审批、生产环境、功能开关、灰度和监控还没有，列在流程文档 6.4 和 7.1，按新流程另开单。节点文档：[docs/collaboration-workflow/](docs/collaboration-workflow/spec-opus.md)。
 
 ## 2026-12-20 · React 前端应用 · opus

@@ -63,4 +63,5 @@
 
 - 审阅方一：Gemini（Antigravity，`-neon`）。本节点是 Claude 写的，按流程 6.3 第 4、7 步，Claude 不能审，也不裁决本 PR 的分歧，有分歧交 Owner。
 - 第一轮（2026-12-21）：需修改（CR），2 条 P1、8 条 P2、5 条 P3，原文见 [docs/04-reviews/collaboration-workflow-review-neon.md](../04-reviews/collaboration-workflow-review-neon.md)。15 条全部处理。除了第 15 条第 4 小项（`backend-delivery.md` 里的 job 数）按审阅意见留给以后的运维或后端单，其余都在本 PR 里改完。逐条记在[审阅意见处理记录](review-resolution-opus.md)。
+- 第二轮（2026-12-21）：复查 `e9fde45`，结论批准。原文见 [docs/04-reviews/collaboration-workflow-rereview-neon.md](../04-reviews/collaboration-workflow-rereview-neon.md)，3 条 P3 建议留给以后的单。
 - 本节点不涉及接口、数据、权限、算法，按普通改动只配审阅方一。
