@@ -1,0 +1,37 @@
+name: 需求
+description: Owner 提需求，Claude 补成需求文档初稿，Owner 定稿后在标题里写上优先级，进需求池
+title: "[需求] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Owner 只填“想要什么”就行，其余由 Claude 起草，Owner 改定稿。流程见 docs/00-workflow/collaboration-process-opus.md 第 3 节。
+
+        定稿时 Owner 把标题改成 `[需求][P0] …` 到 `[需求][P3] …`。标题里写了优先级，就表示已定稿、进了需求池，在 Issue 列表里一眼就能看到。
+  - type: textarea
+    id: ask
+    attributes:
+      label: 想要什么
+      description: 一两句话
+    validations:
+      required: true
+  - type: textarea
+    id: users
+    attributes:
+      label: 用户
+      description: 谁会用，在什么场景下用
+  - type: textarea
+    id: problem
+    attributes:
+      label: 问题
+      description: 现在哪里不好，为什么要做
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 验收标准
+      description: 逐条可验证。上线前 Owner 在预发上照着用一遍
+  - type: textarea
+    id: metrics
+    attributes:
+      label: 成功指标
+      description: 上线后看哪些数字判断成没成

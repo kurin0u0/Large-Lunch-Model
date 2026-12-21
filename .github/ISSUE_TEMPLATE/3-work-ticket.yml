@@ -1,0 +1,81 @@
+name: 派活单
+description: Claude 定好契约后拆出的单，一单一分支，一两天内合
+title: "[单] "
+body:
+  - type: input
+    id: requirement
+    attributes:
+      label: 所属需求和节点
+      description: 例如 #12，docs/dish-filter/
+    validations:
+      required: true
+  - type: dropdown
+    id: owner
+    attributes:
+      label: 负责人
+      description: 按目录派。DeepSeek 接手时不改这里，在评论里说明
+      options:
+        - Claude（技术负责人、前端）
+        - Gemini（数据、评测）
+        - ChatGPT（后端、算法）
+        - Grok（运维）
+    validations:
+      required: true
+  - type: input
+    id: paths
+    attributes:
+      label: 涉及目录
+      description: 例如 apps/web/src/features/search/
+  - type: textarea
+    id: task
+    attributes:
+      label: 要做什么
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: 完成标准
+      description: 对应节点 AC 的哪几条，要加哪些测试
+  - type: dropdown
+    id: risk
+    attributes:
+      label: 风险等级
+      description: 高风险的单需要审阅方二。选了高风险，在下一项勾上碰到的类别
+      options:
+        - 普通
+        - 高风险
+    validations:
+      required: true
+  - type: checkboxes
+    id: risk-areas
+    attributes:
+      label: 高风险类别（可多选，普通的单不勾）
+      options:
+        - label: 接口（OpenAPI、SSE 事件、错误码）
+        - label: 数据（迁移、数据口径、标注规则、过敏原和忌口规则）
+        - label: 权限（认证、角色、会话、CORS、CSP、密钥）
+        - label: 算法（推荐、排序、规则引擎、模型和提示词）
+  - type: checkboxes
+    id: dangerous
+    attributes:
+      label: 高危操作（发布时要 Owner 手动批准）
+      options:
+        - label: 改库
+        - label: 动防火墙
+        - label: 删数据
+  - type: input
+    id: flag
+    attributes:
+      label: 功能开关
+      description: 一两天做不完的功能先藏在开关后面，写开关名；没有就留空
+  - type: input
+    id: branch
+    attributes:
+      label: 分支名
+      description: type/topic-模型名，例如 feat/42-dish-filter-opus
+  - type: input
+    id: depends
+    attributes:
+      label: 依赖
+      description: 先要合进 main 的单，例如 #40
