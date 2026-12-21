@@ -15,7 +15,7 @@ body:
       label: 负责人
       description: 按目录派。DeepSeek 接手时不改这里，在评论里说明
       options:
-        - Claude（前端）
+        - Claude（技术负责人、前端）
         - Gemini（数据、评测）
         - ChatGPT（后端、算法）
         - Grok（运维）
@@ -41,15 +41,21 @@ body:
     id: risk
     attributes:
       label: 风险等级
-      description: 高风险的单需要审阅方二
+      description: 高风险的单需要审阅方二。选了高风险，在下一项勾上碰到的类别
       options:
         - 普通
-        - 高风险：接口
-        - 高风险：数据
-        - 高风险：权限
-        - 高风险：算法
+        - 高风险
     validations:
       required: true
+  - type: checkboxes
+    id: risk-areas
+    attributes:
+      label: 高风险类别（可多选，普通的单不勾）
+      options:
+        - label: 接口（OpenAPI、SSE 事件、错误码）
+        - label: 数据（迁移、数据口径、标注规则、过敏原和忌口规则）
+        - label: 权限（认证、角色、会话、CORS、CSP、密钥）
+        - label: 算法（推荐、排序、规则引擎、模型和提示词）
   - type: checkboxes
     id: dangerous
     attributes:

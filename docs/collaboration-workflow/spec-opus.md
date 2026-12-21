@@ -28,6 +28,7 @@
 - 新增 `.github/pull_request_template.md` 和三个 Issue 模板（需求、数据需求单、派活单）。
 - 新增检查脚本 `tools/docs/check_workflow_docs.py`。
 - ADR 0021、0022、0023。
+- 第一轮审阅后新增：审阅原文 `docs/04-reviews/collaboration-workflow-review-neon.md` 和[审阅意见处理记录](review-resolution-opus.md)。
 
 ## 3. 不做什么
 
@@ -57,3 +58,9 @@
 ## 6. 待 Owner 确认
 
 流程文档[第 11 节](../00-workflow/collaboration-process-opus.md#11-本文补充的规则)列了 10 条图里没画、为了落地补上的规则。其中“节点文档按需求算”已经由 Owner 在 2026-12-21 选定，其余 9 条等 Owner 在 PR 上确认或删改。
+
+## 7. 审阅
+
+- 审阅方一：Gemini（Antigravity，`-neon`）。本节点是 Claude 写的，按流程 6.3 第 4、7 步，Claude 不能审，也不裁决本 PR 的分歧，有分歧交 Owner。
+- 第一轮（2026-12-21）：需修改（CR），2 条 P1、8 条 P2、5 条 P3，原文见 [docs/04-reviews/collaboration-workflow-review-neon.md](../04-reviews/collaboration-workflow-review-neon.md)。15 条全部处理。除了第 15 条第 4 小项（`backend-delivery.md` 里的 job 数）按审阅意见留给以后的运维或后端单，其余都在本 PR 里改完。逐条记在[审阅意见处理记录](review-resolution-opus.md)。
+- 本节点不涉及接口、数据、权限、算法，按普通改动只配审阅方一。

@@ -30,8 +30,8 @@ flowchart LR
 
 ## 3. 与现有系统的边界
 
-- **CI**（`.github/workflows/ci.yml`）：本节点不改。五类自动检查里，代码规范、单元测试已覆盖；契约测试只覆盖后端；安全扫描只有文件卫生检查；评测集回归没有。缺口由 Grok 和 Gemini 另开单补。
-- **部署**（`.github/workflows/deploy.yml`）：就是流程里的“部署到预发”。本节点不改。高危操作审批、生产、灰度和监控都还没有，列在流程文档 7.1。
+- **CI**（`.github/workflows/ci.yml`）：本节点不改。五类自动检查里，代码规范和单元测试覆盖了大部分服务，但 `services/ingestion`、`services/annotation` 和 `tools/` 只查语法；契约测试覆盖后端的 OpenAPI 快照和 MySQL 迁移，不覆盖前端；安全扫描只有文件卫生检查；评测集回归没有。对照见流程文档 6.4，缺口由 Grok 和 Gemini 另开单补。
+- **部署**（`.github/workflows/deploy.yml`）：就是流程里的“部署到预发”。现在要在 `main` 上手动触发，整个预发部署走 `staging` environment 审批；`deploy/staging.sh` 在启动或冒烟失败时自动切回上一次成功的镜像。本节点不改。改库这类高危操作还没有拆出来单独审批，生产、灰度和监控也还没有，列在流程文档 7.1。
 - **GitHub 设置**：所有 PR 由同一个账号开，无法用 Approve 表示审阅通过，审阅结论改为固定格式的 PR 评论。分支保护不能开 Required approvals。
 - **数据合规**：沿用 `CONTRIBUTING.md` §4 和[数据要求](../01-requirements/data-requirements.md)的来源授权规则，流程里新增“爬取前查条款和 robots”和“清洗时剔除注入指令”两条。
 - **文档目录**：沿用 [ADR 0010](../adr/0010-docs-by-workflow-stage-opus.md) 的按环节分目录，新增 `01-requirements/data-reports/`、`05-delivery/releases/` 和 `06-post-launch/`，第一次用到时再建。

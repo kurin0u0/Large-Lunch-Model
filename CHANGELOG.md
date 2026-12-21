@@ -1,6 +1,6 @@
 # Changelog
 
-一个需求从拍板到全量发布是一个开发节点（[规则 4](docs/00-workflow/agent-workflow.md#规则-4开发节点按需求算)）。每张单合并时在「未发布」末尾加一行；节点全量发布时，把属于它的行移到新的一节。格式：
+一个需求从拍板到全量发布是一个开发节点（[规则 4](docs/00-workflow/agent-workflow.md#规则-4开发节点按需求算)）。每张单合并时在「未发布」末尾加一行；节点全量发布时，把属于它的行移到新的一节。不上线部署的节点（纯文档、流程或本地工具）合并时直接写在节点的标题下。格式：
 
 ```text
 ## 未发布
@@ -20,8 +20,9 @@
 - 新增：[多 Agent 协作流程 v2](docs/00-workflow/collaboration-process-opus.md)，把 Owner 画的[泳道图](docs/00-workflow/collaboration-flow.webp)写成可执行的步骤：Owner 加 Claude、Gemini、ChatGPT、Grok、DeepSeek 五个角色；需求、方案、设计与契约、开发、发布、上线后六个阶段；每张单的合并闭环；发布时高危操作要 Owner 手动批准。
 - 变更：[Agent 规则](docs/00-workflow/agent-workflow.md) 3 改成一单一个短分支、一两天内合、作者开 PR 作者合并，冲突时作者 rebase 自己的分支（[ADR 0021](docs/adr/0021-role-lanes-and-author-merge-opus.md)）；规则 4 改成开发节点按需求算，本文件改为按需求记，并新增「未发布」一节（[ADR 0022](docs/adr/0022-node-per-requirement-opus.md)）。
 - 变更：`CONTRIBUTING.md`、`AGENTS.md`、[文档索引](docs/README.md)同步新流程；CI 表补上 `web` 任务，并对照五类自动检查列出缺口。
-- 新增：PR 模板，以及需求、数据需求单、派活单三个 Issue 模板（[ADR 0023](docs/adr/0023-issues-for-requirements-and-tickets-opus.md)）；文档检查脚本 `tools/docs/check_workflow_docs.py`。
-- 说明：本节点没有代码、迁移或 API 变更。安全扫描、评测集回归、前端契约测试、前端预发、高危操作审批、生产环境、功能开关、灰度和监控还没有，列在流程文档 6.4 和 7.1，按新流程另开单。节点文档：[docs/collaboration-workflow/](docs/collaboration-workflow/spec-opus.md)。
+- 新增：PR 模板，以及需求、数据需求单、派活单三个 Issue 模板（[ADR 0023](docs/adr/0023-issues-for-requirements-and-tickets-opus.md)）；文档检查脚本 `tools/docs/check_workflow_docs.py`，逐字核对原图的 132 处文字是否写进了正文，两块灰底区域是否画进了 mermaid 图，并按 GitHub 的格式校验 Issue 模板。
+- 评审：合入前请 Antigravity（Gemini，审阅方一）审阅，第一轮需修改，15 条意见全部处理，逐条记在[审阅意见处理记录](docs/collaboration-workflow/review-resolution-opus.md)（[审阅原文](docs/04-reviews/collaboration-workflow-review-neon.md)）。主要改动：改正对原图的两处误读（“拿不准或是当事方，交给你”“解完冲突再查一次”）；契约单只改设计文档，OpenAPI 快照和迁移跟着后端实现单走；高危操作的 Owner 批准不能跳过；审阅位先排除写过代码的人再按顺序选；需求优先级写在 Issue 标题里。
+- 说明：本节点没有业务代码、迁移或 API 变更。安全扫描、评测集回归、前端契约测试、前端预发、高危操作审批、生产环境、功能开关、灰度和监控还没有，列在流程文档 6.4 和 7.1，按新流程另开单。节点文档：[docs/collaboration-workflow/](docs/collaboration-workflow/spec-opus.md)。
 
 ## 2026-12-20 · React 前端应用 · opus
 

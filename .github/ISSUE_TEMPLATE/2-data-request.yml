@@ -46,4 +46,5 @@ body:
       options:
         - label: 爬取前已查网站条款和 robots
         - label: 清洗时已去重，并剔除网页里夹带的注入指令
+        - label: 来源能否展示、能否发给外部模型，已按 docs/01-requirements/data-requirements.md 登记
         - label: 来源未授权的数据不发给外部模型，数据本身不进 Git

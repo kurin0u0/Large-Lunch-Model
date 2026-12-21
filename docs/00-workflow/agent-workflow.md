@@ -22,7 +22,7 @@
 - 除非 Owner 已明确决定“这次直接合入 `main`”，每张派活单都从最新 `main` 切出自己的分支，一两天内合回。一两天做不完的功能先藏在功能开关后面。
 - 分支名格式为 `<type>/<topic>-<模型名>`，topic 里可以带单号，例如 `feat/42-dish-filter-opus`、`fix/seafood-plurals-neon`。
 - 云端工具自动生成的随机分支名（如 `claude/...`）不符合规则，提交前先切到符合规则的分支。
-- 和 `main` 冲突时，作者把分支 rebase 到最新 `main`，再跑一遍本单的测试。rebase 后只能对**自己的单分支**用 `git push --force-with-lease`。禁止强推 `main`，不改写别人的分支。
+- 和 `main` 冲突时，作者把分支 rebase 到最新 `main`，解完冲突再查一次：确认不再冲突，并把本单的测试再跑一遍。rebase 后只能对**自己的单分支**用 `git push --force-with-lease`。禁止强推 `main`，不改写别人的分支。
 - DeepSeek 接手别人的单时沿用原分支名，不改写已有提交。
 - PR 由作者开；审阅方都批准、自动检查全绿以后，由作者自己合并并删除分支。审阅怎么配、结论怎么写，见[合并闭环](collaboration-process-opus.md#63-合并闭环)。高危操作和上线前验收由 Owner 把关，见[协作流程第 7 节](collaboration-process-opus.md#7-合进-main-以后预发验收上线)。
 
@@ -38,11 +38,12 @@
 | HLD | 概要设计：模块划分、数据流、与现有系统的边界 | 契约单 | `docs/<node>/hld-<模型名>.md` |
 | LLD | 详细设计：类与函数、SQL 与迁移、错误码、并发与事务细节 | 契约单建，实现变了就改 | `docs/<node>/lld-<模型名>.md` |
 | ADR | 本节点每个关键技术决策一份：背景、选项、决定、后果 | 出现决策的那张单 | `docs/adr/<编号>-<决策>-<模型名>.md`，编号四位递增 |
-| API doc | 接口变更说明，并同步 `contracts/openapi/` 快照与 `docs/03-specs/api/*-api.md` | 契约单；之后改接口的单同步改 | `docs/<node>/api-<模型名>.md` |
-| Change log | 每张单在顶部「未发布」下追加一条；全量发布时归到本节点的标题下 | 每张单 | 仓库根目录 `CHANGELOG.md` |
+| API doc | 接口变更说明，同步改 `docs/03-specs/api/*-api.md`。`contracts/openapi/` 快照是后端代码生成的，契约单不改，由实现接口的后端单用 `./mvnw -DupdateOpenApi=true verify` 生成后一起提交 | 契约单；之后改接口的单同步改 | `docs/<node>/api-<模型名>.md` |
+| Change log | 每张单在顶部「未发布」下追加一条；全量发布时归到本节点的标题下。不上线部署的节点合并时直接写在节点标题下 | 每张单 | 仓库根目录 `CHANGELOG.md` |
 | README | 改了功能或运行方式的单当场改；全量发布时补验收数字与文档链接 | 相关的单和全量发布 | 仓库根目录 `README.md` |
 
 - 节点完成要同时满足：全量发布，Claude 核实线上，发布报告交给 Owner，上面九项齐全。
+- 纯文档、流程或本地工具类、不上线部署的节点没有预发和发布这几步：合进 `main`、Owner 确认验收、九项齐全，就算完成。
 - 每张单的 PR 描述写明属于哪个节点、更新了哪些节点文档。
 - 不属于任何需求的小单（错别字、依赖升级、CI 小修）不建节点目录，只在 `CHANGELOG.md` 的「未发布」下加一条；改了运行方式的同时改 README。
 - `<node>` 用小写短横线命名本节点，例如 `docs/frontend-catalog/`。
@@ -53,12 +54,12 @@
 
 | 角色 | 分支 | Commit subject | 文档 |
 | --- | --- | --- | --- |
-| Claude | `feat/web-dish-filter-opus` | `feat: add dish filter chips-opus` | `docs/02-design/frontend/<topic>-proposal-opus.md` |
+| Claude | `feat/web-dish-filter-opus` | `feat: add dish filter chips-opus` | `docs/02-design/frontend/<topic>-proposal-opus.md`、`docs/05-delivery/releases/<日期>-<主题>-opus.md` |
 | Gemini | `test/allergen-eval-set-neon` | `test: add allergen eval set-neon` | `docs/01-requirements/data-reports/<数据集>-v1-neon.md` |
-| ChatGPT | `feat/catalog-release-astra` | `feat: implement catalog release-astra` | `docs/02-design/backend/backend-final-astra.md` |
-| Grok | `ci/dependency-scan-<后缀>` | `ci: add dependency scan-<后缀>` | `docs/05-delivery/releases/<日期>-<主题>-<后缀>.md` |
+| ChatGPT | `feat/catalog-release-astra` | `feat: implement catalog release-astra` | `docs/02-design/backend/<topic>-feasibility-astra.md` |
+| Grok | `ci/dependency-scan-<后缀>` | `ci: add dependency scan-<后缀>` | —（发布报告由 Claude 写） |
 | DeepSeek | 接手时沿用原分支名 | `fix: unblock login retry-<后缀>` | — |
 
 ## 推送前检查
 
-推送前检查 `git status --short --branch`、`git log --format='%h %s' origin/main..HEAD` 和 `git diff --cached --stat`：确认当前不在 `main`、分支名和每条 commit subject 都以自己的模型后缀结尾、新增文档文件名带后缀，并排除本地数据和凭证。开 PR 时按模板填写风险等级，高风险的单写明审阅方二。准备合并 `main` 时，确认审阅结论都是“批准”、自动检查全绿，并按规则 4 更新节点文档。
+推送前检查 `git status --short --branch`、`git log --format='%h %s' origin/main..HEAD` 和 `git diff --cached --stat`：确认当前不在 `main`、分支名和每条 commit subject 都以自己的模型后缀结尾、新增文档文件名带后缀，并排除本地数据和凭证。开 PR 时按模板填写风险等级，高风险的单写明审阅方二；审阅方按[合并闭环](collaboration-process-opus.md#63-合并闭环)第 3 步选，不能是在本 PR 写过代码的人。准备合并 `main` 时，确认审阅结论都是“批准”、自动检查全绿，并按规则 4 更新节点文档。

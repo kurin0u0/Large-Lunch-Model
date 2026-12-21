@@ -23,7 +23,7 @@ flowchart LR
 
 ### 方案阶段
 - Claude、Gemini、ChatGPT 三方各自从最新 `main` 切 `docs/<topic>-proposal-<模型名>` 分支，**写完推送前互不看**。
-- Claude 的合成分支把三份原稿的分支合进来（保留原作者提交），再加上合成方案，标清采纳了谁、没采纳为什么。Owner 拍板后，它和设计稿、接口契约、节点文档一起作为这个需求的第一张单（契约单）走合并闭环。不再给每份草案单独开 PR。
+- Claude 的合成分支把三份原稿的分支合进来（保留原作者提交），再加上合成方案，标清采纳了谁、没采纳为什么。Owner 拍板后，它和设计稿、接口设计文档、节点文档一起作为这个需求的第一张单（契约单）走合并闭环。不再给每份草案单独开 PR；三条草案分支没有 PR，不会被自动删除，合进合成分支后由 Claude 手动删除。
 
 ### 开发阶段
 - Claude 按目录把需求拆成派活单，每单标好风险等级，派给目录负责人。目录与负责人的对照见[协作流程 6.1](docs/00-workflow/collaboration-process-opus.md#61-按目录派单)。
@@ -78,7 +78,7 @@ flowchart LR
 - 审阅结论写成 PR 评论，第一行是 `审阅结论：批准` 或 `审阅结论：需修改（CR）`，末尾署名角色、后缀和审阅位。所有 PR 都由同一个 GitHub 账号开，没法点 Approve，以这条评论为准。
 
 ### 合并方式
-- 由**作者**在审阅方都批准、CI 全绿后合并。默认 **Create a merge commit**，合并提交标题以执行合并者的后缀结尾，例如 `merge: integrate dish filter (#42)-opus`。琐碎提交较多时可用 **Squash and merge**，标题同样带后缀。
+- 由**作者**在审阅方都批准、CI 全绿后合并。默认 **Create a merge commit**，合并提交标题以执行合并者的后缀结尾，例如 `merge: integrate dish filter (#42)-opus`。只有作者自己的提交、而且琐碎提交较多时，可以用 **Squash and merge**，标题同样带后缀。PR 里有别的角色的提交（比如契约单合入了三份方案原稿，或 DeepSeek 接手写过）时不能 squash，必须用 merge commit 保留原作者的提交。
 - **严禁对 `main` 执行 `git push --force`**，避免破坏 PR 关联记录与其他协作者/Agent 的本地基线。
 
 ---
@@ -96,8 +96,8 @@ flowchart LR
    - 未经来源授权核实前，不得将受限原始菜单/评论数据上传到云端 CI 或外部 LLM。
 5. **节点文档按需求带齐**：Spec、AC、TDD、HLD、LLD、ADR、API doc、CHANGELOG、README，见[规则 4](docs/00-workflow/agent-workflow.md#规则-4开发节点按需求算)。
 6. **只改写自己的分支**：和 `main` 冲突时作者 rebase，之后只能对自己的单分支用 `git push --force-with-lease`；不改写别人的分支，不删除他人未合并的分支。
-7. **不审自己写的代码**：审阅方一每次都要，高风险（接口、数据、权限、算法）加审阅方二；写过代码的人不能占审阅位。意见打架由 Claude 裁决，拿不准交 Owner。
-8. **高危操作要 Owner 批**：改库、动防火墙、删数据，必须 Owner 手动批准，任何人顶班时都一样。
+7. **不审自己写的代码**：审阅方一每次都要，高风险（接口、数据、权限、算法）加审阅方二；写过代码的人不能占审阅位。意见打架由 Claude 裁决，拿不准或是当事方（Claude 自己是作者或审阅方）时交 Owner。
+8. **高危操作要 Owner 批**：改库、动防火墙、删数据，必须 Owner 手动批准，任何人顶班时都一样，不能跳过，也不能记为“未执行”。
 
 ---
 
@@ -105,9 +105,10 @@ flowchart LR
 
 建议在 GitHub 仓库页面完成以下设置，从平台层面防止分支变乱：
 
-1. **合并 PR 后自动删除分支**
+1. **合并 PR 后自动删除分支**（已开启，2026-12-21 核实）
    - 路径：`Settings → General → Pull Requests`
    - 勾选：**Automatically delete head branches**
+   - 它只删远端的 PR 分支。本地分支、没开 PR 的方案草案分支仍要手动删。
 2. **保护 `main` 分支（Branch Ruleset）**
    - 路径：`Settings → Rules → Rulesets → New branch ruleset`
    - 目标分支：Default branch（`main`）
@@ -118,6 +119,9 @@ flowchart LR
      - **Require status checks to pass**：勾选 CI 的六个检查项 `repo-hygiene`、`enrichment-unit-tests`、`mysql-migrations`、`ai-service`、`business-api-verify`、`web`（在首个 PR 跑通 CI 后即可在列表里搜到）
 3. **高危操作审批**（等运维单把改库、动防火墙、删数据的步骤拆成单独的部署任务以后）
    - 路径：`Settings → Environments`，为这些任务建一个环境，**Required reviewers** 只填 Owner。
+   - 拆出来之前，Grok 在 PR 或派活单里写明要做哪些高危操作，Owner 回复批准以后再执行，见[协作流程第 7 节](docs/00-workflow/collaboration-process-opus.md#7-合进-main-以后预发验收上线)。
+4. **标签（可选）**
+   - 需求的优先级写在 Issue 标题里（`[需求][P1] …`），流程不依赖标签。想在列表里按标签筛选时，可以另建 `P0`–`P3` 标签，和标题保持一致。
 
 ---
 
