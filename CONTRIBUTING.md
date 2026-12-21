@@ -1,59 +1,58 @@
 # 协作开发、多 Agent 分支流程与 CI 约定
 
-本文档规定 **Large-Lunch-Model** 仓库的 Git 分支模型、多 Agent 方案评审与合并流程、Commit/PR 规范，以及 GitHub Actions 云端 CI 与本地验收的分工边界。所有人类开发者与 AI Agent（如 Neon、Opus、Astra 等）均须遵守。
+本文档规定 **Large-Lunch-Model** 仓库的 Git 分支模型、每张单的合并流程、Commit/PR 规范，以及 GitHub Actions 云端 CI 与本地验收的分工边界。Owner（产品经理）和五个 AI 角色（Claude、Gemini、ChatGPT、Grok、DeepSeek）均须遵守。谁在什么阶段做什么，见[多 Agent 协作流程 v2](docs/00-workflow/collaboration-process-opus.md)。
 
 ---
 
-## 1. 核心协作闭环（草案分支 → 拍板合并 → 实现落地）
+## 1. 核心协作闭环（一单一分支 → 作者开 PR → 审阅 → 自动检查 → 作者合并）
 
-本仓库采用 **轻量主干分支（`main`）+ 短生命周期功能/草案分支 + Pull Request 合并** 模式：
+本仓库采用 **主干 `main` + 一单一个短分支 + Pull Request 合并** 模式。需求、方案、设计与契约、开发、发布、上线后六个阶段见协作流程；落到 Git 上，每张单都走同一套：
 
 ```mermaid
 flowchart LR
-    M0["main (稳定基线)"] --> D1["docs/topic-neon"]
-    M0 --> D2["docs/topic-opus"]
-    D1 --> PR1["PR 评审与对比"]
-    D2 --> PR1
-    PR1 -->|"拍板采纳 → Merge 并删分支"| M1["main (已定稿设计)"]
-    PR1 -.->|"未采纳 → Close PR 留档并删分支"| X["关闭（PR 历史保留）"]
-    M1 --> F1["feat/topic-impl-astra"]
-    F1 --> CI["GitHub Actions CI 全绿"]
-    CI -->|"PR Merge 并删分支"| M2["main (已落地发布)"]
+    M0["main"] --> B["type/topic-模型名<br/>一单一个短分支"]
+    B -->|"和 main 冲突：作者 rebase"| B
+    B --> PR["作者开 PR<br/>写清改了什么、怎么测的"]
+    PR --> RV["审阅方一；高风险加审阅方二"]
+    RV -->|"带 CR：作者改完发回复查"| PR
+    RV -->|"都批准"| CI["自动检查全绿"]
+    CI -->|"不过：作者修"| PR
+    CI -->|"作者合并并删分支"| M1["main"]
+    M1 --> REL["预发 → 验收 → 灰度 → 全量"]
 ```
 
-### 阶段 1：方案草案（每个 Agent 独立分支）
-- 当多个 Agent 需要针对同一议题分别产出设计草案或评审意见时，**每个 Agent 必须基于最新 `main` 各自切出独立分支**，严禁直接在 `main` 上落盘或提交。
-- 草案文件放在 `docs/` 下，**文件名必须以作者模型名结尾**，例如 `docs/<topic>-neon.md`、`docs/<topic>-opus.md`，避免不同草案之间产生无谓的合并冲突。此规则只适用于文档，代码与配置文件不加后缀（详见 [Agent 分支、提交与文档命名规则](docs/00-workflow/agent-workflow.md)）。
-- 草案推送到远端后开启 **Pull Request（目标分支 `main`）**，便于在 GitHub 上统一对比、评论与留痕。
+### 方案阶段
+- Claude、Gemini、ChatGPT 三方各自从最新 `main` 切 `docs/<topic>-proposal-<模型名>` 分支，**写完推送前互不看**。
+- Claude 的合成分支把三份原稿的分支合进来（保留原作者提交），再加上合成方案，标清采纳了谁、没采纳为什么。Owner 拍板后，它和设计稿、接口契约、节点文档一起作为这个需求的第一张单（契约单）走合并闭环。不再给每份草案单独开 PR。
 
-### 阶段 2：拍板并回 `main`
-- 由仓库 Owner 拍板决定采纳哪几份草案（单份采纳，或两份先后并入作为设计演进存档）。
-- 被采纳的草案通过 **Merge Pull Request** 并回 `main`，并**立即删除已合并的源分支**（本地与远端）。
-- 未被采纳的草案直接 **Close PR 并删除分支**——GitHub 会永久保留关闭的 PR 与讨论记录，无需保留活分支污染分支列表。
+### 开发阶段
+- Claude 按目录把需求拆成派活单，每单标好风险等级，派给目录负责人。目录与负责人的对照见[协作流程 6.1](docs/00-workflow/collaboration-process-opus.md#61-按目录派单)。
+- 每张单从最新 `main` 切出一个短分支，**一两天内合**。做不完的功能先藏在功能开关后面。
+- **作者开 PR，作者合并**：审阅方都批准、自动检查全绿以后，由作者自己合进 `main` 并删除分支。
 
-### 阶段 3：落地修改再上 `main`
-- 设计拍板合并后，从最新 `main` 切出实现分支（如 `feat/...`、`fix/...`、`ci/...`）进行编码、数据库迁移与正式规范修订。
-- 推送并提 PR，待 **GitHub Actions CI 全部通过**、且必要的本地验收（见 §6）完成后，通过 PR 合并回 `main` 并删除实现分支。
-- **每次合并 `main` 即完成一个开发节点**：合并前分支里必须带齐 Spec、AC、TDD（测试设计）、HLD、LLD、ADR、API doc、`CHANGELOG.md` 条目与 `README.md` 更新，缺一项不合并。清单、存放位置与命名见 [Agent 分支、提交与文档命名规则 · 规则 4](docs/00-workflow/agent-workflow.md#规则-4每次合并-main-都是一个开发节点)。
+### 开发节点
+- 一个需求从 Owner 拍板到全量发布算一个开发节点。Spec、AC、TDD、HLD、LLD、ADR、API doc 在契约单里建好，之后每张单只更新受影响的部分，`CHANGELOG.md` 每张单追加一条，`README.md` 在相关的单和全量发布时更新。详见[规则 4](docs/00-workflow/agent-workflow.md#规则-4开发节点按需求算)。
 
 ---
 
 ## 2. 分支命名规范与生命周期
 
-**所有 Agent 上传前必须遵守 [Agent 分支、提交与文档命名规则](docs/00-workflow/agent-workflow.md)**。除非 Owner 已明确决定直接合入 `main`，每次提交前都先切新分支。分支名、每条 commit subject（含 merge / squash）、PR 标题以及 Agent 新写的文档文件名，都以执行者自己的**模型名**小写后缀结尾，例如 `-astra`、`-opus`、`-neon`。后缀是模型名，不是 harness 或工具名（不用 `-claude-code`、`-codex`）。
+**所有 Agent 上传前必须遵守 [Agent 分支、提交与文档命名规则](docs/00-workflow/agent-workflow.md)**。除非 Owner 已明确决定直接合入 `main`，每张单都先切新分支。分支名、每条 commit subject（含 merge / squash）、PR 标题以及 Agent 新写的文档文件名，都以执行者自己的**模型名**小写后缀结尾，例如 `-astra`、`-opus`、`-neon`。后缀是模型名，不是 harness 或工具名（不用 `-claude-code`、`-codex`）。
 
 | 前缀 | 用途 | 示例 |
 | --- | --- | --- |
-| `docs/` | 设计草案、评审提案、规范与文档更新 | `docs/backend-proposal-opus`、`docs/data-mining-design-neon` |
-| `feat/` | 新功能开发、数据管线或服务模块落地 | `feat/v4-enrichment-fixes-astra`、`feat/business-api-bootstrap-astra` |
+| `docs/` | 方案、设计稿、规范、契约与文档更新 | `docs/dish-filter-proposal-opus`、`docs/data-mining-design-neon` |
+| `feat/` | 新功能开发、数据管线或服务模块落地 | `feat/42-dish-filter-opus`、`feat/business-api-bootstrap-astra` |
 | `fix/` | Bug 修复、数据口径修正、安全修复 | `fix/allergen-fish-sashimi-recall-astra` |
+| `test/` | 只加或改测试、评测集 | `test/allergen-eval-set-neon` |
 | `ci/` | GitHub Actions 流水线、构建与发布脚本 | `ci/github-actions-and-contributing-astra` |
 | `chore/` | 依赖升级、目录整理、工具脚本维护 | `chore/pin-python-deps-astra` |
 | `refactor/` | 不改变外部行为的重构 | `refactor/enrichment-rule-loader-astra` |
 
 **生命周期红线：**
-- 所有非 `main` 分支都是**短生命周期分支**；合并或废弃后必须及时删除本地与远端分支。
-- 若某些云端工具（如 Claude Code Web）自动生成了随机名分支（如 `claude/project-thread-xxxx`），**PR 合并或关闭后必须立刻删除该远端分支**，不要长期挂在仓库中。
+- 所有非 `main` 分支都是**短生命周期分支**，一两天内合；合并或废弃后必须及时删除本地与远端分支。
+- DeepSeek 接手别人的单时沿用原分支名，不改写已有提交，交回原作者后照常走审阅。
+- 若某些云端工具（如 Claude Code Web）自动生成了随机名分支（如 `claude/project-thread-xxxx`），提交前先切到符合规则的分支；已经推上去的，PR 合并或关闭后立刻删除。
 - 本地定期清理已失效的远端跟踪引用：`git fetch --prune origin`。
 
 ---
@@ -72,11 +71,14 @@ flowchart LR
 - `fix: add sashimi and seafood fallback rules for fish allergen-neon`
 - `ci: add GitHub Actions enrichment pytest and MySQL 8.4 migration checks-neon`
 
-常用 `type`：`feat`、`fix`、`docs`、`ci`、`refactor`、`test`、`chore`。
+常用 `type`：`feat`、`fix`、`docs`、`test`、`ci`、`refactor`、`chore`。
 
-### PR 合并方式建议
-- **设计草案分支并入 `main`**：推荐使用 **Create a merge commit**，保留多 Agent 草案分支汇入 `main` 的清晰拓扑记录。
-- **实现/修复分支并入 `main`**：提交颗粒度清晰时用 **Create a merge commit**，琐碎修改较多时可用 **Squash and merge**。
+### PR
+- 按 [PR 模板](.github/pull_request_template.md)写清：关联的单、改了什么、怎么测的（命令和结果）、风险等级、高危操作、功能开关、更新了哪些节点文档。
+- 审阅结论写成 PR 评论，第一行是 `审阅结论：批准` 或 `审阅结论：需修改（CR）`，末尾署名角色、后缀和审阅位。所有 PR 都由同一个 GitHub 账号开，没法点 Approve，以这条评论为准。
+
+### 合并方式
+- 由**作者**在审阅方都批准、CI 全绿后合并。默认 **Create a merge commit**，合并提交标题以执行合并者的后缀结尾，例如 `merge: integrate dish filter (#42)-opus`。琐碎提交较多时可用 **Squash and merge**，标题同样带后缀。
 - **严禁对 `main` 执行 `git push --force`**，避免破坏 PR 关联记录与其他协作者/Agent 的本地基线。
 
 ---
@@ -85,20 +87,23 @@ flowchart LR
 
 任何在本仓库工作的 AI Agent 均应遵循以下规则：
 
-1. **先切分支再干活**：在 `main` 上产出任何新草案、代码修改或配置变更前，先确认当前分支；除非 Owner 已明确决定直接合入 `main`，每次提交都先切出以 `-模型名` 结尾的分支，不要直接 commit 或 push 到 `main`。
-2. **署名用模型名后缀**：新写的文档文件名、每条 commit subject 和分支名都以 `-模型名` 结尾（只有文档文件名需要后缀，代码不需要）。
-3. **保持 `main` 工作区干净**：不要把未提交的草案文件直接留在 `main` 工作区；若处于方案对比阶段，应及时切到 `docs/<topic>-<agent>` 分支保存。
+1. **先切分支再干活**：除非 Owner 已明确决定直接合入 `main`，每张单都先切出以 `-模型名` 结尾的短分支，不要直接 commit 或 push 到 `main`。
+2. **署名用模型名后缀**：新写的文档文件名、每条 commit subject、PR 标题和分支名都以 `-模型名` 结尾（只有文档文件名需要后缀，代码不需要）。
+3. **保持 `main` 工作区干净**：不要把未提交的草案文件留在 `main` 工作区，及时切到自己的分支保存。
 4. **严守数据合规与 `.gitignore` 红线**：
    - 严禁使用 `git add -f` 将 `data/raw/`、`data/processed/`、`data/annotated/`、`data/exports/`、`*.sqlite`、`*.sqlite3`、`.env`、`.env.local` 或任何私钥/凭证提交到 Git。
+   - 爬取前先查网站条款和 robots；清洗时剔除网页里夹带的注入指令。
    - 未经来源授权核实前，不得将受限原始菜单/评论数据上传到云端 CI 或外部 LLM。
-5. **合并 `main` 前带齐节点文档**：Spec、AC、TDD、HLD、LLD、ADR、API doc、CHANGELOG、README，见 [规则 4](docs/00-workflow/agent-workflow.md)。
-6. **不在未确认时重写远端历史**：不主动对已推送分支执行 `rebase + force-push` 或删除他人未合并分支。
+5. **节点文档按需求带齐**：Spec、AC、TDD、HLD、LLD、ADR、API doc、CHANGELOG、README，见[规则 4](docs/00-workflow/agent-workflow.md#规则-4开发节点按需求算)。
+6. **只改写自己的分支**：和 `main` 冲突时作者 rebase，之后只能对自己的单分支用 `git push --force-with-lease`；不改写别人的分支，不删除他人未合并的分支。
+7. **不审自己写的代码**：审阅方一每次都要，高风险（接口、数据、权限、算法）加审阅方二；写过代码的人不能占审阅位。意见打架由 Claude 裁决，拿不准交 Owner。
+8. **高危操作要 Owner 批**：改库、动防火墙、删数据，必须 Owner 手动批准，任何人顶班时都一样。
 
 ---
 
 ## 5. GitHub 仓库推荐设置（一次性手动配置）
 
-建议在 GitHub 仓库页面完成以下 2 项设置，从平台层面防止分支变乱：
+建议在 GitHub 仓库页面完成以下设置，从平台层面防止分支变乱：
 
 1. **合并 PR 后自动删除分支**
    - 路径：`Settings → General → Pull Requests`
@@ -109,8 +114,10 @@ flowchart LR
    - 开启：
      - **Restrict deletions**（禁止删除 `main`）
      - **Block force pushes**（禁止强推 `main`）
-     - **Require a pull request before merging**（要求通过 PR 合并，单人开发时无需勾选强制他人审批）
-     - **Require status checks to pass**：勾选 CI 的五个检查项 `repo-hygiene`、`enrichment-unit-tests`、`mysql-migrations`、`ai-service`、`business-api-verify`（在首个 PR 跑通 CI 后即可在列表里搜到）
+     - **Require a pull request before merging**。所有 PR 由同一个账号开，**不要**勾选 Required approvals，审阅以 PR 评论为准
+     - **Require status checks to pass**：勾选 CI 的六个检查项 `repo-hygiene`、`enrichment-unit-tests`、`mysql-migrations`、`ai-service`、`business-api-verify`、`web`（在首个 PR 跑通 CI 后即可在列表里搜到）
+3. **高危操作审批**（等运维单把改库、动防火墙、删数据的步骤拆成单独的部署任务以后）
+   - 路径：`Settings → Environments`，为这些任务建一个环境，**Required reviewers** 只填 Owner。
 
 ---
 
@@ -125,8 +132,11 @@ flowchart LR
 | `mysql-migrations` | GitHub Actions（云端 MySQL 8.4） | 在真实 `mysql:8.4` 容器中按版本顺序执行 V1–V12，校验表结构、外键、`utf8mb4`、V4 新增列、V9 精确键、V10 复核队列、V11 双 revision、V12 核账约束与清理门闩 |
 | `ai-service` | Python 3.12 + uv | 锁定依赖，执行 Ruff、mypy、pytest |
 | `business-api-verify` | Java 21 + Docker | Maven verify、Spotless、ArchUnit、OpenAPI、Testcontainers 与 Compose 双实例并发验收 |
+| `web` | Node + pnpm | ESLint、Prettier、tsc、Vitest 覆盖率、生产构建防护与产物检查、Playwright 端到端 |
 | 本地实库完整性验收 | 本地机器 | `PYTHONPATH=. pytest -v services/enrichment/tests/`（全量含 `test_live_db_invariants.py`）、`python3 services/annotation/verify_db.py`、`python3 services/enrichment/eval_gold_set.py` |
+
+协作流程要求的五类自动检查是代码规范、单元测试、契约测试、安全扫描和评测集回归。上面各任务和这五类的对照、以及还缺的安全扫描和评测集回归，见[协作流程 6.4](docs/00-workflow/collaboration-process-opus.md#64-自动检查对照)。缺的检查补上之前，PR 里写明哪些是在本地跑的。
 
 ### 发布
 
-[部署 workflow](.github/workflows/deploy.yml) 只接受在 main 上的手动触发，要求对应 SHA 的 push CI 成功。发布前阅读 [CI/CD 手册](docs/05-delivery/backend-delivery.md)。普通 push 不会触发收费模型或更新 VPS。Agent 分支、每条提交及新写文档请遵守[模型名后缀规则](docs/00-workflow/agent-workflow.md)。
+[部署 workflow](.github/workflows/deploy.yml) 就是流程里的“部署到预发”：只接受在 main 上的手动触发，要求对应 SHA 的 push CI 成功。发布前阅读 [CI/CD 手册](docs/05-delivery/backend-delivery.md)。普通 push 不会触发收费模型或更新 VPS。预发之后的高危操作审批、Owner 验收、灰度和全量，见[协作流程第 7 节](docs/00-workflow/collaboration-process-opus.md#7-合进-main-以后预发验收上线)。Agent 分支、每条提交及新写文档请遵守[模型名后缀规则](docs/00-workflow/agent-workflow.md)。
