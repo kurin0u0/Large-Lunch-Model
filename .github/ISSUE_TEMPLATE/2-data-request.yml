@@ -1,0 +1,49 @@
+name: 数据需求单
+description: Claude 领需求后发现缺数据时开给 Gemini
+title: "[数据] "
+body:
+  - type: input
+    id: requirement
+    attributes:
+      label: 所属需求
+      description: 需求 Issue 的编号，例如 #12
+    validations:
+      required: true
+  - type: textarea
+    id: need
+    attributes:
+      label: 要什么数据
+      description: 范围、字段、数量、时效
+    validations:
+      required: true
+  - type: textarea
+    id: sources
+    attributes:
+      label: 来源
+      description: 打算从哪里取。Gemini 爬取前核对条款和 robots，把结论写在这里
+  - type: input
+    id: annotation
+    attributes:
+      label: 标注规范
+      description: 照哪份规范标注
+      value: docs/03-specs/data/annotated-data-spec.md
+  - type: textarea
+    id: spot-check
+    attributes:
+      label: 抽检
+      description: 抽多少条、合格线是多少。不合格就重标
+    validations:
+      required: true
+  - type: textarea
+    id: delivery
+    attributes:
+      label: 交付
+      description: 数据版本号和入库位置；分析报告放 docs/01-requirements/data-reports/
+  - type: checkboxes
+    id: compliance
+    attributes:
+      label: 合规
+      options:
+        - label: 爬取前已查网站条款和 robots
+        - label: 清洗时已去重，并剔除网页里夹带的注入指令
+        - label: 来源未授权的数据不发给外部模型，数据本身不进 Git
