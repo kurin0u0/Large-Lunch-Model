@@ -4,18 +4,21 @@
 
 | 文件夹 | 环节 | 放什么 |
 | --- | --- | --- |
-| [00-workflow](00-workflow/) | 协作流程 | Agent 分支、提交、PR 规则 |
+| [00-workflow](00-workflow/) | 协作流程 | 角色分工、每张单的流程、发布审批，Agent 分支、提交、PR 规则 |
 | [01-requirements](01-requirements/) | 需求与规划 | 产品范围、User Stories、数据要求、交付模式 |
 | [02-design](02-design/) | 方案设计 | 各方向的设计提案、对照方案与最终设计；按 `frontend/`、`backend/`、`data-mining/` 分 |
 | [03-specs](03-specs/) | 规范与契约 | 已定稿、可据以实现和验收的规范；按 `frontend/`、`api/`、`data/` 分 |
 | [04-reviews](04-reviews/) | 评审 | 代码与方案的同行评审记录 |
-| [05-delivery](05-delivery/) | 开发、交付与部署 | 本地开发、CI/CD、部署要求 |
+| [05-delivery](05-delivery/) | 开发、交付与部署 | 本地开发、CI/CD、部署要求；发布报告放 `releases/` |
+| `06-post-launch` | 上线后 | 上线后的数据分析和复盘；第一次复盘时建这个目录 |
 
 全局技术约束在仓库根目录的 [tech-stack-requirements.md](../tech-stack-requirements.md)，OpenAPI 契约在 [contracts/openapi/](../contracts/openapi/)。
 
 ## 00 协作流程
 
-- [Agent 分支和提交规则](00-workflow/agent-workflow.md)
+- [多 Agent 协作流程 v2（Opus）](00-workflow/collaboration-process-opus.md)：角色泳道、需求到上线后的六个阶段、每张单的合并闭环；原图 [collaboration-flow.webp](00-workflow/collaboration-flow.webp)
+- [Agent 分支、提交与文档命名规则](00-workflow/agent-workflow.md)
+- 需求、数据需求单、派活单用 GitHub Issue 模板，PR 用 [PR 模板](../.github/pull_request_template.md)
 
 ## 01 需求与规划
 
@@ -83,13 +86,14 @@
 - [前端 UI/UX 设计](frontend-ui-ux/spec-opus.md) · [AC](frontend-ui-ux/ac-opus.md) · [TDD](frontend-ui-ux/tdd-opus.md) · [HLD](frontend-ui-ux/hld-opus.md) · [LLD](frontend-ui-ux/lld-opus.md) · [API](frontend-ui-ux/api-opus.md)
 - [暗色主题与 AI 娘看板娘](frontend-theme-persona/spec-opus.md) · [AC](frontend-theme-persona/ac-opus.md) · [TDD](frontend-theme-persona/tdd-opus.md) · [HLD](frontend-theme-persona/hld-opus.md) · [LLD](frontend-theme-persona/lld-opus.md) · [API](frontend-theme-persona/api-opus.md)
 - [React 前端应用](frontend-web/spec-opus.md) · [AC](frontend-web/ac-opus.md) · [TDD](frontend-web/tdd-opus.md) · [HLD](frontend-web/hld-opus.md) · [LLD](frontend-web/lld-opus.md) · [API](frontend-web/api-opus.md) · [评审处理记录](frontend-web/review-resolution-opus.md)
+- [多 Agent 协作流程 v2](collaboration-workflow/spec-opus.md) · [AC](collaboration-workflow/ac-opus.md) · [TDD](collaboration-workflow/tdd-opus.md) · [HLD](collaboration-workflow/hld-opus.md) · [LLD](collaboration-workflow/lld-opus.md) · [API](collaboration-workflow/api-opus.md)
 - [ADR](adr/) · [CHANGELOG](../CHANGELOG.md) · [项目入口](../README.md)
 
 ## 新文档放哪里
 
-合并节点按[规则 4](00-workflow/agent-workflow.md) 放在 `docs/<node>/`，技术决策统一放在 `docs/adr/`。其他材料按下列步骤归档。
+节点文档按[规则 4](00-workflow/agent-workflow.md#规则-4开发节点按需求算) 放在 `docs/<node>/`，技术决策统一放在 `docs/adr/`。各阶段产出放哪里见[协作流程第 10 节](00-workflow/collaboration-process-opus.md#10-产出放哪里)，其他材料按下列步骤归档。
 
-1. 先判断环节：提案或对照方案放 `02-design/<方向>/`；定稿、可验收的放 `03-specs/<方向>/`；评审记录放 `04-reviews/`。
+1. 先判断环节：数据报告放 `01-requirements/data-reports/`；三份方案、合成方案和设计稿放 `02-design/<方向>/`；定稿、可验收的放 `03-specs/<方向>/`；评审记录放 `04-reviews/`；发布报告放 `05-delivery/releases/`；上线后的分析和复盘放 `06-post-launch/`。
 2. 文件名保留模型后缀（`-opus`、`-neon`、`-astra`），见 [Agent 规则](00-workflow/agent-workflow.md)。
 3. 新增或移动文档时同步更新本页和根 [README](../README.md) 的文档表，并检查相对链接。
 

@@ -4,6 +4,16 @@
 
 面向悉尼 CBD 及周边的门店和菜品目录，以可追溯的菜单事实支持预算内选餐，逐步扩展不同 Model、Persona 与 Skill。
 
+## 2026-12-21 · 多 Agent 协作流程 v2（Opus）
+
+协作方式换成 Owner 画的[泳道图](docs/00-workflow/collaboration-flow.webp)，完整说明见[协作流程 v2](docs/00-workflow/collaboration-process-opus.md)。
+
+- **角色**：Owner 是产品经理。Claude 负责技术和前端，Gemini 负责数据和评审，ChatGPT 负责后端和算法，Grok 负责运维和发布，DeepSeek 救火，可以顶任何位置。
+- **每张单**：一单一个短分支，一两天内合。作者开 PR，审阅方一每次都要，高风险加审阅方二，自动检查全绿后作者自己合进 `main`。
+- **发布**：预发冒烟，高危操作（改库、动防火墙、删数据）由 Owner 手动批准，Owner 在预发上验收，然后灰度、全量、核实线上，最后交发布报告。
+- **节点文档**改为按需求算（[规则 4](docs/00-workflow/agent-workflow.md#规则-4开发节点按需求算)）。需求、数据需求单和派活单用 GitHub Issue 模板开，PR 用 [PR 模板](.github/pull_request_template.md)。
+- 安全扫描、评测集回归、灰度和监控等还没有，缺口清单在流程文档的 6.4 和 7.1。节点文档：[docs/collaboration-workflow/](docs/collaboration-workflow/spec-opus.md)。
+
 ## 2026-12-20 · React 前端应用（Opus）
 
 前端应用写好了，在 [apps/web/](apps/web/README.md)。目前先连 mock 数据，后端接口稳定后可以直接联调。
@@ -139,8 +149,8 @@ curl -fsS 'http://127.0.0.1:8080/api/v1/menu-items/search?mode=DINE_IN&maxPrice=
 - 本轮后端复验通过 89 项 Java 测试、80 项 FastAPI 测试、161 项 enrichment 测试（含 13 项本地 SQLite 不变量）。2 Java + 2 FastAPI 的 mock 压测中，50 个用户同时提交最多 5 个在途，同账号 10 个 tab 最多 1 个在途，20 个相同 key 只触发 1 次 dispatch。这些是配额验证，不能作为生产吞吐量承诺。
 - [V5 数据挖掘规范](docs/03-specs/data/data-mining-v5-spec-neon.md)（承接 [V4 规范](docs/03-specs/data/data-mining-enrichment-spec.md)）已完成规则 `allergens:1.7.0`、三轮 300 规格隔离盲标验证（零样本 Round 3 蛋白 P 95.31% / 过敏原 R 89.34%，待外部人工独立性签字）、MySQL Flyway `V9` 精确键隔离与 `V10` 跨 release 核实结转、SQLite V5 原子迁移与 `GUEST` 预算档统一，并在本地重算主库（0 次外部 LLM 调用）；旧 300 菜样本仅作自检一致率。真实菜单与本地盲标工作表均未上传、未公开、未送外部模型，真实来源默认 `UNKNOWN`，只读校验可运行 `python3 tools/catalog-release/import_catalog.py`。
 - 首版推荐限定单人、单店、单渠道的一份已知价规格，未覆盖多件组合或加料定价。Next.js、真实模型、线上发信、live Turnstile、VPS / Cloudflare 和异地备份恢复仍需独立验收。
-- [Agent 分支、提交与文档命名规则](docs/00-workflow/agent-workflow.md)：除非 Owner 已决定直接合入 `main`，每次提交先开分支；分支名、PR 标题、每条 commit subject（含 merge、squash）以及 Agent 新写的文档文件名，都以执行者的**模型名**小写后缀结尾，例如 `-astra`、`-opus`、`-neon`（是模型名，不是 harness 名）。
-- 每次合并 `main` 都视为完成一个开发节点，合并前须带齐 Spec、AC、TDD、HLD、LLD、ADR、API doc、[CHANGELOG](CHANGELOG.md) 与本 README 的更新，详见[规则 4](docs/00-workflow/agent-workflow.md)。
+- [Agent 分支、提交与文档命名规则](docs/00-workflow/agent-workflow.md)：除非 Owner 已决定直接合入 `main`，每张单先开一个短分支；分支名、PR 标题、每条 commit subject（含 merge、squash）以及 Agent 新写的文档文件名，都以执行者的**模型名**小写后缀结尾，例如 `-astra`、`-opus`、`-neon`（是模型名，不是 harness 名）。
+- 开发节点按需求算（2026-12-21 起）：一个需求从拍板到全量发布是一个节点，须带齐 Spec、AC、TDD、HLD、LLD、ADR、API doc、[CHANGELOG](CHANGELOG.md) 与本 README 的更新，详见[规则 4](docs/00-workflow/agent-workflow.md#规则-4开发节点按需求算)。
 - 当前差距与后续里程碑见 [开发计划书（Opus）](docs/01-requirements/development-plan-opus.md)。
 
 ## 2026-12-12
@@ -231,7 +241,7 @@ powershell -ExecutionPolicy Bypass -File "..\..\scripts\open-login-chrome.ps1"
 
 ## 文档导航
 
-`docs/` 按开发流程环节分为 00 协作流程、01 需求、02 设计、03 规范与契约、04 评审、05 交付部署，完整索引与旧路径对照见 [docs/README.md](docs/README.md)。
+`docs/` 按开发流程环节分为 00 协作流程、01 需求、02 设计、03 规范与契约、04 评审、05 交付部署，以及第一次复盘时建的 06 上线后，完整索引与旧路径对照见 [docs/README.md](docs/README.md)。
 
 | 文件 | 解决的问题 |
 | --- | --- |
@@ -246,7 +256,8 @@ powershell -ExecutionPolicy Bypass -File "..\..\scripts\open-login-chrome.ps1"
 | [VPS 与 Cloudflare 部署要求](docs/05-delivery/deployment-requirements.md) | Compose、Tunnel / WAF / Turnstile / R2、Nginx、发信、CI/CD、备份恢复与成本 |
 | [本地开发要求](docs/05-delivery/local-development.md) | Host + Docker Compose（MySQL / Redis / Mailpit）、Turnstile mock、fixture、多实例验收与排障 |
 | [交付实践与团队组织](docs/01-requirements/delivery-model-comparison-au-us-cn.md) | 团队 ownership、Discovery / Alpha / Beta、Sprint 与交付协作建议 |
-| [协作、分支与 CI 规范](CONTRIBUTING.md) | 多 Agent 草案分支 → 拍板合并 → 实现落地的 Git 流程、Commit/PR 约定与 GitHub Actions CI 说明 |
+| [多 Agent 协作流程 v2](docs/00-workflow/collaboration-process-opus.md) | 角色泳道、需求到上线后的六个阶段、每张单的合并闭环和发布审批 |
+| [协作、分支与 CI 规范](CONTRIBUTING.md) | 一单一分支 → 作者开 PR → 审阅 → 自动检查 → 作者合并的 Git 流程、Commit/PR 约定与 GitHub Actions CI 说明 |
 
 先读 MVP 与 User Stories，再读总体技术栈和三份专题。User Stories 定义用户体验；技术基线第 5、7 节定义 Spring Boot 认证、admission 和 API contract；数据文档定义 schema；部署与本地文档规定各环境怎么执行和验收。相关 API、fixtures 和验收要一起改。
 
