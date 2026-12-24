@@ -378,19 +378,47 @@ jobs:
           ENV_DIR="$(mktemp -d)"
           OFFLINE_ENV_DIR=""
           SHADOW_HOST=""
+          PRE_EXISTING_SCHEMAS="$ENV_DIR/pre-existing-schemas.txt"
           chmod 700 "$ENV_DIR"
+          mysql_root_ci -N -B -e "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA ORDER BY SCHEMA_NAME;" > "$PRE_EXISTING_SCHEMAS"
+
+          is_probe_candidate() {
+            local candidate="$1" ch
+            for ch in x y z 0 1 2 3 4 5 6 7 8 9 a b c d e f g h j k m n p q r s t u v w; do
+              if [[ "$candidate" == "large${ch}lunch_ci" ]]; then
+                return 0
+              fi
+            done
+            return 1
+          }
+
+          list_new_probe_dbs() {
+            local skip_db="${1:-}" schema
+            while IFS= read -r schema; do
+              [[ -z "$schema" ]] && continue
+              [[ -n "$skip_db" && "$schema" == "$skip_db" ]] && continue
+              if is_probe_candidate "$schema" && ! grep -Fxq "$schema" "$PRE_EXISTING_SCHEMAS"; then
+                printf '%s\n' "$schema"
+              fi
+            done < <(mysql_root_ci -N -B -e "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA ORDER BY SCHEMA_NAME;" 2>/dev/null || true)
+          }
+
           cleanup() {
-            rm -rf "$ENV_DIR"
+            local stray
             if [[ -n "$OFFLINE_ENV_DIR" ]]; then rm -rf "$OFFLINE_ENV_DIR"; fi
             if [[ -n "$SHADOW_HOST" ]]; then
               mysql_root_ci -e "DROP USER IF EXISTS 'llm_app'@'${SHADOW_HOST}';" >/dev/null 2>&1 || true
             fi
+            mysql_root_ci -e "DROP USER IF EXISTS 'llm_app'@'192.0.2.%';" >/dev/null 2>&1 || true
             mysql_root_ci -e "DROP ROLE IF EXISTS 'ci_extra_role'@'%';" >/dev/null 2>&1 || true
             mysql_root_ci -e "DROP DATABASE IF EXISTS large_lunch_ci_offline_only;" >/dev/null 2>&1 || true
-            mysql_root_ci -e "DROP DATABASE IF EXISTS largexlunch_ci;" >/dev/null 2>&1 || true
-            for stray in $(mysql_root_ci -N -B -e "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE 'large_lunch_ci' AND SCHEMA_NAME != 'large_lunch_ci';" 2>/dev/null || true); do
-              mysql_root_ci -e "DROP DATABASE \`${stray}\`;" >/dev/null 2>&1 || true
-            done
+            if [[ -f "$PRE_EXISTING_SCHEMAS" ]]; then
+              while IFS= read -r stray; do
+                [[ -z "$stray" ]] && continue
+                mysql_root_ci -e "DROP DATABASE \`${stray}\`;" >/dev/null 2>&1 || true
+              done < <(list_new_probe_dbs "")
+            fi
+            rm -rf "$ENV_DIR"
           }
           trap cleanup EXIT
 
@@ -425,11 +453,20 @@ jobs:
           EOF
           chmod 600 "$ENV_DIR"/*.env
 
+          # (a0) Test-mode gating (astra-R4-P1-3): setting INIT_DB_DIRECT_MYSQL_* without --ci-test-mode MUST exit 2.
+          gate_init_rc=0
+          gate_init_out="$(LUNCH_ENV_DIR="$ENV_DIR" INIT_DB_DIRECT_MYSQL_HOST=127.0.0.1 INIT_DB_DIRECT_MYSQL_PORT=3306 bash deploy/init-db-users.sh --phase post-migrate 2>&1)" || gate_init_rc=$?
+          if (( gate_init_rc != 2 )) || ! grep -q -- "--ci-test-mode" <<< "$gate_init_out"; then
+            echo "ERROR: Expected init-db-users.sh without --ci-test-mode to exit 2 (got rc=$gate_init_rc)" >&2
+            printf '%s\n' "$gate_init_out" >&2
+            exit 1
+          fi
+
           run_init_direct() {
             LUNCH_ENV_DIR="$ENV_DIR" \
             INIT_DB_DIRECT_MYSQL_HOST=127.0.0.1 \
             INIT_DB_DIRECT_MYSQL_PORT=3306 \
-              bash deploy/init-db-users.sh "$@"
+              bash deploy/init-db-users.sh --ci-test-mode "$@"
           }
 
           dump_all_grants() {
@@ -461,7 +498,8 @@ jobs:
           fi
           role_cnt="$(mysql_root_ci -N -B -r -e "SELECT COUNT(*) FROM mysql.role_edges WHERE TO_HOST = '%' AND TO_USER IN ('llm_migrator','llm_app','llm_backup','llm_monitor');")"
           def_role_cnt="$(mysql_root_ci -N -B -r -e "SELECT COUNT(*) FROM mysql.default_roles WHERE HOST = '%' AND USER IN ('llm_migrator','llm_app','llm_backup','llm_monitor');")"
-          test "$role_cnt" = "0" && test "$def_role_cnt" = "0"
+          test "$role_cnt" = "0"
+          test "$def_role_cnt" = "0"
 
           # Idempotent second post-migrate run must preserve identical SHOW GRANTS across all 4 accounts.
           run_init_direct --phase post-migrate
@@ -490,22 +528,39 @@ jobs:
           mysql_root_ci -e "CREATE ROLE IF NOT EXISTS 'ci_extra_role'@'%'; GRANT SELECT ON large_lunch_ci.source TO 'ci_extra_role'@'%'; GRANT 'ci_extra_role'@'%' TO 'llm_app'@'%'; SET DEFAULT ROLE 'ci_extra_role'@'%' TO 'llm_app'@'%';"
           r_before="$(mysql_root_ci -N -B -r -e "SELECT COUNT(*) FROM mysql.role_edges WHERE TO_USER = 'llm_app' AND TO_HOST = '%';")"
           d_before="$(mysql_root_ci -N -B -r -e "SELECT COUNT(*) FROM mysql.default_roles WHERE USER = 'llm_app' AND HOST = '%';")"
-          test "$r_before" = "1" && test "$d_before" = "1"
+          test "$r_before" = "1"
+          test "$d_before" = "1"
           run_init_direct --phase post-migrate
           r_after="$(mysql_root_ci -N -B -r -e "SELECT COUNT(*) FROM mysql.role_edges WHERE TO_USER = 'llm_app' AND TO_HOST = '%';")"
           d_after="$(mysql_root_ci -N -B -r -e "SELECT COUNT(*) FROM mysql.default_roles WHERE USER = 'llm_app' AND HOST = '%';")"
-          test "$r_after" = "0" && test "$d_after" = "0"
+          test "$r_after" = "0"
+          test "$d_after" = "0"
           mysql_root_ci -e "DROP ROLE IF EXISTS 'ci_extra_role'@'%';"
 
-          # (c4) Add WITH GRANT OPTION drift on BOTH llm_app table grant and llm_backup dynamic SHOW_ROUTINE -> must be remediated (astra-R3-P2-2).
+          # (c4) Add WITH GRANT OPTION drift on BOTH llm_app table grant and llm_backup dynamic SHOW_ROUTINE -> must be remediated (astra-R3-P2-2, astra-R4-P2-12).
           mysql_root_ci -e "GRANT SELECT ON large_lunch_ci.users TO 'llm_app'@'%' WITH GRANT OPTION; GRANT SHOW_ROUTINE ON *.* TO 'llm_backup'@'%' WITH GRANT OPTION;"
-          app_wgo_before="$(mysql_root_ci -N -B -r -e "SELECT COUNT(*) FROM information_schema.TABLE_PRIVILEGES WHERE GRANTEE = '''llm_app''@''%''' AND IS_GRANTABLE = 'YES';")"
+          app_wgo_before="$(mysql_root_ci -N -B -r -e "SELECT PRIVILEGE_TYPE FROM information_schema.TABLE_PRIVILEGES WHERE GRANTEE = '''llm_app''@''%''' AND TABLE_SCHEMA = 'large_lunch_ci' AND TABLE_NAME = 'users' AND IS_GRANTABLE = 'YES' ORDER BY PRIVILEGE_TYPE;")"
+          expected_users_wgo="$(printf 'INSERT\nSELECT\nUPDATE')"
+          if [[ "$app_wgo_before" != "$expected_users_wgo" ]]; then
+            echo "ERROR: Expected INSERT/SELECT/UPDATE on users to all be grantable before c4 reconcile, got: $app_wgo_before" >&2
+            exit 1
+          fi
           bak_wgo_before="$(mysql_root_ci -N -B -r -e "SELECT WITH_GRANT_OPTION FROM mysql.global_grants WHERE USER = 'llm_backup' AND HOST = '%' AND PRIV = 'SHOW_ROUTINE';")"
-          test "$app_wgo_before" = "1" && test "$bak_wgo_before" = "Y"
+          if [[ "$bak_wgo_before" != "Y" ]]; then
+            echo "ERROR: Expected llm_backup SHOW_ROUTINE WITH_GRANT_OPTION='Y' before c4 reconcile, got '$bak_wgo_before'" >&2
+            exit 1
+          fi
           run_init_direct --phase post-migrate
-          app_wgo_after="$(mysql_root_ci -N -B -r -e "SELECT COUNT(*) FROM information_schema.TABLE_PRIVILEGES WHERE GRANTEE = '''llm_app''@''%''' AND IS_GRANTABLE = 'YES';")"
+          app_wgo_after="$(mysql_root_ci -N -B -r -e "SELECT COUNT(*) FROM information_schema.TABLE_PRIVILEGES WHERE GRANTEE = '''llm_app''@''%''' AND TABLE_SCHEMA = 'large_lunch_ci' AND TABLE_NAME = 'users' AND IS_GRANTABLE = 'YES';")"
+          if [[ "$app_wgo_after" != "0" ]]; then
+            echo "ERROR: Expected 0 grantable privileges on users after c4 reconcile, got '$app_wgo_after'" >&2
+            exit 1
+          fi
           bak_wgo_after="$(mysql_root_ci -N -B -r -e "SELECT WITH_GRANT_OPTION FROM mysql.global_grants WHERE USER = 'llm_backup' AND HOST = '%' AND PRIV = 'SHOW_ROUTINE';")"
-          test "$app_wgo_after" = "0" && test "$bak_wgo_after" = "N"
+          if [[ "$bak_wgo_after" != "N" ]]; then
+            echo "ERROR: Expected llm_backup SHOW_ROUTINE WITH_GRANT_OPTION='N' after c4 reconcile, got '$bak_wgo_after'" >&2
+            exit 1
+          fi
 
           grants_after_revoke="$(dump_all_grants)" || exit 1
           if [[ "$grants_after_revoke" != "$grants_after_second" ]]; then
@@ -528,6 +583,17 @@ jobs:
           if (( host_rc == 0 )) || ! grep -q "CURRENT_USER() mismatch" <<< "$host_out"; then
             echo "ERROR: Expected CURRENT_USER() host mismatch failure for shadow host account (got rc=$host_rc)" >&2
             printf '%s\n' "$host_out" >&2
+            exit 1
+          fi
+
+          # (c6) Non-matching specific-host managed account ('llm_app'@'192.0.2.%') must be rejected from root mysql.user view (astra-R4-P1-5).
+          mysql_root_ci -e "CREATE USER 'llm_app'@'192.0.2.%' IDENTIFIED BY '${APP_PW}' REQUIRE SSL; GRANT SELECT ON large_lunch_ci.catalog_state TO 'llm_app'@'192.0.2.%';"
+          c6_rc=0
+          c6_out="$(run_init_direct --phase post-migrate 2>&1)" || c6_rc=$?
+          mysql_root_ci -e "DROP USER IF EXISTS 'llm_app'@'192.0.2.%';"
+          if (( c6_rc == 0 )) || ! grep -q "unexpected non-'%' host for managed account in mysql.user: llm_app@192.0.2.%" <<< "$c6_out"; then
+            echo "ERROR: Expected c6 root mysql.user host check to reject 'llm_app'@'192.0.2.%' (got rc=$c6_rc)" >&2
+            printf '%s\n' "$c6_out" >&2
             exit 1
           fi
 
@@ -555,24 +621,31 @@ jobs:
           chmod 600 "$OFFLINE_ENV_DIR"/*.env
           mysql_root_ci -e "DROP DATABASE IF EXISTS large_lunch_ci_offline_only; CREATE DATABASE large_lunch_ci_offline_only; CREATE TABLE large_lunch_ci_offline_only.source (id INT PRIMARY KEY);"
           off_pre_rc=0
-          off_pre_out="$(LUNCH_ENV_DIR="$OFFLINE_ENV_DIR" INIT_DB_DIRECT_MYSQL_HOST=127.0.0.1 INIT_DB_DIRECT_MYSQL_PORT=3306 bash deploy/init-db-users.sh --phase pre-migrate 2>&1)" || off_pre_rc=$?
+          off_pre_out="$(LUNCH_ENV_DIR="$OFFLINE_ENV_DIR" INIT_DB_DIRECT_MYSQL_HOST=127.0.0.1 INIT_DB_DIRECT_MYSQL_PORT=3306 bash deploy/init-db-users.sh --ci-test-mode --phase pre-migrate 2>&1)" || off_pre_rc=$?
           if (( off_pre_rc != 10 )) || ! grep -q "REFUSED_PRE_MIGRATE_ALREADY_INITIALIZED" <<< "$off_pre_out"; then
             echo "ERROR: Expected pre-migrate exit 10 on offline-tables-only DB (got rc=$off_pre_rc)" >&2
             printf '%s\n' "$off_pre_out" >&2
             exit 1
           fi
+          grants_before_off_auto="$(dump_all_grants)" || exit 1
           off_auto_rc=0
-          off_auto_out="$(LUNCH_ENV_DIR="$OFFLINE_ENV_DIR" INIT_DB_DIRECT_MYSQL_HOST=127.0.0.1 INIT_DB_DIRECT_MYSQL_PORT=3306 bash deploy/init-db-users.sh --phase auto 2>&1)" || off_auto_rc=$?
-          if (( off_auto_rc == 0 )); then
-            echo "ERROR: Expected --phase auto refusal on offline-tables-only DB without Flyway history" >&2
+          off_auto_out="$(LUNCH_ENV_DIR="$OFFLINE_ENV_DIR" INIT_DB_DIRECT_MYSQL_HOST=127.0.0.1 INIT_DB_DIRECT_MYSQL_PORT=3306 bash deploy/init-db-users.sh --ci-test-mode --phase auto 2>&1)" || off_auto_rc=$?
+          if (( off_auto_rc == 0 )) || ! grep -q "REFUSED_AUTO_UNMIGRATED_NONEMPTY" <<< "$off_auto_out"; then
+            echo "ERROR: Expected --phase auto refusal with REFUSED_AUTO_UNMIGRATED_NONEMPTY on offline-tables-only DB (got rc=$off_auto_rc)" >&2
             printf '%s\n' "$off_auto_out" >&2
+            exit 1
+          fi
+          grants_after_off_auto="$(dump_all_grants)" || exit 1
+          if [[ "$grants_after_off_auto" != "$grants_before_off_auto" ]]; then
+            echo "ERROR: Rejected --phase auto on offline-tables-only DB unexpectedly altered managed account grants!" >&2
+            diff -u <(printf '%s\n' "$grants_before_off_auto") <(printf '%s\n' "$grants_after_off_auto") >&2 || true
             exit 1
           fi
           mysql_root_ci -e "DROP DATABASE large_lunch_ci_offline_only;"
           rm -rf "$OFFLINE_ENV_DIR"
           OFFLINE_ENV_DIR=""
 
-          # (f) Probe DB cleanup failure must warn and exit non-zero; normal run must leave zero stray probe DBs (astra-R3-P3-3).
+          # (f) Probe DB cleanup failure must warn and exit non-zero; normal run must leave zero stray probe DBs (astra-R3-P3-3, astra-R4-P2-13).
           probe_fail_rc=0
           probe_fail_out="$(INIT_DB_TEST_FAIL_PROBE_CLEANUP=true run_init_direct --phase post-migrate 2>&1)" || probe_fail_rc=$?
           if (( probe_fail_rc == 0 )) || ! grep -q "WARNING: Failed to drop temporary wildcard probe database" <<< "$probe_fail_out"; then
@@ -580,11 +653,12 @@ jobs:
             printf '%s\n' "$probe_fail_out" >&2
             exit 1
           fi
-          for stray in $(mysql_root_ci -N -B -e "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE 'large_lunch_ci' AND SCHEMA_NAME NOT IN ('large_lunch_ci', 'largexlunch_ci');"); do
+          while IFS= read -r stray; do
+            [[ -z "$stray" ]] && continue
             mysql_root_ci -e "DROP DATABASE \`${stray}\`;"
-          done
+          done < <(list_new_probe_dbs "largexlunch_ci")
           run_init_direct --phase post-migrate
-          leftover_probes="$(mysql_root_ci -N -B -e "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE 'large_lunch_ci' AND SCHEMA_NAME NOT IN ('large_lunch_ci', 'largexlunch_ci');")"
+          leftover_probes="$(list_new_probe_dbs "largexlunch_ci")"
           if [[ -n "$leftover_probes" ]]; then
             echo "ERROR: Stray wildcard probe DB(s) remained after clean run: $leftover_probes" >&2
             exit 1
@@ -630,7 +704,19 @@ jobs:
           }
           trap cleanup_drill_data EXIT
 
-          # Case 1: Empty ledger + active_release_id IS NULL -> backup-mysql.sh manifest v2 + restore-drill.sh PASS
+          # Case 0: Test-mode gating (astra-R4-P1-3): direct test env vars without --ci-test-mode MUST exit 2.
+          rd_gate_rc=0
+          rd_gate_out="$(RESTORE_DRILL_DIRECT_MYSQL_HOST=127.0.0.1 \
+            RESTORE_DRILL_DIRECT_MYSQL_PORT=3306 \
+            RESTORE_DRILL_DIRECT_MYSQL_USER=root \
+            bash scripts/backup/restore-drill.sh --verify-existing-db --db-name large_lunch_ci 2>&1)" || rd_gate_rc=$?
+          if (( rd_gate_rc != 2 )) || ! grep -q -- "--ci-test-mode" <<< "$rd_gate_out"; then
+            echo "ERROR: Expected restore-drill.sh without --ci-test-mode to exit 2 (got rc=$rd_gate_rc)" >&2
+            printf '%s\n' "$rd_gate_out" >&2
+            exit 1
+          fi
+
+          # Case 1: Empty ledger + active_release_id IS NULL -> backup-mysql.sh manifest v2 + restore-drill.sh PASS (db_only)
           META1="$TMP_DRILL/empty.meta.json"
           BACKUP_DIRECT_MYSQL_HOST=127.0.0.1 \
           BACKUP_DIRECT_MYSQL_PORT=3306 \
@@ -638,19 +724,19 @@ jobs:
           BACKUP_DIRECT_MYSQL_DB=large_lunch_ci \
           BACKUP_TEST_EMIT_SNAPSHOT_ONLY=true \
           BACKUP_TEST_MANIFEST_OUT="$META1" \
-            bash scripts/backup/backup-mysql.sh
+            bash scripts/backup/backup-mysql.sh --ci-test-mode
 
           OUT1="$(RESTORE_DRILL_DIRECT_MYSQL_HOST=127.0.0.1 \
             RESTORE_DRILL_DIRECT_MYSQL_PORT=3306 \
             RESTORE_DRILL_DIRECT_MYSQL_USER=root \
-            bash scripts/backup/restore-drill.sh --verify-existing-db --db-name large_lunch_ci --meta-file "$META1")"
+            bash scripts/backup/restore-drill.sh --ci-test-mode --verify-existing-db --db-name large_lunch_ci --meta-file "$META1")"
           printf '%s\n' "$OUT1" | python3 -c '
           import json, sys
           d = json.load(sys.stdin)
           assert d["status"] == "PASS", d
           assert d["meta_verified"] is True, d
           assert d["manifest_version"] == 2, d
-          assert d["verification_level"] == "full", d
+          assert d["verification_level"] == "db_only", d
           assert d["active_release_id"] is None, d
           '
 
@@ -685,19 +771,19 @@ jobs:
           BACKUP_DIRECT_MYSQL_DB=large_lunch_ci \
           BACKUP_TEST_EMIT_SNAPSHOT_ONLY=true \
           BACKUP_TEST_MANIFEST_OUT="$META2" \
-            bash scripts/backup/backup-mysql.sh
+            bash scripts/backup/backup-mysql.sh --ci-test-mode
 
           OUT2="$(RESTORE_DRILL_DIRECT_MYSQL_HOST=127.0.0.1 \
             RESTORE_DRILL_DIRECT_MYSQL_PORT=3306 \
             RESTORE_DRILL_DIRECT_MYSQL_USER=root \
-            bash scripts/backup/restore-drill.sh --verify-existing-db --db-name large_lunch_ci --meta-file "$META2")"
+            bash scripts/backup/restore-drill.sh --ci-test-mode --verify-existing-db --db-name large_lunch_ci --meta-file "$META2")"
           printf '%s\n' "$OUT2" | python3 -c '
           import json, sys
           d = json.load(sys.stdin)
           assert d["status"] == "PASS", d
           assert d["meta_verified"] is True, d
           assert d["manifest_version"] == 2, d
-          assert d["verification_level"] == "full", d
+          assert d["verification_level"] == "db_only", d
           assert d["active_release_id"] == "NONE", d
           '
 
@@ -713,14 +799,72 @@ jobs:
           trunc_out="$(RESTORE_DRILL_DIRECT_MYSQL_HOST=127.0.0.1 \
             RESTORE_DRILL_DIRECT_MYSQL_PORT=3306 \
             RESTORE_DRILL_DIRECT_MYSQL_USER=root \
-            bash scripts/backup/restore-drill.sh --verify-existing-db --db-name large_lunch_ci --meta-file "$META_BAD" 2>&1)" || trunc_rc=$?
+            bash scripts/backup/restore-drill.sh --ci-test-mode --verify-existing-db --db-name large_lunch_ci --meta-file "$META_BAD" 2>&1)" || trunc_rc=$?
           if (( trunc_rc == 0 )) || ! grep -q "missing required field" <<< "$trunc_out"; then
             echo "ERROR: Expected truncated v2 manifest to be rejected (got rc=$trunc_rc)" >&2
             printf '%s\n' "$trunc_out" >&2
             exit 1
           fi
 
-          # Case 3: Negative orphan ai_reconciliation row (inserted with session FOREIGN_KEY_CHECKS=0) must fail with recon=1.
+          # Case 2c: Malformed sha256 in direct mode must be rejected (astra-R4-P2-9).
+          META_BAD_SHA="$TMP_DRILL/bad-sha.meta.json"
+          python3 - "$META2" "$META_BAD_SHA" <<'INNER_PY'
+          import json, sys
+          m = json.load(open(sys.argv[1], encoding="utf-8"))
+          m["sha256"] = "not-a-valid-sha256"
+          json.dump(m, open(sys.argv[2], "w", encoding="utf-8"))
+          INNER_PY
+          bad_sha_rc=0
+          bad_sha_out="$(RESTORE_DRILL_DIRECT_MYSQL_HOST=127.0.0.1 \
+            RESTORE_DRILL_DIRECT_MYSQL_PORT=3306 \
+            RESTORE_DRILL_DIRECT_MYSQL_USER=root \
+            bash scripts/backup/restore-drill.sh --ci-test-mode --verify-existing-db --db-name large_lunch_ci --meta-file "$META_BAD_SHA" 2>&1)" || bad_sha_rc=$?
+          if (( bad_sha_rc == 0 )) || ! grep -q "Manifest sha256" <<< "$bad_sha_out"; then
+            echo "ERROR: Expected malformed sha256 in direct mode to be rejected (got rc=$bad_sha_rc)" >&2
+            printf '%s\n' "$bad_sha_out" >&2
+            exit 1
+          fi
+
+          # Case 2d: Invalid or mismatched database field in manifest must be rejected (astra-R4-P2-10).
+          for db_case in null list wrong; do
+            META_BAD_DB="$TMP_DRILL/bad-db-${db_case}.meta.json"
+            python3 - "$META2" "$META_BAD_DB" "$db_case" <<'INNER_PY'
+          import json, sys
+          m = json.load(open(sys.argv[1], encoding="utf-8"))
+          mode = sys.argv[3]
+          if mode == "null":
+              m["database"] = None
+          elif mode == "list":
+              m["database"] = ["large_lunch_ci"]
+          else:
+              m["database"] = "other_schema"
+          json.dump(m, open(sys.argv[2], "w", encoding="utf-8"))
+          INNER_PY
+            bad_db_rc=0
+            bad_db_out="$(RESTORE_DRILL_DIRECT_MYSQL_HOST=127.0.0.1 \
+              RESTORE_DRILL_DIRECT_MYSQL_PORT=3306 \
+              RESTORE_DRILL_DIRECT_MYSQL_USER=root \
+              bash scripts/backup/restore-drill.sh --ci-test-mode --verify-existing-db --db-name large_lunch_ci --meta-file "$META_BAD_DB" 2>&1)" || bad_db_rc=$?
+            if (( bad_db_rc == 0 )) || ! grep -q "Manifest database" <<< "$bad_db_out"; then
+              echo "ERROR: Expected invalid/mismatched manifest database (${db_case}) to be rejected (got rc=$bad_db_rc)" >&2
+              printf '%s\n' "$bad_db_out" >&2
+              exit 1
+            fi
+          done
+
+          # Case 2e: --require-consistent-snapshot without --meta-file must be rejected (astra-R4-P2-11).
+          req_cons_rc=0
+          req_cons_out="$(RESTORE_DRILL_DIRECT_MYSQL_HOST=127.0.0.1 \
+            RESTORE_DRILL_DIRECT_MYSQL_PORT=3306 \
+            RESTORE_DRILL_DIRECT_MYSQL_USER=root \
+            bash scripts/backup/restore-drill.sh --ci-test-mode --verify-existing-db --db-name large_lunch_ci --require-consistent-snapshot 2>&1)" || req_cons_rc=$?
+          if (( req_cons_rc == 0 )) || ! grep -q "require-consistent-snapshot" <<< "$req_cons_out"; then
+            echo "ERROR: Expected --require-consistent-snapshot without --meta-file to be rejected (got rc=$req_cons_rc)" >&2
+            printf '%s\n' "$req_cons_out" >&2
+            exit 1
+          fi
+
+          # Case 3: Negative orphan ai_reconciliation row (inserted with session FOREIGN_KEY_CHECKS=0) must fail with exact integrity counts (astra-R4-P3-3).
           mysql_ci <<'SQL'
           SET FOREIGN_KEY_CHECKS=0;
           INSERT INTO ai_reconciliation (request_id, actor_id, evidence_ref, input_tokens, output_tokens)
@@ -731,9 +875,9 @@ jobs:
           orphan_out="$(RESTORE_DRILL_DIRECT_MYSQL_HOST=127.0.0.1 \
             RESTORE_DRILL_DIRECT_MYSQL_PORT=3306 \
             RESTORE_DRILL_DIRECT_MYSQL_USER=root \
-            bash scripts/backup/restore-drill.sh --verify-existing-db --db-name large_lunch_ci 2>&1)" || orphan_rc=$?
-          if (( orphan_rc == 0 )) || ! grep -q "recon=1" <<< "$orphan_out"; then
-            echo "ERROR: Expected restore-drill.sh to catch orphan ai_reconciliation row with recon=1 (got rc=$orphan_rc)" >&2
+            bash scripts/backup/restore-drill.sh --ci-test-mode --verify-existing-db --db-name large_lunch_ci 2>&1)" || orphan_rc=$?
+          if (( orphan_rc == 0 )) || ! grep -Eq 'orphans: sess=0 role=0 offer=0 aireq=0 recon=1 neg_recon=0\)' <<< "$orphan_out"; then
+            echo "ERROR: Expected restore-drill.sh to catch orphan ai_reconciliation row with exact counts (sess=0 role=0 offer=0 aireq=0 recon=1 neg_recon=0; got rc=$orphan_rc)" >&2
             printf '%s\n' "$orphan_out" >&2
             exit 1
           fi
@@ -787,10 +931,10 @@ jobs:
         run: ./scripts/verify-backend.sh
       - name: Validate deployment templates
         run: |
-          for script in deploy/staging.sh deploy/init-db-users.sh deploy/bootstrap-vps.sh scripts/backup/backup-mysql.sh scripts/backup/restore-drill.sh scripts/ops/health-monitor.sh; do
+          for script in deploy/staging.sh deploy/staging_runtime.sh deploy/init-db-users.sh deploy/bootstrap-vps.sh scripts/backup/backup-mysql.sh scripts/backup/restore-drill.sh scripts/ops/backup_config.sh scripts/ops/health-monitor.sh; do
             bash -n "$script"
           done
-          python3 -m py_compile scripts/ops/check-staging-config.py scripts/ops/validate_staging_env.py scripts/ops/env_file.py deploy/verify_db_grants.py deploy/release_manager.py
+          python3 -m py_compile scripts/ops/check-staging-config.py scripts/ops/validate_staging_env.py scripts/ops/env_file.py scripts/backup/verify_backup_artifact.py deploy/verify_db_grants.py deploy/release_manager.py
           API_IMAGE=local/api AI_IMAGE=local/ai WEB_IMAGE=local/web \
             docker compose -f deploy/compose.staging.yaml --profile migration --profile tunnel config --no-env-resolution --quiet
           python3 scripts/ops/check-staging-config.py

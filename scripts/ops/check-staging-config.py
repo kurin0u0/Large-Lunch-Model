@@ -25,6 +25,8 @@ Verifies invariants that `docker compose config --quiet` alone cannot prove:
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import importlib.util
 import json
 import os
@@ -143,6 +145,11 @@ def check_compose_staging() -> list[str]:
     redis_hc = " ".join(str(x) for x in ((redis_svc.get("healthcheck") or {}).get("test") or []))
     if "REDISCLI_AUTH=" not in redis_hc or re.search(r"\s-a\s", redis_hc):
         errors.append("redis healthcheck must use REDISCLI_AUTH env var and never pass -a password on CLI argv")
+
+    for svc_name in ("migration", "api"):
+        svc_env = (services.get(svc_name) or {}).get("environment") or {}
+        if str(svc_env.get("DB_PORT", "")) != "3306":
+            errors.append(f"service {svc_name} must pin environment.DB_PORT='3306' (got {svc_env.get('DB_PORT')!r})")
 
     return errors
 
@@ -438,6 +445,20 @@ def check_flyway_version_queries() -> list[str]:
             if "COUNT(*)" in clause.upper():
                 continue
             errors.append(f"{rel} must not inline its own flyway_schema_history version query: {clause!r}")
+
+    # astra-R4-P1-4: no script under deploy/ or scripts/ may read FLYWAY_VERSION_SQL_FILE override
+    self_path = Path(__file__).resolve()
+    for base_dir in (ROOT / "deploy", ROOT / "scripts"):
+        for path in sorted(base_dir.rglob("*")):
+            if not path.is_file() or path.resolve() == self_path:
+                continue
+            if path.suffix not in (".sh", ".py"):
+                continue
+            txt = path.read_text(encoding="utf-8", errors="ignore")
+            non_c = "\n".join(ln for ln in txt.splitlines() if not ln.lstrip().startswith("#"))
+            if "FLYWAY_VERSION_SQL_FILE" in non_c:
+                errors.append(f"{path.relative_to(ROOT)} must not read FLYWAY_VERSION_SQL_FILE override")
+
     return errors
 
 
@@ -465,8 +486,45 @@ def check_init_db_users_safety() -> list[str]:
         errors.append("deploy/init-db-users.sh must emit stable refusal marker when pre-migrate is rejected")
     if "verify_db_grants.py" not in non_comment:
         errors.append("deploy/init-db-users.sh must invoke shared deploy/verify_db_grants.py")
-    if "verify_db_grants.py" not in (ROOT / "deploy/staging.sh").read_text(encoding="utf-8"):
+    stg_text = (ROOT / "deploy/staging.sh").read_text(encoding="utf-8")
+    stg_non_comment = "\n".join(ln for ln in stg_text.splitlines() if not ln.lstrip().startswith("#"))
+    if "verify_db_grants.py" not in stg_non_comment:
         errors.append("deploy/staging.sh must invoke shared deploy/verify_db_grants.py")
+    if "REFUSED_AUTO_UNMIGRATED_NONEMPTY" not in non_comment:
+        errors.append("deploy/init-db-users.sh must emit stable REFUSED_AUTO_UNMIGRATED_NONEMPTY refusal marker")
+
+    # astra-R4-P1-3: reject_staging_test_env_vars must execute BEFORE the first docker command in deploy/staging.sh
+    rej_idx = stg_non_comment.find("reject_staging_test_env_vars")
+    docker_match = re.search(r"\bdocker\b", stg_non_comment)
+    if rej_idx == -1:
+        errors.append("deploy/staging.sh must invoke reject_staging_test_env_vars")
+    elif docker_match is not None and rej_idx > docker_match.start():
+        errors.append("deploy/staging.sh must call reject_staging_test_env_vars BEFORE the first docker command")
+
+    # astra-R4-P1-3: pre-deploy backup verification must run BEFORE run_migration
+    vb_idx = stg_non_comment.find("VERIFY_BACKUP_PY")
+    mig_idx = stg_non_comment.find("run_migration()")
+    if vb_idx == -1 or mig_idx == -1 or vb_idx > mig_idx:
+        errors.append("deploy/staging.sh must verify pre-deploy backup artifacts BEFORE run_migration")
+
+    # astra-R4-P1-5: both init-db-users.sh and staging.sh must pass --managed-users and ROOT_MYSQL_USERS
+    for rel, txt in (("deploy/init-db-users.sh", non_comment), ("deploy/staging.sh", stg_non_comment)):
+        if "--managed-users" not in txt or "ROOT_MYSQL_USERS" not in txt:
+            errors.append(f"{rel} must pass --managed-users and ROOT_MYSQL_USERS to verify_db_grants.py")
+
+    # astra-R4-P3-5: auxiliary scripts must use release_manager.py resolve-compose
+    for rel in ("deploy/init-db-users.sh", "scripts/backup/backup-mysql.sh", "scripts/ops/health-monitor.sh"):
+        t = (ROOT / rel).read_text(encoding="utf-8")
+        nc = "\n".join(ln for ln in t.splitlines() if not ln.lstrip().startswith("#"))
+        if "resolve-compose" not in nc:
+            errors.append(f"{rel} must use release_manager.py resolve-compose instead of ad-hoc current checks")
+
+    # astra-R4-P2-7: backup-mysql.sh and health-monitor.sh must share scripts/ops/backup_config.sh
+    for rel in ("scripts/backup/backup-mysql.sh", "scripts/ops/health-monitor.sh"):
+        t = (ROOT / rel).read_text(encoding="utf-8")
+        nc = "\n".join(ln for ln in t.splitlines() if not ln.lstrip().startswith("#"))
+        if "backup_config.sh" not in nc or "resolve_backup_config" not in nc:
+            errors.append(f"{rel} must share scripts/ops/backup_config.sh resolve_backup_config")
 
     for var_name, table_name in (
         ("CUR_USER_PRIVS", "information_schema.USER_PRIVILEGES"),
@@ -595,12 +653,38 @@ def check_staging_env_validator_tests() -> list[str]:
             ("inline comment with tab canary", f"A=abc\t# {canary}\n"),
             ("malformed line", f"NOT_A_KV_{canary}\n"),
         ]
+        bad_env_files.extend([
+            ("backslash in password", f"DB_APP_PASSWORD=abc\\{canary}\n"),
+            ("backslash escape sequence", f"DB_MIGRATION_PASSWORD=foo\\n{canary}\n"),
+        ])
         for label, content in bad_env_files:
             fpath = td_path / "test.env"
-            fpath.write_text(content, encoding="utf-8")
+            fpath.write_bytes(content.encode("utf-8"))
             try:
                 env_mod.parse_strict_env_file(fpath)
                 errors.append(f"env_file unexpectedly accepted invalid file: {label}")
+            except env_mod.EnvFileSyntaxError as exc:
+                if canary in str(exc):
+                    errors.append(f"env_file leaked canary value in error for '{label}': {exc}")
+
+        # astra-R4-P2-4: raw byte file-level tests through parse_strict_env_file() for CR/CRLF, VT, FF, DEL, NEL, U+2028/U+2029
+        bad_raw_byte_files = [
+            ("CRLF line ending", f"A=1\r\nB={canary}\n".encode("utf-8")),
+            ("lone CR separator", f"A=1\rB={canary}\n".encode("utf-8")),
+            ("vertical tab separator", f"A=1\x0bB={canary}\n".encode("utf-8")),
+            ("form feed separator", f"A=1\x0cB={canary}\n".encode("utf-8")),
+            ("BEL control char", f"A={canary}\x07\n".encode("utf-8")),
+            ("DEL control char", f"A={canary}\x7f\n".encode("utf-8")),
+            ("U+0085 NEL separator", f"A=1\u0085B={canary}\n".encode("utf-8")),
+            ("U+2028 line separator", f"A=1\u2028B={canary}\n".encode("utf-8")),
+            ("U+2029 paragraph separator", f"A=1\u2029B={canary}\n".encode("utf-8")),
+        ]
+        for label, raw_bytes in bad_raw_byte_files:
+            fpath = td_path / "raw.env"
+            fpath.write_bytes(raw_bytes)
+            try:
+                env_mod.parse_strict_env_file(fpath)
+                errors.append(f"env_file unexpectedly accepted raw byte file: {label}")
             except env_mod.EnvFileSyntaxError as exc:
                 if canary in str(exc):
                     errors.append(f"env_file leaked canary value in error for '{label}': {exc}")
@@ -628,6 +712,8 @@ def check_staging_env_validator_tests() -> list[str]:
         ("SMTP_PORT with canary", {**base_api, "SMTP_PORT": canary}),
         ("SMTP_HOST with canary", {**base_api, "SMTP_HOST": f"bad_{canary}.123"}),
         ("MAIL_FROM with canary", {**base_api, "MAIL_FROM_ADDRESS": f"{canary}@example.test"}),
+        ("non-3306 DB_PORT", {**base_api, "DB_PORT": "3307"}),
+        ("canary DB_PORT", {**base_api, "DB_PORT": canary}),
     ]
     for label, api_case in canary_cases:
         c_errs, _ = mod.validate_staging_env_dict(api_case, base_ai)
@@ -719,6 +805,36 @@ def check_verify_db_grants_tests() -> list[str]:
         errors.append("verify_db_grants accepted backup missing SHOW_ROUTINE in mysql.global_grants")
     if not mod.verify_account_grants(**{**base_bak_kwargs, "root_global_grants": "SHOW_ROUTINE\tY"}):
         errors.append("verify_db_grants accepted backup SHOW_ROUTINE with WITH_GRANT_OPTION=Y")
+
+    # astra-R4-P1-5: managed account exclusive '%' host + zero anonymous account verification
+    all_4 = ["llm_migrator", "llm_app", "llm_backup", "llm_monitor"]
+    clean_users = "llm_migrator\t%\nllm_app\t%\nllm_backup\t%\nllm_monitor\t%\n"
+    if mod.verify_account_grants(**base_app_kwargs, managed_users=all_4, root_mysql_users=clean_users):
+        errors.append("verify_db_grants rejected clean 4 managed users with host '%'")
+
+    extra_host_errs = mod.verify_account_grants(
+        **base_app_kwargs,
+        managed_users=all_4,
+        root_mysql_users=clean_users + "llm_app\t192.0.2.%\n",
+    )
+    if not any("llm_app@192.0.2.%" in e for e in extra_host_errs):
+        errors.append(f"verify_db_grants failed to reject non-'%' host llm_app@192.0.2.%: {extra_host_errs}")
+
+    anon_errs = mod.verify_account_grants(
+        **base_app_kwargs,
+        managed_users=all_4,
+        root_mysql_users="\tlocalhost\n" + clean_users,
+    )
+    if not any("''@'localhost'" in e for e in anon_errs):
+        errors.append(f"verify_db_grants failed to reject anonymous account ''@'localhost': {anon_errs}")
+
+    anon_pct_errs = mod.verify_account_grants(
+        **base_app_kwargs,
+        managed_users=all_4,
+        root_mysql_users=clean_users + "\t%\n",
+    )
+    if not any("''@'%'" in e for e in anon_pct_errs):
+        errors.append(f"verify_db_grants failed to reject anonymous account ''@'%': {anon_pct_errs}")
 
     return errors
 
@@ -907,13 +1023,221 @@ def check_release_manager_tests() -> list[str]:
         if not non_rel.is_dir():
             errors.append("handle_failed_candidate deleted non-rel-* directory inside releases/")
 
+    # 7. astra-R4-P1-1: reconcile_promotion covers both post-commit death and pre-commit failure recovery
+    with tempfile.TemporaryDirectory() as td:
+        stg = Path(td)
+        rel_root = stg / "releases"
+        rel_root.mkdir()
+        r0 = _make_valid_release(rel_root, "rel-20261225T000000Z.000")
+        r1 = _make_valid_release(rel_root, "rel-20261225T000001Z.111")
+        r2 = _make_valid_release(rel_root, "rel-20261225T000002Z.222")
+        rm.atomic_symlink(f"releases/{r0.name}", stg / "previous")
+        rm.atomic_symlink(f"releases/{r1.name}", stg / "current")
+
+        # 7a: current ALREADY switched to r2 before promote exited non-zero -> returns "promoted"
+        rm.atomic_symlink(f"releases/{r1.name}", stg / "previous")
+        rm.atomic_symlink(f"releases/{r2.name}", stg / "current")
+        st_prom = rm.reconcile_promotion(stg, r2, r1, f"releases/{r0.name}")
+        if st_prom != "promoted" or (stg / "current").resolve() != r2.resolve():
+            errors.append(f"reconcile_promotion did not detect already-promoted state: {st_prom}")
+
+        # 7b: previous updated to r1, current still r1 (died before switch) -> restores both links, returns "not_promoted"
+        rm.atomic_symlink(f"releases/{r1.name}", stg / "previous")
+        rm.atomic_symlink(f"releases/{r1.name}", stg / "current")
+        st_not = rm.reconcile_promotion(stg, r2, r1, f"releases/{r0.name}")
+        if st_not != "not_promoted" or (stg / "current").resolve() != r1.resolve() or (stg / "previous").resolve() != r0.resolve():
+            errors.append(f"reconcile_promotion did not restore both links to r1/r0: {st_not}")
+
+        # 7c: reconcile restore failure -> raises PromotionRecoveryError and writes marker
+        rm.atomic_symlink(f"releases/{r1.name}", stg / "previous")
+        rm.atomic_symlink(f"releases/{r1.name}", stg / "current")
+        def always_fail_symlink(_t: str, _p: Path):
+            raise OSError("disk read-only")
+        try:
+            rm.reconcile_promotion(stg, r2, r1, f"releases/{r0.name}", symlink_fn=always_fail_symlink)
+            errors.append("reconcile_promotion unexpectedly succeeded when symlink restore failed")
+        except rm.PromotionRecoveryError as exc:
+            if "Manual repair required" not in str(exc):
+                errors.append(f"reconcile_promotion error missing manual repair guidance: {exc}")
+        if not (stg / rm.PROMOTION_RECOVERY_MARKER).is_file():
+            errors.append("reconcile_promotion failure did not write .promotion-recovery-needed marker")
+
+    # 8. astra-R4-P2-1: promote_release preserves BOTH exceptions when restoring previous fails, exits 6, protects dirs
+    with tempfile.TemporaryDirectory() as td:
+        stg = Path(td)
+        rel_root = stg / "releases"
+        rel_root.mkdir()
+        r0 = _make_valid_release(rel_root, "rel-20261225T000000Z.000")
+        r1 = _make_valid_release(rel_root, "rel-20261225T000001Z.111")
+        r2 = _make_valid_release(rel_root, "rel-20261225T000002Z.222")
+        rm.atomic_symlink(f"releases/{r0.name}", stg / "previous")
+        rm.atomic_symlink(f"releases/{r1.name}", stg / "current")
+
+        def fail_current(target: str, link_path: Path):
+            if link_path.name == "current":
+                raise OSError("primary current switch failed")
+            rm.atomic_symlink(target, link_path)
+
+        def fail_restore(_t: str, _p: Path):
+            raise OSError("secondary previous restore failed")
+
+        try:
+            rm.promote_release(stg, r2, r1, symlink_fn=fail_current, restore_symlink_fn=fail_restore)
+            errors.append("promote_release unexpectedly succeeded on double failure")
+        except rm.PromotionRecoveryError as exc:
+            msg = str(exc)
+            if "primary current switch failed" not in msg or "secondary previous restore failed" not in msg or "Manual repair required" not in msg:
+                errors.append(f"promote_release double failure did not preserve both exceptions: {msg}")
+
+        if not (stg / rm.PROMOTION_RECOVERY_MARKER).is_file():
+            errors.append("promote_release double failure did not write .promotion-recovery-needed")
+        # Prune must protect affected dirs from retention
+        rm.prune_releases(stg, keep_healthy=0, keep_failed=0)
+        for d in (r0, r1, r2):
+            if not d.is_dir():
+                errors.append(f"prune_releases deleted protected recovery dir {d.name}")
+        # CLI preflight must exit 6 while recovery marker exists
+        err_buf = io.StringIO()
+        with contextlib.redirect_stderr(err_buf):
+            rc_pref = rm.main(["preflight", "--staging-dir", str(stg)])
+        if rc_pref != 6 or "manual repair" not in err_buf.getvalue().lower():
+            errors.append(f"preflight with .promotion-recovery-needed expected exit 6 + manual repair msg, got rc={rc_pref}")
+
+    # 9. astra-R4-P2-2 & P2-3: 3 consecutive in-place failures without newer promotion stay protected; old current cannot clear guard
+    with tempfile.TemporaryDirectory() as td:
+        stg = Path(td)
+        rel_root = stg / "releases"
+        rel_root.mkdir()
+        r0 = _make_valid_release(rel_root, "rel-20261225T000000Z.000")
+        rm.atomic_symlink(f"releases/{r0.name}", stg / "current")
+
+        r1 = _make_valid_release(rel_root, "rel-20261225T000001Z.111")
+        r2 = _make_valid_release(rel_root, "rel-20261225T000002Z.222")
+        r3 = _make_valid_release(rel_root, "rel-20261225T000003Z.333")
+        for cand in (r1, r2, r3):
+            rm.handle_failed_candidate(stg, cand, rollout_started=True, rollback_succeeded=False)
+
+        # Default prune MUST protect all 3 in-place failed dirs newer than current (r0)
+        rm.prune_releases(stg, keep_healthy=1, keep_failed=2)
+        for cand in (r1, r2, r3):
+            if not cand.is_dir():
+                errors.append(f"prune_releases deleted in-place failed candidate {cand.name} before newer promotion")
+
+        # Passing OLD current (r0) as --promoted-release MUST NOT clear .last-unrecovered-failed or delete r1/r2/r3
+        rm.prune_releases(stg, promoted_release=r0, keep_healthy=1, keep_failed=0)
+        if not (stg / rm.UNRECOVERED_POINTER).is_file():
+            errors.append("prune_releases cleared .last-unrecovered-failed when passed older current release")
+        for cand in (r1, r2, r3):
+            if not cand.is_dir():
+                errors.append(f"prune_releases with old current deleted {cand.name}")
+
+        # Promoting a newer release r4 clears guard and allows retention (keep_failed=2 -> removes r1, keeps r2 & r3)
+        r4 = _make_valid_release(rel_root, "rel-20261225T000004Z.444")
+        rm.promote_release(stg, r4, r0)
+        res_prune = rm.prune_releases(stg, promoted_release=r4, keep_healthy=2, keep_failed=2)
+        if (stg / rm.UNRECOVERED_POINTER).exists():
+            errors.append("prune_releases did not clear .last-unrecovered-failed after newer r4 promotion")
+        if r1.name not in res_prune["removed_failed"] or r1.exists() or not r2.is_dir() or not r3.is_dir():
+            errors.append(f"unexpected retention after r4 promotion: {res_prune}")
+
+    # 10. astra-R4-P1-2: preflight handling of stale .deploy-in-progress marker
+    with tempfile.TemporaryDirectory() as td:
+        stg = Path(td)
+        rel_root = stg / "releases"
+        rel_root.mkdir()
+        r0 = _make_valid_release(rel_root, "rel-20261225T000000Z.000")
+        r1 = _make_valid_release(rel_root, "rel-20261225T000001Z.111")
+        rm.atomic_symlink(f"releases/{r0.name}", stg / "current")
+        rm.mark_deploy_in_progress(stg, r1, r0)
+        if not (stg / rm.IN_PROGRESS_MARKER).is_file():
+            errors.append("mark_deploy_in_progress did not write .deploy-in-progress")
+        warn_buf = io.StringIO()
+        with contextlib.redirect_stderr(warn_buf):
+            cur_after = rm.preflight_check_links(stg)
+        if "WARNING:" not in warn_buf.getvalue():
+            errors.append("preflight with stale in-progress marker did not emit WARNING on stderr")
+        if cur_after is None or cur_after.resolve() != r0.resolve():
+            errors.append(f"preflight with stale in-progress marker returned wrong current: {cur_after}")
+        if (stg / rm.IN_PROGRESS_MARKER).exists():
+            errors.append("preflight did not remove stale .deploy-in-progress marker")
+        if not (r1 / rm.FAILED_MARKER).is_file():
+            errors.append("preflight did not mark stale non-current in-progress candidate in place")
+
+        # Stale marker pointing to already-promoted current must NOT mark current as failed
+        rm.mark_deploy_in_progress(stg, r0, None)
+        warn_buf2 = io.StringIO()
+        with contextlib.redirect_stderr(warn_buf2):
+            cur_after2 = rm.preflight_check_links(stg)
+        if "WARNING:" not in warn_buf2.getvalue():
+            errors.append("preflight with stale in-progress marker (matching current) did not emit WARNING")
+        if cur_after2 is None or cur_after2.resolve() != r0.resolve():
+            errors.append("preflight altered current when stale marker matched current")
+        if (r0 / rm.FAILED_MARKER).exists() or (stg / rm.IN_PROGRESS_MARKER).exists():
+            errors.append("preflight wrongly marked current failed or left stale marker behind")
+
+    # 11. astra-R4-P3-4: prune_releases reports rmtree errors and never claims unremoved dir was deleted
+    with tempfile.TemporaryDirectory() as td:
+        stg = Path(td)
+        rel_root = stg / "releases"
+        rel_root.mkdir()
+        r0 = _make_valid_release(rel_root, "rel-20261225T000000Z.000")
+        r1 = _make_valid_release(rel_root, "rel-20261225T000001Z.111")
+        rm.atomic_symlink(f"releases/{r1.name}", stg / "current")
+
+        def fail_rm(_p: Path):
+            raise PermissionError("simulated unlink EACCES")
+
+        try:
+            rm.prune_releases(stg, keep_healthy=1, keep_failed=0, rmtree_fn=fail_rm)
+            errors.append("prune_releases swallowed rmtree PermissionError")
+        except rm.ReleaseError as exc:
+            if "simulated unlink EACCES" not in str(exc):
+                errors.append(f"prune_releases error did not report rmtree failure: {exc}")
+        if not r0.is_dir():
+            errors.append("r0 unexpectedly disappeared on failed rmtree")
+
+        def noop_rm(_p: Path):
+            pass
+
+        try:
+            rm.prune_releases(stg, keep_healthy=1, keep_failed=0, rmtree_fn=noop_rm)
+            errors.append("prune_releases did not detect directory still present after noop rmtree")
+        except rm.ReleaseError:
+            pass
+
+    # 12. astra-R4-P3-5: resolve_current_compose validates current strictly and falls back only when absent
+    with tempfile.TemporaryDirectory() as td:
+        stg = Path(td)
+        rel_root = stg / "releases"
+        rel_root.mkdir()
+        if rm.resolve_current_compose(stg) != stg / "compose.staging.yaml":
+            errors.append("resolve_current_compose did not fall back to staging/compose.staging.yaml when current absent")
+        r0 = _make_valid_release(rel_root, "rel-20261225T000000Z.000")
+        rm.atomic_symlink(f"releases/{r0.name}", stg / "current")
+        if rm.resolve_current_compose(stg) != r0.resolve() / "compose.staging.yaml":
+            errors.append("resolve_current_compose did not return valid current compose path")
+        # Pointing to failed-rel-* (even WITHOUT .failed-release) must be rejected
+        bad_f = rel_root / "failed-rel-20261225T000000Z.000"
+        os.rename(r0, bad_f)
+        rm.atomic_symlink(f"releases/{bad_f.name}", stg / "current")
+        expect_raises("resolve_current_compose rejects failed-rel-* without marker", lambda: rm.resolve_current_compose(stg))
+        # Pointing outside releases/ must be rejected
+        outside = stg / "outside-rel"
+        outside.mkdir()
+        (outside / "compose.staging.yaml").write_text("services: {}\n", encoding="utf-8")
+        rm.atomic_symlink("outside-rel", stg / "current")
+        expect_raises("resolve_current_compose rejects target outside releases/", lambda: rm.resolve_current_compose(stg))
+
     return errors
 
 
 def check_backup_config_precedence_tests() -> list[str]:
-    """Regression tests for scripts/backup/backup-mysql.sh backup.env precedence (astra-R3-P1-2)."""
+    """Regression tests for backup-mysql.sh test-mode gating, backup.env precedence, relative path rejection,
+    and health-monitor.sh shared BACKUP_DIR linkage (astra-R3-P1-2, astra-R4-P1-3, P2-7, P2-8)."""
     errors: list[str] = []
     script = ROOT / "scripts/backup/backup-mysql.sh"
+    backup_cfg_sh = ROOT / "scripts/ops/backup_config.sh"
+    env_file_py = ROOT / "scripts/ops/env_file.py"
 
     def run_cfg(env_dir: Path, root_dir: Path, extra_env: dict[str, str] | None = None) -> dict[str, str]:
         env = {
@@ -925,7 +1249,7 @@ def check_backup_config_precedence_tests() -> list[str]:
         }
         if extra_env:
             env.update(extra_env)
-        proc = subprocess.run(["bash", str(script)], cwd=ROOT, env=env, capture_output=True, text=True)
+        proc = subprocess.run(["bash", str(script), "--ci-test-mode"], cwd=ROOT, env=env, capture_output=True, text=True)
         if proc.returncode != 0:
             raise RuntimeError(f"backup-mysql.sh config test failed (rc={proc.returncode}): {proc.stderr.strip()}")
         if "UNRELATED_CANARY_VAR" in proc.stdout or "SHOULD_NOT_BE_PRINTED_998877" in proc.stdout:
@@ -985,6 +1309,369 @@ def check_backup_config_precedence_tests() -> list[str]:
         ):
             errors.append(f"defaults did not apply when neither env nor backup.env set values: {cfg3}")
 
+        # Case 5 (astra-R4-P1-3): BACKUP_TEST_PRINT_EFFECTIVE_CONFIG=true WITHOUT --ci-test-mode MUST exit 2
+        gate_proc = subprocess.run(
+            ["bash", str(script)],
+            cwd=ROOT,
+            env={
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "LUNCH_ROOT": str(root_dir),
+                "LUNCH_ENV_DIR": str(env_dir),
+                "BACKUP_TEST_PRINT_EFFECTIVE_CONFIG": "true",
+            },
+            capture_output=True,
+            text=True,
+        )
+        if gate_proc.returncode != 2 or "--ci-test-mode" not in gate_proc.stderr:
+            errors.append(
+                f"backup-mysql.sh without --ci-test-mode did not exit 2 on BACKUP_TEST_PRINT_EFFECTIVE_CONFIG "
+                f"(rc={gate_proc.returncode}, stderr={gate_proc.stderr.strip()!r})"
+            )
+
+        # Case 6 (astra-R4-P2-8): Relative BACKUP_DIR in backup.env or process env MUST exit 2
+        benv.write_text("BACKUP_DIR=relative/backups\n", encoding="utf-8")
+        os.chmod(benv, 0o600)
+        rel_proc = subprocess.run(
+            ["bash", str(script), "--ci-test-mode"],
+            cwd=ROOT,
+            env={
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "LUNCH_ROOT": str(root_dir),
+                "LUNCH_ENV_DIR": str(env_dir),
+                "BACKUP_TEST_PRINT_EFFECTIVE_CONFIG": "true",
+            },
+            capture_output=True,
+            text=True,
+        )
+        if rel_proc.returncode != 2 or "absolute path" not in rel_proc.stderr:
+            errors.append(f"backup-mysql.sh did not reject relative BACKUP_DIR (rc={rel_proc.returncode}, stderr={rel_proc.stderr.strip()!r})")
+
+        # Case 7 (astra-R4-P2-7): Linkage test — BACKUP_DIR set ONLY in backup.env resolves identically
+        # in backup-mysql.sh AND in shared scripts/ops/backup_config.sh (used by health-monitor.sh)
+        custom_dir = f"{root_dir}/only-in-backup-env"
+        benv.write_text(f"BACKUP_DIR={custom_dir}\nR2_REMOTE=r2:bucket/staging\n", encoding="utf-8")
+        os.chmod(benv, 0o600)
+        cfg_bak = run_cfg(env_dir, root_dir)
+        mon_proc = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f'set -euo pipefail; source "{backup_cfg_sh}"; resolve_backup_config "{env_file_py}" "{root_dir}" "{env_dir}"; printf "%s\t%s\n" "$BACKUP_DIR" "$R2_REMOTE"',
+            ],
+            cwd=ROOT,
+            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+            capture_output=True,
+            text=True,
+        )
+        if mon_proc.returncode != 0:
+            errors.append(f"shared backup_config.sh failed in health-monitor linkage test: {mon_proc.stderr.strip()}")
+        else:
+            mon_dir, mon_r2 = (mon_proc.stdout.strip().split("\t") + [""])[:2]
+            if cfg_bak.get("BACKUP_DIR") != custom_dir or mon_dir != custom_dir or mon_r2 != "r2:bucket/staging":
+                errors.append(
+                    f"backup.env BACKUP_DIR linkage mismatch: backup={cfg_bak.get('BACKUP_DIR')!r}, monitor={mon_dir!r}, r2={mon_r2!r}"
+                )
+
+    return errors
+
+
+def check_staging_runtime_tests() -> list[str]:
+    """Regression tests for deploy/staging_runtime.sh (astra-R4-P1-2 traps/signals & astra-R4-P1-3 test var rejection)."""
+    errors: list[str] = []
+    runtime_sh = ROOT / "deploy/staging_runtime.sh"
+    base_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+
+    # 1. astra-R4-P1-3: every forbidden test-only env var must be rejected with rc=2
+    forbidden_vars = [
+        ("BACKUP_TEST_PRINT_EFFECTIVE_CONFIG", "true"),
+        ("BACKUP_TEST_EMIT_SNAPSHOT_ONLY", "true"),
+        ("BACKUP_DIRECT_MYSQL_HOST", "127.0.0.1"),
+        ("BACKUP_DIRECT_MYSQL_PORT", "3306"),
+        ("RESTORE_DRILL_DIRECT_MYSQL_HOST", "127.0.0.1"),
+        ("INIT_DB_DIRECT_MYSQL_HOST", "127.0.0.1"),
+        ("INIT_DB_TEST_FAIL_PROBE_CLEANUP", "true"),
+    ]
+    for k, v in forbidden_vars:
+        proc = subprocess.run(
+            ["bash", "-c", f'set -euo pipefail; source "{runtime_sh}"; reject_staging_test_env_vars'],
+            cwd=ROOT,
+            env={**base_env, k: v},
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 2 or k not in proc.stderr:
+            errors.append(f"reject_staging_test_env_vars did not reject {k} with rc=2 (got rc={proc.returncode})")
+
+    clean_proc = subprocess.run(
+        ["bash", "-c", f'set -euo pipefail; source "{runtime_sh}"; reject_staging_test_env_vars'],
+        cwd=ROOT,
+        env=base_env,
+        capture_output=True,
+        text=True,
+    )
+    if clean_proc.returncode != 0:
+        errors.append(f"reject_staging_test_env_vars rejected clean env: {clean_proc.stderr.strip()}")
+
+    # 2. astra-R4-P1-2: TERM mid-rollout triggers rollback ONCE, redirects output to deploy log before any output,
+    # passes rollback result to handle-failure, and exits 143.
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        cand1 = td_path / "rel-cand1"
+        cand1.mkdir()
+        trace1 = td_path / "trace1.txt"
+        log1 = td_path / "deploy1.log"
+        s1 = td_path / "mid_term_ok.sh"
+        s1.write_text(
+            f"""#!/usr/bin/env bash
+set -euo pipefail
+source "{runtime_sh}"
+CANDIDATE_DIR="{cand1}"
+DEPLOY_LOG_FILE="{log1}"
+PROMOTED=false
+ROLLOUT_STARTED=true
+ROLLBACK_ATTEMPTED=false
+ROLLBACK_SUCCEEDED=false
+do_rollback() {{
+  echo "ROLLBACK" >> "{trace1}"
+  echo "rollback-log-line"
+  return 0
+}}
+handle_failed_candidate_hook() {{
+  echo "HANDLE:$1:$2" >> "{trace1}"
+}}
+clear_deploy_in_progress() {{
+  echo "CLEAR" >> "{trace1}"
+}}
+init_deploy_traps
+kill -TERM $$
+""",
+            encoding="utf-8",
+        )
+        p1 = subprocess.run(["bash", str(s1)], cwd=ROOT, env=base_env, capture_output=True, text=True)
+        tr1 = trace1.read_text(encoding="utf-8").splitlines() if trace1.is_file() else []
+        if p1.returncode != 143:
+            errors.append(f"TERM mid-rollout expected exit 143, got {p1.returncode}")
+        if tr1 != ["ROLLBACK", "HANDLE:true:true", "CLEAR"]:
+            errors.append(f"TERM mid-rollout unexpected trace: {tr1}")
+        if p1.stdout != "" or p1.stderr != "":
+            errors.append(f"TERM mid-rollout wrote output before redirecting to deploy log: stdout={p1.stdout!r} stderr={p1.stderr!r}")
+        if not log1.is_file() or "rollback-log-line" not in log1.read_text(encoding="utf-8"):
+            errors.append("TERM mid-rollout did not redirect rollback output into DEPLOY_LOG_FILE")
+
+        # 2b: TERM mid-rollout with failing rollback + duplicate TERM during rollback -> rollback STILL runs once, HANDLE gets false, exit 143
+        cand2 = td_path / "rel-cand2"
+        cand2.mkdir()
+        trace2 = td_path / "trace2.txt"
+        log2 = td_path / "deploy2.log"
+        s2 = td_path / "mid_term_fail_dup.sh"
+        s2.write_text(
+            f"""#!/usr/bin/env bash
+set -euo pipefail
+source "{runtime_sh}"
+CANDIDATE_DIR="{cand2}"
+DEPLOY_LOG_FILE="{log2}"
+PROMOTED=false
+ROLLOUT_STARTED=true
+ROLLBACK_ATTEMPTED=false
+ROLLBACK_SUCCEEDED=false
+do_rollback() {{
+  echo "ROLLBACK" >> "{trace2}"
+  kill -TERM $$ || true
+  return 1
+}}
+handle_failed_candidate_hook() {{
+  echo "HANDLE:$1:$2" >> "{trace2}"
+}}
+clear_deploy_in_progress() {{
+  echo "CLEAR" >> "{trace2}"
+}}
+init_deploy_traps
+kill -TERM $$
+""",
+            encoding="utf-8",
+        )
+        p2 = subprocess.run(["bash", str(s2)], cwd=ROOT, env=base_env, capture_output=True, text=True)
+        tr2 = trace2.read_text(encoding="utf-8").splitlines() if trace2.is_file() else []
+        if p2.returncode != 143 or tr2 != ["ROLLBACK", "HANDLE:true:false"]:
+            errors.append(f"TERM mid-rollout (fail+dup signal) unexpected result: rc={p2.returncode}, trace={tr2}")
+
+        # 2c: TERM AFTER PROMOTED=true -> NO rollback, NO handle-failure, exit 143
+        cand3 = td_path / "rel-cand3"
+        cand3.mkdir()
+        trace3 = td_path / "trace3.txt"
+        s3 = td_path / "post_promote_term.sh"
+        s3.write_text(
+            f"""#!/usr/bin/env bash
+set -euo pipefail
+source "{runtime_sh}"
+CANDIDATE_DIR="{cand3}"
+DEPLOY_LOG_FILE="{td_path / 'deploy3.log'}"
+PROMOTED=true
+ROLLOUT_STARTED=true
+ROLLBACK_ATTEMPTED=false
+ROLLBACK_SUCCEEDED=false
+do_rollback() {{
+  echo "ROLLBACK" >> "{trace3}"
+  return 0
+}}
+handle_failed_candidate_hook() {{
+  echo "HANDLE:$1:$2" >> "{trace3}"
+}}
+init_deploy_traps
+kill -TERM $$
+""",
+            encoding="utf-8",
+        )
+        p3 = subprocess.run(["bash", str(s3)], cwd=ROOT, env=base_env, capture_output=True, text=True)
+        if p3.returncode != 143 or trace3.exists():
+            errors.append(f"TERM after PROMOTED=true unexpectedly rolled back or wrong exit: rc={p3.returncode}")
+
+    return errors
+
+
+def check_pre_deploy_backup_verifier_tests() -> list[str]:
+    """Unit tests for scripts/backup/verify_backup_artifact.py (astra-R4-P1-3)."""
+    errors: list[str] = []
+    vb = _load_module("verify_backup_artifact", ROOT / "scripts/backup/verify_backup_artifact.py")
+    import hashlib
+
+    def make_bundle(bdir: Path, *, run_id: str = "pre-0123456789abcdef", db: str = "large_lunch_staging"):
+        arch_name = "pre-20261225T000000Z-a1b2c3d4.sql.gz.cms"
+        arch = bdir / arch_name
+        data = b"encrypted-backup-payload-bytes"
+        arch.write_bytes(data)
+        digest = hashlib.sha256(data).hexdigest()
+        (bdir / f"{arch_name}.sha256").write_text(f"{digest}  {arch_name}\n", encoding="utf-8")
+        meta = {
+            "manifest_version": 2,
+            "archive": arch_name,
+            "sha256": digest,
+            "database": db,
+            "run_id": run_id,
+            "empty_db_mode": False,
+        }
+        (bdir / f"{arch_name}.meta.json").write_text(json.dumps(meta) + "\n", encoding="utf-8")
+        st = bdir / "latest-pre-success.json"
+        st.write_text(
+            json.dumps({"status": "ok", "prefix": "pre", "archive": arch_name, "run_id": run_id}) + "\n",
+            encoding="utf-8",
+        )
+        return arch, st
+
+    with tempfile.TemporaryDirectory() as td:
+        bdir = Path(td)
+        arch, st = make_bundle(bdir)
+        res = vb.verify_pre_deploy_backup(bdir, st, "pre-0123456789abcdef", "large_lunch_staging")
+        if res["archive"] != arch.name or res["database"] != "large_lunch_staging":
+            errors.append(f"verify_pre_deploy_backup valid bundle returned unexpected result: {res}")
+
+        def expect_fail(label: str, run_id: str = "pre-0123456789abcdef", db: str = "large_lunch_staging"):
+            try:
+                vb.verify_pre_deploy_backup(bdir, st, run_id, db)
+                errors.append(f"verify_pre_deploy_backup unexpectedly accepted: {label}")
+            except vb.BackupVerificationError:
+                pass
+
+        # Wrong run_id (stale backup / skipped backup)
+        expect_fail("mismatched run_id", run_id="pre-ffffffffffffffff")
+        # Wrong database
+        expect_fail("mismatched database", db="wrong_db")
+
+        # Corrupted archive -> checksum mismatch
+        arch.write_bytes(b"tampered-bytes")
+        expect_fail("tampered archive checksum mismatch")
+
+        # Restore archive, tamper manifest run_id
+        arch, st = make_bundle(bdir)
+        mp = bdir / f"{arch.name}.meta.json"
+        m = json.loads(mp.read_text(encoding="utf-8"))
+        m["run_id"] = "pre-stale00000000000"
+        mp.write_text(json.dumps(m), encoding="utf-8")
+        expect_fail("mismatched manifest run_id")
+
+        # Missing archive
+        arch, st = make_bundle(bdir)
+        arch.unlink()
+        expect_fail("missing archive file")
+
+        # Missing meta.json
+        arch, st = make_bundle(bdir)
+        (bdir / f"{arch.name}.meta.json").unlink()
+        expect_fail("missing manifest file")
+
+    return errors
+
+
+def _extract_ci_run_blocks(yaml_text: str) -> list[tuple[int, str]]:
+    """Pure-stdlib extractor for `run:` shell commands in GitHub Actions workflow YAML."""
+    lines = yaml_text.splitlines()
+    blocks: list[tuple[int, str]] = []
+    i = 0
+    while i < len(lines):
+        m = re.match(r"^(\s*(?:-\s+)?)run:\s*(.*)$", lines[i])
+        if not m:
+            i += 1
+            continue
+        base_indent = len(m.group(1))
+        rest = m.group(2).strip()
+        if rest and not rest.startswith(("|", ">")):
+            blocks.append((i + 1, rest))
+            i += 1
+            continue
+        start_line = i + 2
+        i += 1
+        body: list[str] = []
+        block_indent: int | None = None
+        while i < len(lines):
+            ln = lines[i]
+            if not ln.strip():
+                body.append("")
+                i += 1
+                continue
+            cur_indent = len(ln) - len(ln.lstrip(" "))
+            if cur_indent <= base_indent:
+                break
+            if block_indent is None:
+                block_indent = cur_indent
+            body.append(ln[block_indent:] if len(ln) >= block_indent else ln.lstrip(" "))
+            i += 1
+        blocks.append((start_line, "\n".join(body)))
+    return blocks
+
+
+def check_no_chained_shell_assertions() -> list[str]:
+    """Static check rejecting standalone `test ... && test ...` or `[[ ... ]] && [[ ... ]]` assertions
+    in ci.yml run: blocks and deploy/ + scripts/ shell scripts (astra-R4-P2-12, opus-R7-1)."""
+    errors: list[str] = []
+    chained_re = re.compile(
+        r"^\s*(?:test\s+.+&&\s*test\s+[^|&]+|\[\[.+?\]\]\s*&&\s*\[\[.+?\]\]|\[\s+.+?\s+\]\s*&&\s*\[\s+.+?\s+\])(?:\s*#.*)?$"
+    )
+
+    # Self-check the regex so a broken regex cannot silently pass
+    for sample in ('test "$a" = "1" && test "$b" = "2"', '[[ "$a" == "1" ]] && [[ "$b" == "2" ]]'):
+        if not chained_re.match(sample):
+            errors.append(f"internal error: chained assertion regex failed to match {sample!r}")
+
+    ci_path = ROOT / ".github/workflows/ci.yml"
+    for start_line, block in _extract_ci_run_blocks(ci_path.read_text(encoding="utf-8")):
+        for offset, ln in enumerate(block.splitlines()):
+            if ln.lstrip().startswith("#"):
+                continue
+            if chained_re.match(ln):
+                errors.append(
+                    f".github/workflows/ci.yml:{start_line + offset}: disallowed chained assertion under set -e: {ln.strip()!r}"
+                )
+
+    for base_dir in (ROOT / "deploy", ROOT / "scripts"):
+        for sh_path in sorted(base_dir.rglob("*.sh")):
+            for lineno, ln in enumerate(sh_path.read_text(encoding="utf-8").splitlines(), start=1):
+                if ln.lstrip().startswith("#"):
+                    continue
+                if chained_re.match(ln):
+                    errors.append(
+                        f"{sh_path.relative_to(ROOT)}:{lineno}: disallowed chained assertion under set -e: {ln.strip()!r}"
+                    )
+
     return errors
 
 
@@ -1006,8 +1693,11 @@ def main() -> int:
     checks["restore-drill.sh safety"] = check_restore_drill_safety()
     checks["validate_staging_env & env_file tests"] = check_staging_env_validator_tests()
     checks["verify_db_grants.py unit tests"] = check_verify_db_grants_tests()
-    checks["release_manager.py 5-scenario tests"] = check_release_manager_tests()
-    checks["backup-mysql.sh config precedence tests"] = check_backup_config_precedence_tests()
+    checks["release_manager.py lifecycle & recovery tests"] = check_release_manager_tests()
+    checks["backup-mysql.sh config/gating/linkage tests"] = check_backup_config_precedence_tests()
+    checks["staging_runtime.sh traps & test-var rejection"] = check_staging_runtime_tests()
+    checks["verify_backup_artifact.py pre-deploy tests"] = check_pre_deploy_backup_verifier_tests()
+    checks["no chained shell test assertions"] = check_no_chained_shell_assertions()
 
     failed = False
     for name, errs in checks.items():

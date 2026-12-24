@@ -171,7 +171,8 @@ ACTIVE_IDS="$("${stack[@]}" exec -T mysql sh -ec \
   'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -uroot -N -B "$MYSQL_DATABASE" -e "SELECT session_id FROM auth_session WHERE revoked_at IS NULL ORDER BY created_at ASC LIMIT 2;"')"
 REVOKE_SID="$(printf '%s\n' "$ACTIVE_IDS" | sed -n '1p')"
 KEEP_SID="$(printf '%s\n' "$ACTIVE_IDS" | sed -n '2p')"
-test -n "$REVOKE_SID" && test -n "$KEEP_SID"
+test -n "$REVOKE_SID"
+test -n "$KEEP_SID"
 
 cat > "$TMP_DIR/replay.sql" <<SQL
 UPDATE auth_session SET revoked_at = UTC_TIMESTAMP(6) WHERE session_id = '${REVOKE_SID}' AND revoked_at IS NULL;
@@ -190,6 +191,7 @@ SQL
 bash scripts/backup/restore-drill.sh \
   --backup "$LATEST_BACKUP" \
   --private-key "$TMP_DIR/keys/backup-private.key" \
+  --expected-source-db large_lunch_local \
   --replay-sql "$TMP_DIR/replay.sql" \
   --replay-verify-sql "$TMP_DIR/replay-verify.sql" | tee "$TMP_DIR/restore-report.json"
 grep -q '"meta_verified": true' "$TMP_DIR/restore-report.json"
