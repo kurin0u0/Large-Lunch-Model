@@ -19,12 +19,30 @@ ENV PUBLIC_API_MOCK=false \
     PUBLIC_TURNSTILE_MODE=${PUBLIC_TURNSTILE_MODE} \
     PUBLIC_TURNSTILE_SITE_KEY=${PUBLIC_TURNSTILE_SITE_KEY}
 
-RUN pnpm build && pnpm check:dist
+RUN pnpm build && pnpm check:dist && \
+    printf '%s\n' \
+      'map $http_origin $lunch_cors_origin {' \
+      '    default "";' \
+      '}' > /build/llm-cors-origins.conf && \
+    printf '%s\n' \
+      'server {' \
+      '    listen 8080 default_server;' \
+      '    server_name _;' \
+      '    server_tokens off;' \
+      '    root /usr/share/nginx/html;' \
+      '    location = /healthz { access_log off; default_type text/plain; return 200 "ok\n"; }' \
+      '    location ^~ /static/ { include /etc/nginx/snippets/llm-security-headers.conf; add_header Cache-Control "public, max-age=31536000, immutable" always; try_files $uri =404; }' \
+      '    location ^~ /persona/ { include /etc/nginx/snippets/llm-security-headers.conf; add_header Cache-Control "public, max-age=86400" always; try_files $uri =404; }' \
+      '    location = /theme-init.js { include /etc/nginx/snippets/llm-security-headers.conf; add_header Cache-Control "no-cache" always; try_files $uri =404; }' \
+      '    location / { include /etc/nginx/snippets/llm-security-headers.conf; add_header Cache-Control "no-cache" always; try_files $uri /index.html; }' \
+      '}' > /build/nginx-default.conf
 
 FROM nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03 AS runtime
 
 COPY --from=build --chown=101:101 /build/dist /usr/share/nginx/html
 COPY --chown=101:101 deploy/security-headers.conf /etc/nginx/snippets/llm-security-headers.conf
+COPY --from=build --chown=101:101 /build/llm-cors-origins.conf /etc/nginx/snippets/llm-cors-origins.conf
+COPY --from=build --chown=101:101 /build/nginx-default.conf /etc/nginx/conf.d/default.conf
 
 EXPOSE 8080
 

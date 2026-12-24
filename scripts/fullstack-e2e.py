@@ -3,13 +3,15 @@
 Verifies every non-Cloudflare deployment & integration AC in docs/05-delivery/deployment-requirements.md
 and docs/frontend-web/ac-opus.md ("待联调"):
   1. SPA HTML, external theme-init.js, hashed /static/* immutable cache, /persona/* cache, CSP & security headers
-  2. Case-insensitive 404 blocking of /internal, /actuator, /swagger-ui, /v3/api-docs, /doc.html, /mockServiceWorker.js
-  3. Public catalog queries + ETag / 304 Not Modified conditional GET through Nginx
+  2. Case-insensitive 404 blocking of /internal, /actuator, /swagger-ui*, /v3/api-docs*, /doc.html, /mockServiceWorker.js
+  3. Public catalog queries + ETag / 304 Not Modified conditional GET AND caller X-Request-Id private no-store check
   4. Real Mailpit 6-digit email verification code -> register -> login -> refresh Origin check & 15s REFRESH_RETRY
-     -> logout immediate Access Token invalidation -> Redis outage MySQL fail-closed fallback -> password reset
-  5. Real SSE streaming through Nginx (no buffering, monotonic seq), idempotency replay & 409 conflict,
-     GET /recommendations/{id} recovery, empty candidate 0-quota completion, 413 REQUEST_TOO_LARGE (Java + Nginx)
-  6. Nginx structured JSON log redaction (zero secrets, passwords, OTP codes, bearer tokens, or raw IP fields)
+     -> logout immediate Access Token invalidation -> Redis outage MySQL fallback (valid=200 AND revoked=401 SESSION_REVOKED)
+     -> multi-session password reset revocation -> two active sessions retained for restore-drill replay verification
+  5. Incremental unbuffered SSE streaming through Nginx (status arrives before AI delay finishes),
+     real mid-stream disconnect handling, 413 exact envelope/biz_code/timestamp/X-Request-Id/CORS (Java 33 KiB + Nginx 45 KiB),
+     idempotency replay & 409 conflict, empty candidate SSE result/emptyReason/0-quota
+  6. Nginx full stdout+stderr log redaction (zero secrets, passwords, OTP codes, bearer tokens, canary body, or raw IP fields)
 """
 
 import http.client
@@ -64,12 +66,49 @@ def http_req(port, method, path, body=None, headers=None, raw_bytes=None):
         conn.close()
 
 
+def http_stream_sse(port, path, body, headers, disconnect_after_first=False):
+    """Read SSE incrementally line-by-line (never buffers full response before parsing)."""
+    hdrs = dict(headers or {})
+    hdrs.setdefault("Content-Type", "application/json")
+    payload = json.dumps(body).encode("utf-8")
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=45)
+    t0 = time.monotonic()
+    first_event_elapsed = None
+    events = []
+    try:
+        conn.request("POST", path, body=payload, headers=hdrs)
+        resp = conn.getresponse()
+        resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+        if resp.status != 200:
+            raw = resp.read()
+            return resp.status, resp_headers, [], first_event_elapsed, time.monotonic() - t0, raw
+        event_name = None
+        while True:
+            raw_line = resp.fp.readline()
+            if not raw_line:
+                break
+            line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+            if line.startswith("event:"):
+                event_name = line[6:].strip()
+            elif line.startswith("data:"):
+                parsed = json.loads(line[5:])
+                if first_event_elapsed is None:
+                    first_event_elapsed = time.monotonic() - t0
+                events.append((event_name, parsed))
+                if disconnect_after_first:
+                    break
+        return resp.status, resp_headers, events, first_event_elapsed, time.monotonic() - t0, b""
+    finally:
+        conn.close()
+
+
 def extract_cookie(set_cookies, name="llm_refresh"):
     for header in set_cookies:
         m = re.search(rf"(?:^|;\s*){re.escape(name)}=([^;]*)", header)
         if m:
-            return m.group(1), header
-    return None, None
+            attrs = [part.strip().lower() for part in header.split(";")[1:] if part.strip()]
+            return m.group(1), attrs
+    return None, []
 
 
 def fetch_mailpit_code(email, timeout_sec=15):
@@ -87,7 +126,6 @@ def fetch_mailpit_code(email, timeout_sec=15):
                 text = json.loads(r2.decode("utf-8")).get("Text", "")
                 m = re.search(r"\b(\d{6})\b", text)
                 if m:
-                    # Delete fetched message so subsequent codes for same email read fresh.
                     http_req(MAILPIT_PORT, "DELETE", "/api/v1/messages", body={"IDs": [mid]})
                     return m.group(1)
         time.sleep(0.25)
@@ -96,8 +134,9 @@ def fetch_mailpit_code(email, timeout_sec=15):
 
 def test_spa_headers_and_404s():
     s, h, _, body = http_req(WEB_PORT, "GET", "/healthz")
-    check(s == 200 and body.decode().strip() == "ok", f"/healthz failed: {s} {body!r}")
+    check(s == 200 and body.decode().strip() == "ok", f"/healthz failed: {s}")
 
+    static_path = None
     for route in ("/", "/search", "/chat"):
         s, h, _, body = http_req(WEB_PORT, "GET", route)
         text = body.decode("utf-8")
@@ -116,7 +155,7 @@ def test_spa_headers_and_404s():
             static_path = m.group(1)
 
     s, h, _, _ = http_req(WEB_PORT, "GET", static_path)
-    check(s == 200 and "immutable" in h.get("cache-control", ""), f"Static asset cache failed: {s} {h}")
+    check(s == 200 and "immutable" in h.get("cache-control", ""), f"Static asset cache failed: {s}")
     check("content-security-policy" in h, "Static asset missing CSP")
 
     s, h, _, body = http_req(WEB_PORT, "GET", "/theme-init.js")
@@ -124,7 +163,7 @@ def test_spa_headers_and_404s():
     check("no-cache" in h.get("cache-control", ""), "/theme-init.js should be no-cache")
 
     s, h, _, _ = http_req(WEB_PORT, "GET", "/persona/gpt/idle.webp")
-    check(s == 200 and "max-age=86400" in h.get("cache-control", ""), f"Persona asset failed: {s} {h}")
+    check(s == 200 and "max-age=86400" in h.get("cache-control", ""), f"Persona asset failed: {s}")
 
     for blocked in (
         "/internal/v1/agents",
@@ -133,15 +172,20 @@ def test_spa_headers_and_404s():
         "/Actuator/health",
         "/swagger-ui/index.html",
         "/Swagger-UI/index.html",
+        "/swagger-ui.html",
+        "/Swagger-UI.html",
         "/v3/api-docs",
         "/V3/API-DOCS",
+        "/v3/api-docs.yaml",
+        "/V3/API-DOCS.YAML",
+        "/v3/api-docs.json",
         "/doc.html",
         "/mockServiceWorker.js",
     ):
         s, _, _, _ = http_req(WEB_PORT, "GET", blocked)
         check(s == 404, f"Blocked path {blocked} returned HTTP {s} instead of 404")
 
-    print("PASS [1/6]: SPA routes, CSP/security headers, cache rules, and case-insensitive 404 blocks.")
+    print("PASS [1/6]: SPA routes, CSP/security headers, cache rules, and expanded case-insensitive 404 blocks.")
 
 
 def test_public_catalog_and_conditional_get():
@@ -151,18 +195,28 @@ def test_public_catalog_and_conditional_get():
         "/api/v1/menu-items/search?mode=DINE_IN&maxPrice=15.00",
         "/api/v1/agents",
     ):
-        s, h, _, raw = http_req(WEB_PORT, "GET", path)
-        check(s == 200, f"{path} HTTP {s}: {raw[:200]}")
+        s, _, _, raw = http_req(WEB_PORT, "GET", path)
+        check(s == 200, f"{path} HTTP {s}")
         data = json.loads(raw.decode("utf-8"))
         check(data.get("code") == "OK", f"{path} code={data.get('code')}")
 
+    # Positive: anonymous GET without X-Request-Id gets weak ETag + 304 Not Modified
     s1, h1, _, _ = http_req(WEB_PORT, "GET", "/api/v1/restaurants")
     etag = h1.get("etag")
-    check(s1 == 200 and bool(etag), f"Expected ETag on /api/v1/restaurants, got headers={h1}")
+    check(s1 == 200 and bool(etag), f"Expected ETag on /api/v1/restaurants, got status={s1}")
     s2, _, _, _ = http_req(WEB_PORT, "GET", "/api/v1/restaurants", headers={"If-None-Match": etag})
     check(s2 == 304, f"Expected 304 Not Modified on conditional GET, got HTTP {s2}")
 
-    print(f"PASS [2/6]: Public catalog endpoints + ETag conditional GET (304 with {etag}).")
+    # Negative (CatalogCacheAdvice): caller-supplied X-Request-Id MUST be preserved -> private, no-store (no ETag/304)
+    caller_rid = "caller-trace-e2e-001"
+    s3, h3, _, raw3 = http_req(WEB_PORT, "GET", "/api/v1/restaurants", headers={"X-Request-Id": caller_rid})
+    check(s3 == 200, f"Caller X-Request-Id catalog GET HTTP {s3}")
+    check(h3.get("x-request-id") == caller_rid, f"Caller X-Request-Id was stripped/altered: {h3.get('x-request-id')}")
+    check("private" in h3.get("cache-control", "") and "no-store" in h3.get("cache-control", ""),
+          f"Expected private, no-store when caller sends X-Request-Id, got {h3.get('cache-control')}")
+    check("etag" not in h3, "Caller X-Request-Id response must not emit public ETag")
+
+    print(f"PASS [2/6]: Public catalog + ETag 304 ({etag}) + caller X-Request-Id private no-store check.")
 
 
 def test_real_auth_mailpit_and_redis_fallback():
@@ -180,8 +234,9 @@ def test_real_auth_mailpit_and_redis_fallback():
             "purpose": "REGISTER",
             "turnstileToken": f"mock:auth_email_code:{uuid.uuid4()}",
         },
+        headers={"CF-Connecting-IP": "203.0.113.99"},
     )
-    check(s == 200, f"email-codes REGISTER HTTP {s}: {raw}")
+    check(s == 200, f"email-codes REGISTER HTTP {s}")
     code = fetch_mailpit_code(email)
 
     s, _, cookies, raw = http_req(
@@ -195,17 +250,18 @@ def test_real_auth_mailpit_and_redis_fallback():
             "turnstileToken": f"mock:auth_register:{uuid.uuid4()}",
         },
     )
-    check(s == 200, f"register HTTP {s}: {raw}")
+    check(s == 200, f"register HTTP {s}")
     reg = json.loads(raw.decode("utf-8"))["data"]
     access1 = reg["accessToken"]
-    refresh1, raw_cookie1 = extract_cookie(cookies)
+    refresh1, cookie_attrs = extract_cookie(cookies)
     check(bool(access1) and bool(refresh1), "Missing tokens from register")
-    check("httponly" in raw_cookie1.lower() and "samesite=lax" in raw_cookie1.lower(), f"Bad cookie attrs: {raw_cookie1}")
-    check("path=/api/v1/auth" in raw_cookie1.lower(), f"Bad cookie path: {raw_cookie1}")
+    # Never print raw Set-Cookie value on failure; only report parsed attribute names.
+    check("httponly" in cookie_attrs and "samesite=lax" in cookie_attrs, f"Missing cookie flags: attrs={cookie_attrs}")
+    check("path=/api/v1/auth" in cookie_attrs, f"Unexpected cookie path: attrs={cookie_attrs}")
 
     # 2. /me and admin RBAC denial for ROLE_USER
     s, _, _, raw = http_req(WEB_PORT, "GET", "/api/v1/me", headers={"Authorization": f"Bearer {access1}"})
-    check(s == 200 and json.loads(raw)["data"]["emailVerified"] is True, f"/me failed: {s} {raw}")
+    check(s == 200 and json.loads(raw)["data"]["emailVerified"] is True, f"/me failed: HTTP {s}")
     s, _, _, _ = http_req(
         WEB_PORT,
         "POST",
@@ -232,12 +288,11 @@ def test_real_auth_mailpit_and_redis_fallback():
         body={},
         headers={"Cookie": f"llm_refresh={refresh1}", "Origin": ORIGIN},
     )
-    check(s == 200, f"Refresh HTTP {s}: {raw}")
+    check(s == 200, f"Refresh HTTP {s}")
     access2 = json.loads(raw)["data"]["accessToken"]
     refresh2, _ = extract_cookie(cookies2)
     check(refresh2 and refresh2 != refresh1, "Refresh token did not rotate")
 
-    # Old refresh within 15s grace window -> 401 REFRESH_RETRY (must NOT revoke new family)
     s, _, _, raw = http_req(
         WEB_PORT,
         "POST",
@@ -245,13 +300,18 @@ def test_real_auth_mailpit_and_redis_fallback():
         body={},
         headers={"Cookie": f"llm_refresh={refresh1}", "Origin": ORIGIN},
     )
-    check(s == 401 and json.loads(raw).get("code") == "REFRESH_RETRY", f"Expected 401 REFRESH_RETRY, got {s} {raw}")
-    # New access token must still work!
+    check(s == 401 and json.loads(raw).get("code") == "REFRESH_RETRY", f"Expected 401 REFRESH_RETRY, got {s}")
     s, _, _, _ = http_req(WEB_PORT, "GET", "/api/v1/me", headers={"Authorization": f"Bearer {access2}"})
     check(s == 200, f"New access token broken after grace retry: {s}")
 
-    # 4. Logout + immediate Access Token revocation + Redis outage MySQL fallback
-    s, _, cookies_out, _ = http_req(
+    # 4. Create a second active session before stopping Redis so we test BOTH valid=200 and revoked=401 SESSION_REVOKED
+    s, _, _, raw = http_req(
+        WEB_PORT, "POST", "/api/v1/auth/login", body={"email": email, "password": password}
+    )
+    check(s == 200, f"Second session login HTTP {s}")
+    access_active_during_outage = json.loads(raw)["data"]["accessToken"]
+
+    s, _, _, _ = http_req(
         WEB_PORT,
         "POST",
         "/api/v1/auth/logout",
@@ -260,13 +320,22 @@ def test_real_auth_mailpit_and_redis_fallback():
     )
     check(s == 200, f"Logout HTTP {s}")
     s, _, _, raw = http_req(WEB_PORT, "GET", "/api/v1/me", headers={"Authorization": f"Bearer {access2}"})
-    check(s == 401, f"Logged-out token expected 401, got {s} {raw}")
+    check(s == 401 and json.loads(raw).get("code") == "SESSION_REVOKED", f"Logged-out token expected 401 SESSION_REVOKED, got {s}")
 
-    # Stop Redis and confirm revoked token STILL fails closed via MySQL auth_session check!
+    # Stop Redis: confirm active session STILL returns 200 AND revoked session returns 401 SESSION_REVOKED via MySQL fallback!
     compose("stop", "redis")
     try:
-        s, _, _, raw = http_req(WEB_PORT, "GET", "/api/v1/me", headers={"Authorization": f"Bearer {access2}"})
-        check(s == 401, f"Revoked token during Redis outage expected 401 via MySQL fallback, got {s} {raw}")
+        s_ok, _, _, _ = http_req(
+            WEB_PORT, "GET", "/api/v1/me", headers={"Authorization": f"Bearer {access_active_during_outage}"}
+        )
+        check(s_ok == 200, f"Valid session during Redis outage expected 200 via MySQL fallback, got {s_ok}")
+        s_rev, _, _, raw_rev = http_req(
+            WEB_PORT, "GET", "/api/v1/me", headers={"Authorization": f"Bearer {access2}"}
+        )
+        check(
+            s_rev == 401 and json.loads(raw_rev).get("code") == "SESSION_REVOKED",
+            f"Revoked token during Redis outage expected 401 SESSION_REVOKED, got {s_rev}",
+        )
     finally:
         compose("start", "redis")
         for _ in range(30):
@@ -274,12 +343,13 @@ def test_real_auth_mailpit_and_redis_fallback():
                 break
             time.sleep(0.5)
 
-    # 5. Login + password reset invalidates existing session
-    s, _, _, raw = http_req(
-        WEB_PORT, "POST", "/api/v1/auth/login", body={"email": email, "password": password}
-    )
-    check(s == 200, f"Login HTTP {s}: {raw}")
-    access_before_reset = json.loads(raw)["data"]["accessToken"]
+    # 5. Multi-device password reset: create two separate session families and confirm BOTH revoke immediately
+    s, _, _, raw = http_req(WEB_PORT, "POST", "/api/v1/auth/login", body={"email": email, "password": password})
+    check(s == 200, f"Device 1 login HTTP {s}")
+    access_dev1 = json.loads(raw)["data"]["accessToken"]
+    s, _, _, raw = http_req(WEB_PORT, "POST", "/api/v1/auth/login", body={"email": email, "password": password})
+    check(s == 200, f"Device 2 login HTTP {s}")
+    access_dev2 = json.loads(raw)["data"]["accessToken"]
 
     s, _, _, raw = http_req(
         WEB_PORT,
@@ -291,10 +361,10 @@ def test_real_auth_mailpit_and_redis_fallback():
             "turnstileToken": f"mock:auth_email_code:{uuid.uuid4()}",
         },
     )
-    check(s == 200, f"email-codes RESET_PASSWORD HTTP {s}: {raw}")
+    check(s == 200, f"email-codes RESET_PASSWORD HTTP {s}")
     reset_code = fetch_mailpit_code(email)
 
-    s, _, _, raw = http_req(
+    s, _, _, _ = http_req(
         WEB_PORT,
         "POST",
         "/api/v1/auth/password/reset",
@@ -305,33 +375,27 @@ def test_real_auth_mailpit_and_redis_fallback():
             "turnstileToken": f"mock:auth_password_reset:{uuid.uuid4()}",
         },
     )
-    check(s == 200, f"password reset HTTP {s}: {raw}")
-    s, _, _, _ = http_req(WEB_PORT, "GET", "/api/v1/me", headers={"Authorization": f"Bearer {access_before_reset}"})
-    check(s == 401, f"Pre-reset token must be revoked immediately, got {s}")
+    check(s == 200, f"password reset HTTP {s}")
+    for idx, old_tok in enumerate((access_active_during_outage, access_dev1, access_dev2), start=1):
+        s, _, _, _ = http_req(WEB_PORT, "GET", "/api/v1/me", headers={"Authorization": f"Bearer {old_tok}"})
+        check(s == 401, f"Pre-reset session #{idx} must be revoked immediately, got {s}")
 
-    s, _, _, raw = http_req(
-        WEB_PORT, "POST", "/api/v1/auth/login", body={"email": email, "password": new_password}
-    )
-    check(s == 200, f"Login with new password HTTP {s}: {raw}")
+    # Leave two active sessions post-reset so verify-fullstack.sh restore drill can verify selective replay revocation!
+    s, _, _, raw = http_req(WEB_PORT, "POST", "/api/v1/auth/login", body={"email": email, "password": new_password})
+    check(s == 200, f"Post-reset login 1 HTTP {s}")
     token = json.loads(raw)["data"]["accessToken"]
-    print("PASS [3/6]: Real Mailpit register/login, Origin guard, REFRESH_RETRY, logout, Redis-outage MySQL fallback, password reset.")
+    s, _, _, _ = http_req(WEB_PORT, "POST", "/api/v1/auth/login", body={"email": email, "password": new_password})
+    check(s == 200, f"Post-reset login 2 HTTP {s}")
+
+    print("PASS [3/6]: Mailpit auth, Origin guard, REFRESH_RETRY, Redis-outage valid=200 & revoked=401, multi-session reset.")
     return token, password, new_password, code, reset_code
 
 
-def parse_sse(raw_bytes):
-    events = []
-    event_name = None
-    for line in raw_bytes.decode("utf-8").splitlines():
-        if line.startswith("event:"):
-            event_name = line[6:].strip()
-        elif line.startswith("data:"):
-            events.append((event_name, json.loads(line[5:])))
-    return events
-
-
 def test_sse_idempotency_limits_and_recovery(token):
+    canary_secret = f"CANARY-BODY-SECRET-{uuid.uuid4().hex[:12]}"
+
     # 1. Anonymous AI stream rejected
-    s, _, _, raw = http_req(
+    s, _, _, _ = http_req(
         WEB_PORT,
         "POST",
         "/api/v1/recommendations/stream",
@@ -348,13 +412,18 @@ def test_sse_idempotency_limits_and_recovery(token):
         body={"title": "Fullstack lunch"},
         headers={"Authorization": f"Bearer {token}"},
     )
-    check(s == 200, f"Create conversation HTTP {s}: {raw}")
+    check(s == 200, f"Create conversation HTTP {s}")
     conv_id = json.loads(raw)["data"]["id"]
 
-    # 3. Body size limits: 35 KiB (Java 413 JSON) and 50 KiB (Nginx 413 JSON)
-    for size_kb, label in ((35, "Java"), (50, "Nginx")):
-        big_body = ('{"conversationId":"' + conv_id + '","padding":"' + ("a" * (size_kb * 1024)) + '"}').encode()
-        s, _, _, raw = http_req(
+    # 3. Exact 413 layer verification: Java (33 KiB) vs Nginx (45 KiB), envelope, biz_code=A0100, timestamp, X-Request-Id, CORS
+    for size_kb, expected_msg, label in (
+        (33, "32 KiB limit", "Java"),
+        (45, "Request body too large", "Nginx"),
+    ):
+        big_body = (
+            '{"conversationId":"' + conv_id + '","canary":"' + canary_secret + '","padding":"' + ("a" * (size_kb * 1024)) + '"}'
+        ).encode()
+        s, h, _, raw = http_req(
             WEB_PORT,
             "POST",
             "/api/v1/recommendations/stream",
@@ -362,13 +431,39 @@ def test_sse_idempotency_limits_and_recovery(token):
             headers={
                 "Authorization": f"Bearer {token}",
                 "Content-Type": "application/json",
+                "Origin": ORIGIN,
                 "Idempotency-Key": str(uuid.uuid4()),
             },
         )
         parsed = json.loads(raw.decode("utf-8"))
-        check(s == 413 and parsed.get("code") == "REQUEST_TOO_LARGE", f"{label} 413 mismatch: {s} {parsed}")
+        check(s == 413, f"{label} 413 expected HTTP 413, got {s}")
+        check(parsed.get("code") == "REQUEST_TOO_LARGE", f"{label} 413 code mismatch: {parsed.get('code')}")
+        check(parsed.get("biz_code") == "A0100", f"{label} 413 biz_code expected A0100, got {parsed.get('biz_code')}")
+        check(parsed.get("message") == expected_msg, f"{label} 413 layer message mismatch: {parsed.get('message')}")
+        check(parsed.get("retryable") is False, f"{label} 413 retryable mismatch")
+        check(bool(parsed.get("timestamp")), f"{label} 413 missing timestamp")
+        check(bool(h.get("x-request-id")) and h.get("x-request-id") == parsed.get("request_id"),
+              f"{label} 413 X-Request-Id header/body mismatch")
+        check(h.get("access-control-allow-origin") == ORIGIN, f"{label} 413 missing CORS allow-origin for allowed Origin")
 
-    # 4. Real SSE stream through Nginx -> Java -> FastAPI
+    # Nginx 413 with untrusted Origin MUST NOT emit Access-Control-Allow-Origin
+    evil_big = ('{"conversationId":"' + conv_id + '","padding":"' + ("a" * (45 * 1024)) + '"}').encode()
+    s_evil, h_evil, _, _ = http_req(
+        WEB_PORT,
+        "POST",
+        "/api/v1/recommendations/stream",
+        raw_bytes=evil_big,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "Origin": "https://evil.example.com",
+            "Idempotency-Key": str(uuid.uuid4()),
+        },
+    )
+    check(s_evil == 413 and "access-control-allow-origin" not in h_evil,
+          f"Untrusted origin 413 must not emit ACAO header (status={s_evil})")
+
+    # 4. Incremental unbuffered SSE stream (AI_MOCK_DELAY_MS=1500 -> first status event arrives BEFORE total completion)
     idem_key = f"fs-{uuid.uuid4().hex}"
     turn_body = {
         "conversationId": conv_id,
@@ -378,9 +473,8 @@ def test_sse_idempotency_limits_and_recovery(token):
         "filters": {"mode": "DINE_IN"},
         "turnstileToken": f"mock:ai_chat:{uuid.uuid4()}",
     }
-    s, h, _, raw = http_req(
+    s, h, events, first_elapsed, total_elapsed, _ = http_stream_sse(
         WEB_PORT,
-        "POST",
         "/api/v1/recommendations/stream",
         body=turn_body,
         headers={
@@ -389,12 +483,13 @@ def test_sse_idempotency_limits_and_recovery(token):
             "Idempotency-Key": idem_key,
         },
     )
-    check(s == 200, f"SSE stream HTTP {s}: {raw[:300]}")
-    check("text/event-stream" in h.get("content-type", ""), f"Expected text/event-stream, got {h}")
-    check(h.get("x-accel-buffering") == "no", f"Missing X-Accel-Buffering: no, got {h}")
-    events = parse_sse(raw)
+    check(s == 200, f"SSE stream HTTP {s}")
+    check("text/event-stream" in h.get("content-type", ""), f"Expected text/event-stream, got {h.get('content-type')}")
+    check(h.get("x-accel-buffering") == "no", f"Missing X-Accel-Buffering: no")
     names = [n for n, _ in events]
     check(names[0] == "status" and "result" in names and names[-1] == "done", f"Unexpected SSE sequence: {names}")
+    check(first_elapsed is not None and total_elapsed - first_elapsed >= 0.5,
+          f"SSE appeared buffered (first={first_elapsed:.2f}s, total={total_elapsed:.2f}s)")
     seqs = [d["seq"] for _, d in events]
     check(seqs == sorted(set(seqs)), f"Non-monotonic SSE seq: {seqs}")
     req_ids = {d["request_id"] for _, d in events}
@@ -403,13 +498,11 @@ def test_sse_idempotency_limits_and_recovery(token):
 
     # 5. Usage after 1 paid call
     s, _, _, raw = http_req(WEB_PORT, "GET", "/api/v1/me/ai-usage", headers={"Authorization": f"Bearer {token}"})
-    usage_after_1 = json.loads(raw)["data"]["requests"]
-    check(usage_after_1 == 1, f"Expected 1 used request, got {usage_after_1}")
+    check(json.loads(raw)["data"]["requests"] == 1, "Expected 1 used request")
 
     # 6. Idempotent replay (same key, same payload) -> does NOT consume quota
-    s, _, _, raw = http_req(
+    s, _, replay_events, _, _, _ = http_stream_sse(
         WEB_PORT,
-        "POST",
         "/api/v1/recommendations/stream",
         body={**turn_body, "turnstileToken": "ignored-on-replay"},
         headers={
@@ -418,13 +511,12 @@ def test_sse_idempotency_limits_and_recovery(token):
             "Idempotency-Key": idem_key,
         },
     )
-    check(s == 200, f"Idempotent replay HTTP {s}: {raw[:200]}")
-    replay_events = parse_sse(raw)
-    check(replay_events[0][0] == "status" and replay_events[0][1]["data"].get("replay") is True, f"Replay status missing: {replay_events}")
+    check(s == 200 and replay_events[0][0] == "status" and replay_events[0][1]["data"].get("replay") is True,
+          "Idempotent replay status missing")
     s, _, _, raw = http_req(WEB_PORT, "GET", "/api/v1/me/ai-usage", headers={"Authorization": f"Bearer {token}"})
     check(json.loads(raw)["data"]["requests"] == 1, "Idempotent replay unexpectedly charged quota")
 
-    # 7. Idempotency conflict (same key, different message) -> 409 IDEMPOTENCY_CONFLICT
+    # 7. Idempotency conflict -> 409 IDEMPOTENCY_CONFLICT
     s, _, _, raw = http_req(
         WEB_PORT,
         "POST",
@@ -432,19 +524,18 @@ def test_sse_idempotency_limits_and_recovery(token):
         body={**turn_body, "message": "换一道菜"},
         headers={"Authorization": f"Bearer {token}", "Idempotency-Key": idem_key},
     )
-    check(s == 409 and json.loads(raw).get("code") == "IDEMPOTENCY_CONFLICT", f"Expected 409 conflict, got {s} {raw}")
+    check(s == 409 and json.loads(raw).get("code") == "IDEMPOTENCY_CONFLICT", f"Expected 409 conflict, got {s}")
 
-    # 8. Disconnect recovery via GET /api/v1/recommendations/{id}
+    # 8. Recovery GET on completed request
     s, _, _, raw = http_req(
         WEB_PORT, "GET", f"/api/v1/recommendations/{req_id}", headers={"Authorization": f"Bearer {token}"}
     )
     rec = json.loads(raw)["data"]
-    check(s == 200 and rec["state"] == "COMPLETED" and rec["reconciliationRequired"] is False, f"Recovery GET failed: {rec}")
+    check(s == 200 and rec["state"] == "COMPLETED" and rec["reconciliationRequired"] is False, f"Recovery GET failed")
 
-    # 9. Empty candidate pool (budget=0.01) -> COMPLETED, 0 quota charged
-    s, _, _, raw = http_req(
+    # 9. Empty candidate pool (budget=0.01) -> verify SSE result.items=[], emptyReason=NO_CANDIDATES, done.state=COMPLETED, 0 dispatch
+    s, _, empty_events, _, _, _ = http_stream_sse(
         WEB_PORT,
-        "POST",
         "/api/v1/recommendations/stream",
         body={
             "conversationId": conv_id,
@@ -460,11 +551,51 @@ def test_sse_idempotency_limits_and_recovery(token):
             "Idempotency-Key": f"fs-empty-{uuid.uuid4().hex}",
         },
     )
-    check(s == 200, f"Empty candidate stream HTTP {s}: {raw[:200]}")
+    check(s == 200, f"Empty candidate stream HTTP {s}")
+    result_ev = [d for n, d in empty_events if n == "result"]
+    done_ev = [d for n, d in empty_events if n == "done"]
+    check(len(result_ev) == 1 and result_ev[0]["data"].get("items") == [], f"Empty candidate items mismatch: {result_ev}")
+    check(result_ev[0]["data"].get("emptyReason") == "NO_CANDIDATES", f"Empty candidate emptyReason mismatch: {result_ev}")
+    check(len(done_ev) == 1 and done_ev[0]["data"].get("state") == "COMPLETED", f"Empty candidate done state mismatch: {done_ev}")
     s, _, _, raw = http_req(WEB_PORT, "GET", "/api/v1/me/ai-usage", headers={"Authorization": f"Bearer {token}"})
     check(json.loads(raw)["data"]["requests"] == 1, "Empty candidate pool unexpectedly consumed daily quota")
 
-    print("PASS [4/6]: Real SSE streaming, 413 limits (Java+Nginx), idempotency replay/conflict, GET recovery, empty 0-quota.")
+    # 10. Real mid-stream disconnect before terminal state + GET recovery verification
+    s, _, first_ev, _, _, _ = http_stream_sse(
+        WEB_PORT,
+        "/api/v1/recommendations/stream",
+        body={
+            "conversationId": conv_id,
+            "expectedConversationVersion": 2,
+            "message": "断线取消测试",
+            "budget": {"amount": "25.00", "currency": "AUD", "scope": "MENU_SUBTOTAL"},
+            "filters": {"mode": "DINE_IN"},
+            "turnstileToken": f"mock:ai_chat:{uuid.uuid4()}",
+        },
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "text/event-stream, application/json",
+            "Idempotency-Key": f"fs-disc-{uuid.uuid4().hex}",
+        },
+        disconnect_after_first=True,
+    )
+    check(s == 200 and len(first_ev) == 1 and first_ev[0][0] == "status", "Mid-stream disconnect did not receive initial status")
+    disc_req_id = first_ev[0][1]["request_id"]
+    final_state = None
+    for _ in range(25):
+        s, _, _, raw = http_req(
+            WEB_PORT, "GET", f"/api/v1/recommendations/{disc_req_id}", headers={"Authorization": f"Bearer {token}"}
+        )
+        check(s == 200, f"Disconnect recovery GET HTTP {s}")
+        state = json.loads(raw)["data"]["state"]
+        if state in ("CANCELLED", "COMPLETED", "FAILED"):
+            final_state = state
+            break
+        time.sleep(0.2)
+    check(final_state in ("CANCELLED", "COMPLETED"), f"Disconnected request stuck in state={final_state}")
+
+    print("PASS [4/6]: Unbuffered SSE, mid-stream disconnect recovery, Java+Nginx 413/CORS, replay/409, empty 0-quota.")
+    return canary_secret
 
 
 def test_nginx_log_redaction(secrets):
@@ -475,21 +606,22 @@ def test_nginx_log_redaction(secrets):
         if line.startswith("{") and line.endswith("}"):
             parsed = json.loads(line)
             json_lines.append(parsed)
-            check("remote_addr" not in parsed and "ip" not in parsed, f"Raw IP field found in Nginx JSON log: {parsed}")
-            check("?" not in parsed.get("uri", ""), f"Query string leaked in Nginx JSON log: {parsed}")
+            check("remote_addr" not in parsed and "ip" not in parsed, f"Raw IP field found in Nginx JSON log")
+            check("?" not in parsed.get("uri", ""), f"Query string leaked in Nginx JSON log")
     check(len(json_lines) >= 10, f"Expected >= 10 structured JSON access logs, found {len(json_lines)}")
-    for secret in secrets:
-        check(secret not in logs, f"Sensitive secret leaked into web logs!")
+    # Inspect ENTIRE stdout + stderr log stream (including any error_log lines) for secret / canary / token leakage
+    for idx, secret in enumerate(secrets, start=1):
+        check(secret not in logs, f"Sensitive secret #{idx} leaked into web stdout/stderr logs!")
     check("Bearer " not in logs and "llm_refresh=" not in logs, "Auth header or refresh cookie leaked into web logs!")
-    print(f"PASS [5/6]: Nginx structured JSON access logs verified ({len(json_lines)} lines, zero secret/IP leaks).")
+    print(f"PASS [5/6]: Nginx stdout+stderr log redaction verified ({len(json_lines)} JSON access lines, zero leaks).")
 
 
 def main():
     test_spa_headers_and_404s()
     test_public_catalog_and_conditional_get()
     token, pw1, pw2, code1, code2 = test_real_auth_mailpit_and_redis_fallback()
-    test_sse_idempotency_limits_and_recovery(token)
-    test_nginx_log_redaction([token, pw1, pw2, code1, code2])
+    canary = test_sse_idempotency_limits_and_recovery(token)
+    test_nginx_log_redaction([token, pw1, pw2, code1, code2, canary])
     print("PASS [6/6]: All full-stack integration assertions succeeded.")
 
 
