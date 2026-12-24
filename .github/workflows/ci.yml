@@ -321,6 +321,13 @@ jobs:
           TRUNCATE TABLE flyway_schema_history;
           SQL
 
+          CANONICAL_QUERY="SELECT COALESCE((SELECT version FROM flyway_schema_history WHERE success = 1 AND version IS NOT NULL ORDER BY installed_rank DESC LIMIT 1), 'NONE');"
+
+          # Scenario 1: empty history (no successful migrations) -> must return NONE.
+          empty_ver="$(mysql_exec -N -B -e "$CANONICAL_QUERY")"
+          echo "Empty history Flyway version: ${empty_ver} (expected: NONE)"
+          test "$empty_ver" = "NONE"
+
           rank=0
           max_ver=0
           for sql_file in "${MIGRATION_FILES[@]}"; do
@@ -334,16 +341,30 @@ jobs:
             mysql_exec -e "INSERT INTO flyway_schema_history (installed_rank, version, description, type, script, installed_by, execution_time, success) VALUES (${rank}, '${ver}', '${base}', 'SQL', '${base}', 'ci', 1, 1);"
           done
 
-          # Also insert a repeatable (NULL version) row to verify version IS NOT NULL filtering.
+          # Scenario 2: repeatable (NULL version) row at higher installed_rank -> still returns max_ver.
           rank=$((rank + 1))
           mysql_exec -e "INSERT INTO flyway_schema_history (installed_rank, version, description, type, script, installed_by, execution_time, success) VALUES (${rank}, NULL, 'repeatable', 'SQL', 'R__ci.sql', 'ci', 1, 1);"
 
-          actual_ver="$(mysql_exec -N -B -e "SELECT COALESCE((SELECT version FROM flyway_schema_history WHERE success = 1 AND version IS NOT NULL ORDER BY installed_rank DESC LIMIT 1), 'NONE');")"
-          echo "Queried Flyway version: ${actual_ver} (expected max migration version: ${max_ver})"
+          actual_ver="$(mysql_exec -N -B -e "$CANONICAL_QUERY")"
+          echo "Queried Flyway version (with repeatable): ${actual_ver} (expected: ${max_ver})"
           test "$actual_ver" = "$max_ver"
 
-      - name: Verify db-app-grants.json coverage and staging config invariants
-        run: python3 scripts/ops/check-staging-config.py
+          # Scenario 3: higher installed_rank FAILED versioned migration (success=0) -> must still return max_ver.
+          rank=$((rank + 1))
+          failed_ver=$((max_ver + 1))
+          mysql_exec -e "INSERT INTO flyway_schema_history (installed_rank, version, description, type, script, installed_by, execution_time, success) VALUES (${rank}, '${failed_ver}', 'failed_next', 'SQL', 'V${failed_ver}__failed.sql', 'ci', 1, 0);"
+
+          after_fail_ver="$(mysql_exec -N -B -e "$CANONICAL_QUERY")"
+          echo "Queried Flyway version (with higher-rank failed V${failed_ver}): ${after_fail_ver} (expected: ${max_ver})"
+          test "$after_fail_ver" = "$max_ver"
+
+      - name: Verify db-app-grants.json coverage against live MySQL schema and staging config invariants
+        env:
+          MYSQL_PWD: ci_root_password
+        run: |
+          set -euo pipefail
+          mysql --protocol=TCP -h 127.0.0.1 -P 3306 -u root -N -B -e             "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'large_lunch_ci' AND TABLE_TYPE = 'BASE TABLE' AND TABLE_NAME != 'flyway_schema_history' ORDER BY TABLE_NAME;"             > /tmp/ci-live-tables.txt
+          python3 scripts/ops/check-staging-config.py --live-tables-file /tmp/ci-live-tables.txt
 
   ai-service:
     name: ai-service
@@ -384,7 +405,8 @@ jobs:
         run: ./scripts/verify-backend.sh
       - name: Validate deployment templates
         run: |
-          bash -n deploy/staging.sh
+          bash -n deploy/staging.sh deploy/init-db-users.sh deploy/bootstrap-vps.sh scripts/backup/backup-mysql.sh scripts/backup/restore-drill.sh scripts/ops/health-monitor.sh
+          python3 -m py_compile scripts/ops/check-staging-config.py scripts/ops/validate_staging_env.py
           API_IMAGE=local/api AI_IMAGE=local/ai WEB_IMAGE=local/web \
             docker compose -f deploy/compose.staging.yaml --profile migration --profile tunnel config --no-env-resolution --quiet
           python3 scripts/ops/check-staging-config.py

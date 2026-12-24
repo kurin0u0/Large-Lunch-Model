@@ -14,6 +14,7 @@ and docs/frontend-web/ac-opus.md ("待联调"):
   6. Nginx full stdout+stderr log redaction (zero secrets, passwords, OTP codes, bearer tokens, canary body, or raw IP fields)
 """
 
+import datetime
 import http.client
 import json
 import os
@@ -67,37 +68,64 @@ def http_req(port, method, path, body=None, headers=None, raw_bytes=None):
 
 
 def http_stream_sse(port, path, body, headers, disconnect_after_first=False):
-    """Read SSE incrementally line-by-line (never buffers full response before parsing)."""
+    """Read SSE incrementally via HTTPResponse.readline() (proper chunked decoding), framed by blank lines,
+    stopping immediately on terminal 'done' event rather than waiting for EOF."""
     hdrs = dict(headers or {})
     hdrs.setdefault("Content-Type", "application/json")
     payload = json.dumps(body).encode("utf-8")
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=45)
     t0 = time.monotonic()
-    first_event_elapsed = None
+    first_status_elapsed = None
+    terminal_elapsed = None
     events = []
+
+    def dispatch_event(ev_name, data_lines):
+        nonlocal first_status_elapsed, terminal_elapsed
+        if not data_lines:
+            return False
+        parsed = json.loads("\n".join(data_lines))
+        now_elapsed = time.monotonic() - t0
+        if ev_name == "status" and first_status_elapsed is None:
+            first_status_elapsed = now_elapsed
+        events.append((ev_name, parsed))
+        if disconnect_after_first:
+            terminal_elapsed = now_elapsed
+            return True
+        if ev_name == "done":
+            terminal_elapsed = now_elapsed
+            return True
+        return False
+
     try:
         conn.request("POST", path, body=payload, headers=hdrs)
         resp = conn.getresponse()
         resp_headers = {k.lower(): v for k, v in resp.getheaders()}
         if resp.status != 200:
             raw = resp.read()
-            return resp.status, resp_headers, [], first_event_elapsed, time.monotonic() - t0, raw
+            return resp.status, resp_headers, [], first_status_elapsed, time.monotonic() - t0, raw
         event_name = None
+        data_lines = []
         while True:
-            raw_line = resp.fp.readline()
+            raw_line = resp.readline()
             if not raw_line:
+                dispatch_event(event_name, data_lines)
                 break
             line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
-            if line.startswith("event:"):
+            if line == "":
+                stop = dispatch_event(event_name, data_lines)
+                event_name = None
+                data_lines = []
+                if stop:
+                    break
+            elif line.startswith(":"):
+                continue
+            elif line.startswith("event:"):
                 event_name = line[6:].strip()
             elif line.startswith("data:"):
-                parsed = json.loads(line[5:])
-                if first_event_elapsed is None:
-                    first_event_elapsed = time.monotonic() - t0
-                events.append((event_name, parsed))
-                if disconnect_after_first:
-                    break
-        return resp.status, resp_headers, events, first_event_elapsed, time.monotonic() - t0, b""
+                data_lines.append(line[5:].lstrip(" "))
+        if terminal_elapsed is None:
+            terminal_elapsed = time.monotonic() - t0
+        return resp.status, resp_headers, events, first_status_elapsed, terminal_elapsed, b""
     finally:
         conn.close()
 
@@ -216,7 +244,16 @@ def test_public_catalog_and_conditional_get():
           f"Expected private, no-store when caller sends X-Request-Id, got {h3.get('cache-control')}")
     check("etag" not in h3, "Caller X-Request-Id response must not emit public ETag")
 
-    print(f"PASS [2/6]: Public catalog + ETag 304 ({etag}) + caller X-Request-Id private no-store check.")
+    # Negative (astra-R2-P2-8): invalid non-empty caller X-Request-Id must STILL keep private, no-store (no ETag)
+    s4, h4, _, _ = http_req(WEB_PORT, "GET", "/api/v1/restaurants", headers={"X-Request-Id": "invalid id with spaces!"})
+    check(s4 == 200, f"Invalid caller X-Request-Id catalog GET HTTP {s4}")
+    check(bool(h4.get("x-request-id")) and h4.get("x-request-id") != "invalid id with spaces!",
+          f"Invalid caller X-Request-Id should be replaced with safe generated ID, got {h4.get('x-request-id')!r}")
+    check("private" in h4.get("cache-control", "") and "no-store" in h4.get("cache-control", ""),
+          f"Expected private, no-store when caller sends invalid non-empty X-Request-Id, got {h4.get('cache-control')}")
+    check("etag" not in h4, "Invalid non-empty caller X-Request-Id response must not emit public ETag")
+
+    print(f"PASS [2/6]: Public catalog + ETag 304 ({etag}) + valid & invalid caller X-Request-Id private no-store checks.")
 
 
 def test_real_auth_mailpit_and_redis_fallback():
@@ -338,10 +375,24 @@ def test_real_auth_mailpit_and_redis_fallback():
         )
     finally:
         compose("start", "redis")
+        redis_cid = compose("ps", "-q", "redis").strip()
+        check(bool(redis_cid), "Redis container ID missing after restart")
+        redis_healthy = False
         for _ in range(30):
-            if "healthy" in compose("ps", "redis"):
+            health = subprocess.run(
+                ["docker", "inspect", "--format", "{{.State.Health.Status}}", redis_cid],
+                cwd=ROOT,
+                text=True,
+                check=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                timeout=10,
+            ).stdout.strip()
+            if health == "healthy":
+                redis_healthy = True
                 break
             time.sleep(0.5)
+        check(redis_healthy, "Redis did not reach exact 'healthy' state within timeout after restart")
 
     # 5. Multi-device password reset: create two separate session families and confirm BOTH revoke immediately
     s, _, _, raw = http_req(WEB_PORT, "POST", "/api/v1/auth/login", body={"email": email, "password": password})
@@ -393,6 +444,7 @@ def test_real_auth_mailpit_and_redis_fallback():
 
 def test_sse_idempotency_limits_and_recovery(token):
     canary_secret = f"CANARY-BODY-SECRET-{uuid.uuid4().hex[:12]}"
+    query_canary = f"CANARY-QUERY-SECRET-{uuid.uuid4().hex[:12]}"
 
     # 1. Anonymous AI stream rejected
     s, _, _, _ = http_req(
@@ -428,7 +480,7 @@ def test_sse_idempotency_limits_and_recovery(token):
         s, h, _, raw = http_req(
             WEB_PORT,
             "POST",
-            "/api/v1/recommendations/stream",
+            f"/api/v1/recommendations/stream?canary={query_canary}",
             raw_bytes=big_body,
             headers={
                 "Authorization": f"Bearer {token}",
@@ -443,9 +495,12 @@ def test_sse_idempotency_limits_and_recovery(token):
         check(parsed.get("code") == "REQUEST_TOO_LARGE", f"{label} 413 code mismatch: {parsed.get('code')}")
         check(parsed.get("biz_code") == "A0100", f"{label} 413 biz_code expected A0100, got {parsed.get('biz_code')}")
         check(parsed.get("message") == expected_msg, f"{label} 413 layer message mismatch: {parsed.get('message')}")
+        check("data" in parsed and parsed["data"] is None, f"{label} 413 expected explicit data=null")
         check(parsed.get("retryable") is False, f"{label} 413 retryable mismatch")
         ts = str(parsed.get("timestamp", ""))
         check(ts.endswith("Z") or ts.endswith("+00:00"), f"{label} 413 timestamp expected UTC ISO-8601, got {ts!r}")
+        parsed_ts = datetime.datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        check(parsed_ts.utcoffset() == datetime.timedelta(0), f"{label} 413 timestamp not UTC: {ts!r}")
         check(h.get("x-request-id") == caller_413_rid and parsed.get("request_id") == caller_413_rid,
               f"{label} 413 X-Request-Id mismatch (expected={caller_413_rid}, header={h.get('x-request-id')}, body={parsed.get('request_id')})")
         check(h.get("access-control-allow-origin") == ORIGIN, f"{label} 413 missing CORS allow-origin for allowed Origin")
@@ -602,7 +657,7 @@ def test_sse_idempotency_limits_and_recovery(token):
     check(final_state in ("CANCELLED", "COMPLETED"), f"Disconnected request stuck in state={final_state}")
 
     print("PASS [4/6]: Unbuffered SSE, mid-stream disconnect recovery, Java+Nginx 413/CORS, replay/409, empty 0-quota.")
-    return canary_secret
+    return canary_secret, query_canary
 
 
 def test_nginx_log_redaction(secrets):
@@ -620,6 +675,7 @@ def test_nginx_log_redaction(secrets):
     for idx, secret in enumerate(secrets, start=1):
         check(secret not in logs, f"Sensitive secret #{idx} leaked into web stdout/stderr logs!")
     check("Bearer " not in logs and "llm_refresh=" not in logs, "Auth header or refresh cookie leaked into web logs!")
+    check("client:" not in logs, "Native Nginx error_log client peer IP line leaked into web stderr!")
     print(f"PASS [5/6]: Nginx stdout+stderr log redaction verified ({len(json_lines)} JSON access lines, zero leaks).")
 
 
@@ -627,8 +683,8 @@ def main():
     test_spa_headers_and_404s()
     test_public_catalog_and_conditional_get()
     token, pw1, pw2, code1, code2 = test_real_auth_mailpit_and_redis_fallback()
-    canary = test_sse_idempotency_limits_and_recovery(token)
-    test_nginx_log_redaction([token, pw1, pw2, code1, code2, canary])
+    canary, query_canary = test_sse_idempotency_limits_and_recovery(token)
+    test_nginx_log_redaction([token, pw1, pw2, code1, code2, canary, query_canary])
     print("PASS [6/6]: All full-stack integration assertions succeeded.")
 
 

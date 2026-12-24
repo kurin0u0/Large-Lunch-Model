@@ -14,19 +14,12 @@ export LLM_FULLSTACK_PROJECT="llm-fs-$(python3 -c 'import secrets; print(secrets
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/llm-fullstack.XXXXXXXX")"
 stack=(docker compose -p "$LLM_FULLSTACK_PROJECT" -f compose.yaml -f compose.fullstack.local.yaml)
 
-redact_logs() {
-  sed -E \
-    -e 's/(Authorization:[[:space:]]*Bearer[[:space:]]+)[^[:space:]"]+/\1[REDACTED]/gi' \
-    -e 's/(llm_refresh=)[^;[:space:]"]+/\1[REDACTED]/gi' \
-    -e 's/("(password|accessToken|refreshToken|code|secret)"[[:space:]]*:[[:space:]]*")[^"]+/\1[REDACTED]/gi'
-}
-
 cleanup() {
   local status=$?
   if ((status)); then
-    echo "=== Full-stack verification failed (exit $status); dumping redacted container state ===" >&2
-    "${stack[@]}" ps -a || true
-    "${stack[@]}" logs --tail 50 api ai web 2>&1 | redact_logs || true
+    # Allowlist-only container status summary on failure (never dump raw api/ai/web logs which could re-leak secrets).
+    echo "=== Full-stack verification failed (exit $status); allowlisted container status summary ===" >&2
+    "${stack[@]}" ps -a --format 'table {{.Name}}	{{.Service}}	{{.State}}	{{.Status}}' || "${stack[@]}" ps -a || true
   fi
   "${stack[@]}" down --volumes --remove-orphans >/dev/null 2>&1 || true
   rm -rf "$TMP_DIR"
@@ -84,10 +77,19 @@ DB_MONITOR_PASSWORD=local_monitor_only_pw
 EOF
 chmod 600 "$TMP_DIR/env/"*.env
 
+# Regression test (astra-R2-P0-1): pre-create colliding DB 'largexlunch_local' (first '_' -> 'x') with sentinel data
+# and prove deploy/init-db-users.sh skips it cleanly and NEVER drops a pre-existing database.
+"${stack[@]}" exec -T mysql sh -ec \
+  'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot -e "CREATE DATABASE largexlunch_local; CREATE TABLE largexlunch_local.sentinel_keep (id INT PRIMARY KEY); INSERT INTO largexlunch_local.sentinel_keep VALUES (42);"'
+
 LUNCH_ENV_DIR="$TMP_DIR/env" \
 LUNCH_COMPOSE_PROJECT="$LLM_FULLSTACK_PROJECT" \
 LUNCH_COMPOSE_FILE="$PWD/compose.yaml" \
   bash deploy/init-db-users.sh --phase pre-migrate
+
+sentinel_after_pre="$("${stack[@]}" exec -T mysql sh -ec \
+  'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot -N -B -e "SELECT id FROM largexlunch_local.sentinel_keep;"')"
+[[ "$sentinel_after_pre" == "42" ]] || { echo "ERROR: Pre-existing colliding DB largexlunch_local was modified or dropped during pre-migrate!" >&2; exit 1; }
 
 echo "=== 6. Run one-shot Flyway migration as llm_migrator (TLS REQUIRED) & apply post-migrate grants ==="
 "${stack[@]}" run --rm --no-deps \
@@ -105,14 +107,36 @@ for _ in 1 2; do
     bash deploy/init-db-users.sh --phase post-migrate
 done
 
-# Verify --phase pre-migrate refuses to run on an already-migrated DB and leaves llm_app privileges intact.
-if LUNCH_ENV_DIR="$TMP_DIR/env" \
-   LUNCH_COMPOSE_PROJECT="$LLM_FULLSTACK_PROJECT" \
-   LUNCH_COMPOSE_FILE="$PWD/compose.yaml" \
-     bash deploy/init-db-users.sh --phase pre-migrate >/dev/null 2>&1; then
-  echo "ERROR: init-db-users.sh --phase pre-migrate must refuse to run on an already-migrated database!" >&2
+# Verify colliding DB 'largexlunch_local' survived post-migrate untouched, then clean it up.
+sentinel_after_post="$("${stack[@]}" exec -T mysql sh -ec \
+  'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot -N -B -e "SELECT id FROM largexlunch_local.sentinel_keep;"')"
+[[ "$sentinel_after_post" == "42" ]] || { echo "ERROR: Pre-existing colliding DB largexlunch_local was modified or dropped during post-migrate!" >&2; exit 1; }
+"${stack[@]}" exec -T mysql sh -ec 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot -e "DROP DATABASE largexlunch_local;"'
+
+# Verify excess-grant revocation (additive-first reconcile removes manual excess SELECT on security_audit).
+"${stack[@]}" exec -T mysql sh -ec \
+  'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot -e "GRANT SELECT ON large_lunch_local.security_audit TO '''llm_app'''@'''%''';"'
+LUNCH_ENV_DIR="$TMP_DIR/env" \
+LUNCH_COMPOSE_PROJECT="$LLM_FULLSTACK_PROJECT" \
+LUNCH_COMPOSE_FILE="$PWD/compose.yaml" \
+  bash deploy/init-db-users.sh --phase post-migrate
+
+# Verify --phase pre-migrate refuses to run on an already-migrated DB with dedicated exit code 10,
+# explicit refusal reason, and zero changes to llm_app SHOW GRANTS.
+grants_before="$("${stack[@]}" exec -T mysql sh -ec \
+  'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot -N -B -e "SHOW GRANTS FOR '''llm_app'''@'''%''';"' | sort)"
+pre_rc=0
+pre_out="$(LUNCH_ENV_DIR="$TMP_DIR/env" \
+  LUNCH_COMPOSE_PROJECT="$LLM_FULLSTACK_PROJECT" \
+  LUNCH_COMPOSE_FILE="$PWD/compose.yaml" \
+    bash deploy/init-db-users.sh --phase pre-migrate 2>&1)" || pre_rc=$?
+if (( pre_rc != 10 )) || ! grep -q "REFUSED_PRE_MIGRATE_ALREADY_INITIALIZED" <<< "$pre_out"; then
+  echo "ERROR: Expected exit 10 + REFUSED_PRE_MIGRATE_ALREADY_INITIALIZED from pre-migrate on migrated DB (got rc=$pre_rc)" >&2
   exit 1
 fi
+grants_after="$("${stack[@]}" exec -T mysql sh -ec \
+  'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot -N -B -e "SHOW GRANTS FOR '''llm_app'''@'''%''';"' | sort)"
+[[ "$grants_before" == "$grants_after" ]] || { echo "ERROR: Rejected pre-migrate unexpectedly altered llm_app grants!" >&2; exit 1; }
 
 echo "=== 7. Start ai, api, web (read-only rootfs, cap_drop ALL) and load synthetic demo.sql ==="
 "${stack[@]}" up -d --wait --wait-timeout 180 ai api web
@@ -127,6 +151,7 @@ echo "=== 9. Verify off-host keypair, encrypted MySQL backup (llm_backup) + isol
 bash scripts/backup/generate-backup-keypair.sh --out-dir "$TMP_DIR/keys" --mode openssl-cms
 
 BACKUP_SKIP_ENV_FILE=1 \
+LUNCH_ROOT="$TMP_DIR" \
 LUNCH_ENV_DIR="$TMP_DIR/env" \
 LUNCH_COMPOSE_PROJECT="$LLM_FULLSTACK_PROJECT" \
 LUNCH_COMPOSE_FILE="$PWD/compose.yaml" \
@@ -193,8 +218,9 @@ if LUNCH_ROOT="$TMP_DIR" \
 fi
 grep -q '"disk_usage_high:' "$TMP_DIR/monitor-alert.json"
 
-# Simulate failed latest backup run and confirm monitor alerts even when older success exists.
-printf '{"status":"failed","ts":"2026-12-25T00:00:00Z","epoch":1798156800,"prefix":"mysql","archive":"failed","r2_uploaded":false}\n' > "$TMP_DIR/backups/latest-status.json"
+# Simulate failed latest scheduled backup run and confirm monitor alerts even when older success exists.
+printf '{"status":"failed","ts":"2026-12-25T00:00:00Z","epoch":1798156800,"prefix":"mysql","archive":"failed","r2_uploaded":false}\n' > "$TMP_DIR/backups/latest-scheduled-status.json"
+cp "$TMP_DIR/backups/latest-scheduled-status.json" "$TMP_DIR/backups/latest-status.json"
 if LUNCH_ROOT="$TMP_DIR" \
    LUNCH_ENV_DIR="$TMP_DIR/env" \
    LUNCH_COMPOSE_PROJECT="$LLM_FULLSTACK_PROJECT" \
