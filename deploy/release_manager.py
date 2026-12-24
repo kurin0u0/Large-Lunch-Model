@@ -242,10 +242,16 @@ def handle_failed_candidate(
     rollout_started: bool,
     rollback_succeeded: bool,
 ) -> dict[str, str]:
-    if not candidate_dir.exists():
-        return {"action": "absent", "path": str(candidate_dir)}
-
+    releases_root = (staging_dir / "releases").resolve()
     cand_resolved = candidate_dir.resolve()
+    if cand_resolved.parent != releases_root or not cand_resolved.name.startswith("rel-"):
+        raise ReleaseError(
+            f"Refusing failed-candidate path '{cand_resolved}' (must be a direct 'rel-*' child of '{releases_root}')"
+        )
+
+    if not candidate_dir.exists():
+        return {"action": "absent", "path": str(cand_resolved)}
+
     protected = _protected_paths(staging_dir)
     if cand_resolved in protected:
         return {"action": "protected_untouched", "path": str(cand_resolved)}
@@ -254,9 +260,8 @@ def handle_failed_candidate(
         shutil.rmtree(cand_resolved)
         return {"action": "removed", "path": str(cand_resolved)}
 
-    releases_dir = staging_dir / "releases"
     if rollback_succeeded:
-        failed_dir = releases_dir / f"failed-{cand_resolved.name}"
+        failed_dir = releases_root / f"failed-{cand_resolved.name}"
         os.rename(cand_resolved, failed_dir)
         _write_failed_marker(failed_dir, "rolled_back")
         _prune_renamed_failed_only(staging_dir)

@@ -479,7 +479,7 @@ jobs:
           test "$excess_cnt" = "0"
 
           # (c2) Add column-level SELECT on offline table 'source' to llm_app -> must be revoked (astra-R3-P1-4).
-          mysql_root_ci -e "GRANT SELECT (id) ON large_lunch_ci.source TO 'llm_app'@'%';"
+          mysql_root_ci -e "GRANT SELECT (source_id) ON large_lunch_ci.source TO 'llm_app'@'%';"
           col_before="$(mysql_root_ci -N -B -r -e "SELECT COUNT(*) FROM information_schema.COLUMN_PRIVILEGES WHERE GRANTEE = '''llm_app''@''%''' AND TABLE_SCHEMA = 'large_lunch_ci' AND TABLE_NAME = 'source';")"
           test "$col_before" = "1"
           run_init_direct --phase post-migrate

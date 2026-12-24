@@ -216,3 +216,15 @@
 | astra-P1-7 | **已关闭** | 由 `astra-R3-P1-4`、`astra-R3-P2-2`、`astra-R3-P2-3` 关闭 |
 | astra-P1-11 | **已关闭** | 由 `astra-R3-P2-5`、`astra-R3-P2-6`、`astra-R3-P2-7`、`astra-R3-P2-12` 关闭（活体认证冒烟仍归 Phase 2） |
 | astra-P1-16 | **已关闭** | 由 `astra-R3-P1-1`、`astra-R3-P1-3`、`astra-R3-P2-9`、`astra-R3-P2-10`、`astra-R3-P2-11` 关闭 |
+
+### 7.3 审阅方一推送前核对
+
+2026-12-25，审阅方一 Claude（`-opus`）在推送前于临时 MySQL 8.4 实例按 `3c4a9c4` 原样预跑了 `mysql-migrations` job 全部步骤，发现 1 处阻塞（`opus-R6-1`；本地副本仅改这一词后 6 个步骤全过，且反向验证确认新测试可捕获回归），另附 3 条 P3 与 1 条文档建议。本轮在 `cr5-neon` 上追加 1 条提交逐条收口：
+
+| 编号 | 级别 | 问题摘要 | 处理 | 验证 |
+| --- | --- | --- | --- | --- |
+| opus-R6-1 | 阻塞 | `.github/workflows/ci.yml:482` 的 `GRANT SELECT (id) ON large_lunch_ci.source` 在 MySQL 8.4 报 `Unknown column 'id' in 'source'`（`source` 主键为 `source_id`） | **已改**：将 `.github/workflows/ci.yml:482` 改为 `GRANT SELECT (source_id) ON large_lunch_ci.source TO 'llm_app'@'%';`，其余 CI 步骤保持不变 | YAML 解析 + 提取步骤 `bash -n` 通过 |
+| opus-R6-2 | P3 | Docker Compose 对未加引号值中「空白后面的 `#`」按行内注释截断（`A=abc # inline` → `abc`，`B=abc# not` → `abc# not`），`env_file.py` 接受前者会导致校验值与运行值不一致 | **已改**：`scripts/ops/env_file.py` 拒绝值中出现空格或制表符紧跟 `#`（`[ \t]#`），报错照旧仅含文件名、行号、key 与原因、不带值；`scripts/ops/check-staging-config.py` 新增 `A=abc # x`（及制表符/canary 变体）必拒与 `B=abc#x` 必接受用例 | `py_compile` + `check-staging-config` 通过 |
+| opus-R6-3 | P3 | `deploy/release_manager.py` 的 `handle_failed_candidate` 在 `shutil.rmtree`、`os.rename` 与写标记前未校验候选目录确实在 `releases/` 内 | **已改**：`handle_failed_candidate` 入口校验 `candidate_dir.resolve().parent == (staging_dir / "releases").resolve()` 且目录名以 `rel-` 开头，不满足即抛 `ReleaseError` 且不删不改；`scripts/ops/check-staging-config.py` 新增 `releases/` 外目录（`outside/rel-x`）与非 `rel-` 目录必报错且原目录完好无损用例 | `py_compile` + `check-staging-config` 通过 |
+| opus-R6-4 | P3 | `scripts/backup/restore-drill.sh` 的直连测试模式（`--verify-existing-db`）仍允许 `--replay-sql`，可能向已有库执行任意 SQL | **已改**：`--verify-existing-db` 仅用于只读核对，传入 `--replay-sql` 或 `--replay-verify-sql` 立即写清原因并以退出码 `2` 报错退出，同时移除直连模式的 replay 执行分支 | `bash -n` |
+| opus-R6-5 | 文档 | `env_file.py` 严格语法上线后，VPS 既有受管 `.env` 若含引号、`$`、`export`、重复 key 或行内注释会导致每日备份与下次部署被拒 | **已改**：在 [LLD §4](lld-neon.md#4-脚本逻辑与安全边界) 与[部署手册 Phase 2](../05-delivery/backend-delivery.md#phase-2受限-ssh-部署通道cloudflare-与真实-smtp运维负责人gemini--neon)补加前置步骤——更新 VPS 脚本前先对全部既有受管 env 文件运行 `python3 scripts/ops/env_file.py check <文件...>`（只报文件名、行号、key 与原因，不打印值），修正全部报错后再更新 | `check_workflow_docs` |

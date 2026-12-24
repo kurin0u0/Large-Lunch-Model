@@ -4,7 +4,7 @@
 Enforces a single unambiguous syntax across shell scripts, Python validators, and Docker Compose env_file:
   - Only blank lines, '#' comments, and KEY=VALUE lines (no 'export ' prefix, no leading spaces before KEY)
   - Rejects duplicate keys
-  - Rejects '$' expansion syntax, backticks, CR/NUL bytes, and leading/trailing value whitespace
+  - Rejects '$' expansion syntax, backticks, inline comments (space/tab followed by '#'), CR/NUL bytes, and leading/trailing value whitespace
   - Rejects quoted values (single or double quotes), with a narrow exception for OPENAI_MODEL_ALLOWLIST
     when formatted as an unquoted JSON array of strings (e.g. OPENAI_MODEL_ALLOWLIST=["gpt-4.1-mini-2025-04-14"]),
     which Docker Compose, awk, and Python all interpret identically.
@@ -21,6 +21,7 @@ from pathlib import Path
 
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 EXPORT_PREFIX_RE = re.compile(r"^[ \t]*export[ \t]+")
+INLINE_COMMENT_RE = re.compile(r"[ \t]#")
 
 
 class EnvFileSyntaxError(ValueError):
@@ -74,6 +75,10 @@ def parse_strict_env_text(
             raise EnvFileSyntaxError(f"{source_name}:{lineno}: key '{key}' contains disallowed '$' variable expansion syntax")
         if "`" in val:
             raise EnvFileSyntaxError(f"{source_name}:{lineno}: key '{key}' contains disallowed backtick character")
+        if INLINE_COMMENT_RE.search(val):
+            raise EnvFileSyntaxError(
+                f"{source_name}:{lineno}: key '{key}' contains disallowed inline comment syntax (whitespace followed by '#')"
+            )
         if val and (val[0] in ("'", '"') or val[-1] in ("'", '"')):
             raise EnvFileSyntaxError(f"{source_name}:{lineno}: key '{key}' must not use surrounding quotes")
         if "'" in val:

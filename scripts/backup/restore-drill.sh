@@ -47,7 +47,7 @@ Usage: scripts/backup/restore-drill.sh --backup <file.sql.gz.cms|.age> --private
   --require-consistent-snapshot     Fail if manifest reports catalog_snapshot_consistent=false
   --allow-legacy-manifest           Allow restoring a legacy v1 (unversioned) .meta.json manifest (degraded verification)
   --allow-legacy-no-meta            Allow restoring a legacy pre-manifest backup without .meta.json (degraded verification)
-  --verify-existing-db              CI/test-only: run integrity SQL (and optional --meta-file check) on an existing DB (requires RESTORE_DRILL_DIRECT_MYSQL_HOST)
+  --verify-existing-db              CI/test-only: run read-only integrity SQL (and optional --meta-file check) on an existing DB (requires RESTORE_DRILL_DIRECT_MYSQL_HOST; disallows --replay-sql/--replay-verify-sql)
   --meta-file <path>                Manifest path to verify in --verify-existing-db mode
   --image <ref>                     Pinned MySQL 8.4 image (default: pinned mysql:8.4.13 digest)
 EOF
@@ -88,6 +88,10 @@ DIRECT_MYSQL_USER="${RESTORE_DRILL_DIRECT_MYSQL_USER:-root}"
 DIRECT_MYSQL_MODE=false
 
 if [[ -n "$DIRECT_MYSQL_HOST" || -n "$DIRECT_MYSQL_PORT" || "$VERIFY_EXISTING_DB" == "true" ]]; then
+  if [[ -n "$REPLAY_SQL" || -n "$REPLAY_VERIFY_SQL" ]]; then
+    echo "ERROR: --replay-sql and --replay-verify-sql are forbidden in --verify-existing-db direct MySQL mode (read-only verification only)." >&2
+    exit 2
+  fi
   [[ -n "$DIRECT_MYSQL_HOST" && "$VERIFY_EXISTING_DB" == "true" ]] || {
     echo "ERROR: --verify-existing-db and RESTORE_DRILL_DIRECT_MYSQL_HOST must be set together for direct MySQL test mode." >&2
     exit 2
@@ -538,18 +542,16 @@ REPLAY_APPLIED=false
 REPLAY_VERIFIED=false
 if [[ -n "$REPLAY_SQL" ]]; then
   if [[ "$DIRECT_MYSQL_MODE" == "true" ]]; then
-    mysql --protocol=TCP -h "$DIRECT_MYSQL_HOST" -P "$DIRECT_MYSQL_PORT" -u "$DIRECT_MYSQL_USER" --default-character-set=utf8mb4 "$DB_NAME" < "$REPLAY_SQL"
-    REPLAY_APPLIED=true
-    verify_out="$(mysql --protocol=TCP -h "$DIRECT_MYSQL_HOST" -P "$DIRECT_MYSQL_PORT" -u "$DIRECT_MYSQL_USER" --default-character-set=utf8mb4 -N -B "$DB_NAME" < "$REPLAY_VERIFY_SQL")"
-  else
-    docker exec -i "$CONTAINER" sh -ec \
-      'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot --default-character-set=utf8mb4 "$MYSQL_DATABASE"' \
-      < "$REPLAY_SQL"
-    REPLAY_APPLIED=true
-    verify_out="$(docker exec -i "$CONTAINER" sh -ec \
-      'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot --default-character-set=utf8mb4 -N -B "$MYSQL_DATABASE"' \
-      < "$REPLAY_VERIFY_SQL")"
+    echo "ERROR: --replay-sql is forbidden in --verify-existing-db direct MySQL mode." >&2
+    exit 2
   fi
+  docker exec -i "$CONTAINER" sh -ec \
+    'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot --default-character-set=utf8mb4 "$MYSQL_DATABASE"' \
+    < "$REPLAY_SQL"
+  REPLAY_APPLIED=true
+  verify_out="$(docker exec -i "$CONTAINER" sh -ec \
+    'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot --default-character-set=utf8mb4 "$MYSQL_DATABASE"' \
+    < "$REPLAY_VERIFY_SQL")"
   if [[ "$verify_out" != "OK" && "$verify_out" != "1" ]]; then
     echo "ERROR: Post-replay verification assertion failed (got: '$verify_out')" >&2
     exit 1

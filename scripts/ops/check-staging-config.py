@@ -560,6 +560,9 @@ def check_staging_env_validator_tests() -> list[str]:
             ("dollar variable expansion", f"JWT_SIGNING_SECRET=${canary}\n"),
             ("export prefix", f"export JWT_SIGNING_SECRET={canary}\n"),
             ("duplicate key", f"DB_NAME=db_one\nDB_NAME={canary}\n"),
+            ("inline comment with space", "A=abc # x\n"),
+            ("inline comment with space canary", f"A=abc # {canary}\n"),
+            ("inline comment with tab canary", f"A=abc\t# {canary}\n"),
             ("malformed line", f"NOT_A_KV_{canary}\n"),
         ]
         for label, content in bad_env_files:
@@ -573,13 +576,18 @@ def check_staging_env_validator_tests() -> list[str]:
                     errors.append(f"env_file leaked canary value in error for '{label}': {exc}")
 
         ai_ok = td_path / "ai.env"
-        ai_ok.write_text('OPENAI_MODEL_ALLOWLIST=["gpt-4.1-mini-2025-04-14"]\nAI_PROVIDER=openai\n', encoding="utf-8")
+        ai_ok.write_text(
+            'OPENAI_MODEL_ALLOWLIST=["gpt-4.1-mini-2025-04-14"]\nAI_PROVIDER=openai\nB=abc#x\n',
+            encoding="utf-8",
+        )
         try:
             parsed_ai = env_mod.parse_strict_env_file(ai_ok)
             if parsed_ai.get("OPENAI_MODEL_ALLOWLIST") != '["gpt-4.1-mini-2025-04-14"]':
                 errors.append("env_file altered valid OPENAI_MODEL_ALLOWLIST value")
+            if parsed_ai.get("B") != "abc#x":
+                errors.append(f"env_file altered valid non-comment hash value B=abc#x: {parsed_ai.get('B')!r}")
         except Exception as exc:
-            errors.append(f"env_file rejected valid OPENAI_MODEL_ALLOWLIST: {exc}")
+            errors.append(f"env_file rejected valid OPENAI_MODEL_ALLOWLIST or B=abc#x: {exc}")
 
     # Canary redaction tests across validate_staging_env_dict (astra-R3-P2-7)
     canary_cases = [
@@ -840,6 +848,34 @@ def check_release_manager_tests() -> list[str]:
             errors.append("successful promotion did not clear .last-unrecovered-failed guard")
         expect_raises("r1 remains rejected after r3 success", lambda: rm.validate_release_dir(r1))
         expect_raises("r2 remains rejected after r3 success", lambda: rm.validate_release_dir(r2))
+
+    # 6. handle_failed_candidate rejects directories outside releases/ or without rel- prefix (opus-R6-3)
+    with tempfile.TemporaryDirectory() as td:
+        stg = Path(td)
+        rel_root = stg / "releases"
+        rel_root.mkdir()
+        outside_rel = stg / "outside" / "rel-x"
+        outside_rel.mkdir(parents=True)
+        sentinel = outside_rel / "keep.txt"
+        sentinel.write_text("keep\n", encoding="utf-8")
+        for rs, rb in ((False, False), (True, True), (True, False)):
+            try:
+                rm.handle_failed_candidate(stg, outside_rel, rollout_started=rs, rollback_succeeded=rb)
+                errors.append(f"handle_failed_candidate unexpectedly accepted outside dir (rs={rs}, rb={rb})")
+            except rm.ReleaseError:
+                pass
+        if not outside_rel.is_dir() or not sentinel.is_file() or (outside_rel / rm.FAILED_MARKER).exists():
+            errors.append("handle_failed_candidate modified or deleted directory outside releases/")
+
+        non_rel = rel_root / "other-x"
+        non_rel.mkdir()
+        try:
+            rm.handle_failed_candidate(stg, non_rel, rollout_started=False, rollback_succeeded=False)
+            errors.append("handle_failed_candidate unexpectedly accepted non-rel-* directory inside releases/")
+        except rm.ReleaseError:
+            pass
+        if not non_rel.is_dir():
+            errors.append("handle_failed_candidate deleted non-rel-* directory inside releases/")
 
     return errors
 
