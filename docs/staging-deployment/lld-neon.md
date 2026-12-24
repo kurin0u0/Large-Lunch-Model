@@ -4,43 +4,56 @@
 
 - 构建阶段：`node:22.24.0-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400`，通过 `corepack prepare pnpm@10.28.0 --activate` 与 `pnpm install --frozen-lockfile` 锁定依赖。
 - 构建参数：`PUBLIC_TURNSTILE_MODE` 默认 `live`，`PUBLIC_TURNSTILE_SITE_KEY` 默认空，`PUBLIC_API_MOCK` 硬编码 `false`。`RUN pnpm build && pnpm check:dist` 在未提供 site key 时由 `rsbuild.config.ts` 直接退出失败，且 `check:dist` 强制验证无 MSW worker、无 mock 标记、无内联 `<script>`、JS gzip ≤ 380 KB。
-- 运行阶段：`nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03`，非 root（UID 101），监听 `8080`，内建 `HEALTHCHECK` 探测 `http://127.0.0.1:8080/healthz`。
+- 独立健康默认配置：构建阶段同时生成不依赖 `api` 上游的默认 `/etc/nginx/conf.d/default.conf`（含 `/healthz` 与 SPA 静态路由/安全头）及空映射 `/etc/nginx/snippets/llm-cors-origins.conf` 并复制进运行镜像，确保单独 `docker run` 镜像亦可正常启动并通过内置 `HEALTHCHECK`。
+- 运行阶段：`nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03`，非 root（UID 101），监听 `8080`。
 
 ## 2. 统一 Nginx 路由、缓冲与日志设计（`deploy/nginx.conf`）
 
 | 路径匹配 | 行为与关键参数 |
 | --- | --- |
-| `= /healthz` | `200 text/plain "ok\n"`，`access_log off`，不访问上游 |
-| `~* ^/(internal\|actuator\|swagger-ui\|v3/api-docs\|doc\.html\|mockserviceworker\.js)(/\|$)` | 不区分大小写直接 `404` |
-| `= /api/v1/recommendations/stream` | `client_max_body_size 40k`、`proxy_buffering off`、`proxy_cache off`、`proxy_read_timeout 120s`、`proxy_send_timeout 120s`、`proxy_next_upstream off`、`add_header X-Accel-Buffering "no" always` |
+| `= /healthz` | `200 text/plain "ok
+"`，`access_log off`，不访问上游 |
+| `~* ^/(internal(/\|$)\|actuator(/\|$)\|swagger-ui\|v3/api-docs\|doc\.html($\|/)\|mockserviceworker\.js($\|/))` | 不区分大小写直接 `404`（覆盖 `/swagger-ui.html`、`/v3/api-docs.yaml`、`/v3/api-docs.json` 等全部扩展名变体） |
+| `= /api/v1/recommendations/stream` | `client_max_body_size 40k`、`client_body_buffer_size 40k`、`proxy_buffering off`、`proxy_cache off`、`proxy_read_timeout 120s`、`proxy_send_timeout 120s`、`proxy_next_upstream off`、`add_header X-Accel-Buffering "no" always` |
 | `^~ /api/v1/auth/` | `client_max_body_size 16k`、`proxy_read_timeout 30s`、`proxy_buffering off`、完整透传 `Host`/`Origin`/`Referer`/`Cookie`/`Set-Cookie` |
-| `^~ /api/v1/` | `client_max_body_size 600k`（兼容管理导入分片）、`proxy_read_timeout 120s`、`proxy_next_upstream off` |
+| `^~ /api/v1/` | `client_max_body_size 600k`、`proxy_read_timeout 120s`、`proxy_next_upstream off` |
 | `^~ /static/` | include `llm-security-headers.conf` + `Cache-Control: public, max-age=31536000, immutable` + `try_files $uri =404` |
 | `^~ /persona/` | include `llm-security-headers.conf` + `Cache-Control: public, max-age=86400` + `try_files $uri =404` |
 | `= /theme-init.js`、`/` | include `llm-security-headers.conf` + `Cache-Control: no-cache`；`/` 回落 `/index.html` |
-| `@request_too_large` | 对触发 Nginx `413` 的超大请求返回 `application/json` 统一错误包 `{"code":"REQUEST_TOO_LARGE",...}` |
+| `@request_too_large` | 返回与 Java `ApiResult` 同构的 `413 application/json`：`{"code":"REQUEST_TOO_LARGE","biz_code":"A0100","message":"Request body too large","data":null,"request_id":"$request_id","retryable":false,"timestamp":"$time_iso8601"}`，并附 `X-Request-Id`、`Vary: Origin` 及经 `llm-cors-origins.conf` 校验的条件 CORS 头 |
 
-- **条件 GET 保护**：`map "$request_method:$uri" $lunch_request_id` 对 `GET /api/v1/(taxonomy|restaurants|menu-items)` 清空 `X-Request-Id`，防止每次注入新请求 ID 破坏 Spring `ETag` / `304`。
-- **可信客户端 IP**：`deploy/nginx.conf` 仅透传 `X-Forwarded-For $http_cf_connecting_ip` 与 `X-Forwarded-Proto https`；`deploy/nginx.local.conf` 仅用于本地无 Cloudflare 联调，改用 `$remote_addr` 与 `$scheme`。
-- **脱敏 JSON 日志**：`log_format lunch_json escape=json` 仅含 `ts`、`request_id`、`method`、`uri`（无 query）、`status`、`bytes`、`request_time`、`upstream_time`；严禁输出客户端 IP、Cookie、Authorization 或请求体。
+- **可信客户端 IP**：staging 用 `geo $remote_addr $is_trusted_tunnel` 仅信任 `172.30.84.2/32`（`cloudflared`），非该来源请求忽略 `CF-Connecting-IP` 回落 `$remote_addr`；local 恒为 `0` 回落 `$remote_addr`。
+- **条件 GET 与调用方追踪保护**：公开目录 GET（`/api/v1/(taxonomy|restaurants|menu-items)`）未携带调用方 `X-Request-Id` 时置空以启用 `ETag` / `304`；调用方主动传入 `X-Request-Id` 时透传给 Java，使 `CatalogCacheAdvice` 保持 `private, no-store`。
+- **访问日志与错误日志边界**：`lunch_json` 访问日志仅输出 `ts`/`request_id`/`method`/`uri`（无 query）/`status`/`bytes`/`request_time`/`upstream_time`，严禁输出客户端 IP、Cookie 或 `Authorization`；`error_log` 使用 `/dev/stderr error` 级别（Nginx 原生错误日志不支持自定义 `log_format`，但在 staging 拓扑中连接 `web` 的对端仅是内网 `cloudflared` 地址 `172.30.84.2`，不会暴露公网客户端真实 IP 或请求体密码/令牌）。
 
-## 3. Staging Compose 约束与 4 GB 预算（`deploy/compose.staging.yaml`）
+## 3. Staging Compose 约束与内存预算模板（`deploy/compose.staging.yaml`）
 
-| 服务 | 固定镜像 / Digest | 内存上限 | 安全加固 | 环境文件 |
+默认预算（`deploy/profiles/host-4gb.env`）与精简预算（`deploy/profiles/host-2.4gb.env`）均由 `scripts/ops/check-staging-config.py` 与 `deploy/staging.sh` 强制校验 `REDIS_MAXMEMORY <= REDIS_MEM_LIMIT - 32 MiB`：
+
+| 服务 | 固定镜像 / Digest | 4 GB 默认 / 2.4 GB 精简 | 安全加固 | 环境文件 |
 | --- | --- | --- | --- | --- |
-| `mysql` | `mysql:8.4.13@sha256:2eefa3...` | `1024m`（`innodb-buffer-pool-size=384M`, `max-connections=100`） | `no-new-privileges`, `storage` 内网, `stop_grace_period: 60s` | `mysql.env` |
-| `redis` | `redis:7.4.12-alpine@sha256:7f7d30...` | `256m`（`maxmemory 192mb`, `noeviction`） | `requirepass` 强制非空, `REDISCLI_AUTH` 探活, `storage` 内网 | `redis.env` |
+| `mysql` | `mysql:8.4.13@sha256:2eefa3...` | `1024m (BP 384M)` / `512m (BP 192M)` | `no-new-privileges`, `storage` 内网, `stop_grace_period: 60s` | `mysql.env` |
+| `redis` | `redis:7.4.12-alpine@sha256:7f7d30...` | `256m (max 192mb)` / `128m (max 64mb)` | `umask 077` 写 `/tmp/redis.conf` 启 `requirepass`（零 argv 密码）, `noeviction`, `REDISCLI_AUTH` 探活 | `redis.env` |
 | `migration` | `${API_IMAGE:?}`（profile `migration`） | `512m` | `cap_drop: [ALL]`, `read_only: true`, `tmpfs /tmp` | `migration.env` |
-| `api` | `${API_IMAGE:?}` | `1024m` | `cap_drop: [ALL]`, `read_only: true`, `tmpfs /tmp:64m`, `stop_grace_period: 35s` | `api.env` |
-| `ai` | `${AI_IMAGE:?}` | `512m` | `cap_drop: [ALL]`, `read_only: true`, `tmpfs /tmp:32m`, `stop_grace_period: 30s` | `ai.env` |
-| `web` | `${WEB_IMAGE:?}`（alias `nginx`） | `192m` | 非 root UID 101, `cap_drop: [ALL]`, `read_only: true`, `tmpfs /tmp,/var/cache/nginx,/var/run` | 无密钥 |
-| `cloudflared` | `cloudflare/cloudflared:2026.12.2@sha256:1984c6...`（profile `tunnel`） | `128m` | `cap_drop: [ALL]`, `read_only: true`, 仅 `edge` 网络 | `tunnel.env` |
+| `api` | `${API_IMAGE:?}` | `1024m` / `512m` | `cap_drop: [ALL]`, `read_only: true`, `tmpfs /tmp:64m`, `stop_grace_period: 35s` | `api.env` |
+| `ai` | `${AI_IMAGE:?}` | `512m` / `256m` | `cap_drop: [ALL]`, `read_only: true`, `tmpfs /tmp:32m`, `stop_grace_period: 30s` | `ai.env` |
+| `web` | `${WEB_IMAGE:?}`（alias `nginx`） | `192m` / `96m` | 非 root UID 101, `cap_drop: [ALL]`, `read_only: true`, 仅 `proxy`+`ingress` 内网 | 无密钥 |
+| `cloudflared` | `cloudflare/cloudflared:2026.12.2@sha256:1984c6...`（profile `tunnel`） | `128m` / `96m` | `cap_drop: [ALL]`, `read_only: true`, `edge`+`ingress(172.30.84.2)` | `tunnel.env` |
 
 ## 4. 脚本逻辑与安全边界
 
-1. **`deploy/init-db-users.sh`**：校验表名与用户名符合 `^[A-Za-z_][A-Za-z0-9_]{0,31}$`，拒绝 `root` 复用或口令重复；为 `llm_migrator` 与 `llm_app` 均设置 `REQUIRE SSL`，对 `llm_app` 先 `REVOKE ALL` 再仅授予 `SELECT, INSERT, UPDATE, DELETE`，最后以 `llm_app` + `--ssl-mode=REQUIRED` 实测 `SELECT 1` 通过且 `CREATE TABLE` 必失败。
-2. **`deploy/bootstrap-vps.sh`**：支持 `--dry-run` / `--skip-ufw` / `--ssh-port`；绝不覆盖既有 `.env` 文件；生成全部互异 ≥ 32 bytes 高熵随机口令；设置 `env`/`backups`/`keys` 目录 `700`、env 文件 `600`；生成 `age` 或 OpenSSL RSA-4096 备份密钥对并显式提示私钥离线保存后从 VPS 删除。
-3. **`scripts/backup/backup-mysql.sh`**：`mysqldump --single-transaction --quick --routines --triggers --events --hex-blob --no-tablespaces --set-gtid-purged=OFF | gzip -9 | <age / openssl cms -encrypt -aes256>`，通过 `.part` 原子重命名与 `EXIT trap` 清理残片，输出 `.sha256`，按 `LOCAL_RETENTION_DAYS` 清理本地旧包；`R2_REMOTE` 配置后使用 `rclone copyto` + `rclone check` + `rclone delete --min-age`。
-4. **`scripts/backup/restore-drill.sh`**：校验 `.sha256` → 启动 `--network none` 零端口临时 MySQL 8.4.13 容器 → 管道流式解密恢复（零明文落盘）→ 可选 `--replay-sql` 重放删数/撤销清单 → 断言 `flyway_schema_history` 零失败、表数 ≥ 38、`catalog_state` 与核心业务表可读 → 输出含 `rto_seconds` 的 JSON 报告。
-5. **`scripts/ops/health-monitor.sh`**：检查容器运行/健康/重启次数（≥ 3 告警）、`web` 内部 `/healthz` 与 `/api/v1/restaurants` 探活、磁盘使用率（> 80% 即剩余 < 20% 告警）、最新加密备份龄期（> 26h 告警）、MySQL `ai_request.reconcile = TRUE` 及超时活跃租约数量；输出脱敏 JSON，异常时可选 webhook 推送并以非零退出码返回。
-6. **`deploy/staging.sh`**：拒绝非 `ghcr.io/...@sha256:...` 引用；检查 `mysql/redis/migration/api/ai.env` 权限必为 `600` 或 `400`；部署前强制 `mysqldump | gzip` + `gzip -t`；先跑 `migration` 再滚 `ai`/`api`/`web`；在 `web` 内执行全套 SPA/安全头/API/404 smoke；失败且 `last-good` 含 3 行 digest 时自动回滚三镜像。
+1. **`deploy/init-db-users.sh`**：支持 `--phase auto|pre-migrate|post-migrate`。将库标识符 `DB_NAME` 与库级授权模式 `DB_GRANT_PATTERN`（`_` 转义为 `\_`）分开处理；收紧 `llm_migrator`（移除 `TRIGGER`/`CREATE TEMPORARY TABLES`/`LOCK TABLES`）；迁移后为 `llm_app` 按 18 张业务表精确授予最小权限（排除 `flyway_schema_history`，`security_audit`/`catalog_audit`/`ai_reconciliation` 仅 `SELECT, INSERT`，仅 `auth_session`/`conversation`/`ai_request` 授予 `DELETE`）；按需配置专用 `llm_backup`（`SELECT, SHOW VIEW, TRIGGER, EVENT` + `SHOW_ROUTINE`）与 `llm_monitor`（仅 `ai_request` 的 `SELECT`）。全部验权通过无值 `-e CHECK_PASS` 传递密码，并验证正负向 TLS（`REQUIRED` 通、`DISABLED` 拒）、MySQL 错误码 `1142`/`1044` 与跨 schema 通配符拒绝。
+2. **`deploy/bootstrap-vps.sh`**：支持 `--dry-run` / `--skip-ufw` / `--ufw-preserve-existing` / `--ssh-port` / `--deploy-user` / `--memory-profile <4gb|2.4gb>` / `--backup-public-key <path>` / `--install-cron`。绝不覆盖既有 `.env`、绝不在主机生成备份私钥（由离线工作站跑 `scripts/backup/generate-backup-keypair.sh` 后仅传公钥）、Phase 2 认证/Turnstile/SMTP 字段留空以保证 `AuthSettings` fail closed、对既有文件执行跨文件一致性校验，并设置部署账号属主与 `700`/`600` 权限预检。
+3. **`scripts/backup/backup-mysql.sh`**：白名单解析 `backup.env`（校验 `600`/`400` 权限），持有 `$BACKUP_DIR/db-ops.lock` 与迁移互斥；默认使用专用 `llm_backup` + TLS 流式加密，产出归档 + `.sha256` + `.meta.json` 并落盘校验 `.sha256`；启用 `R2_REMOTE` 时先完成 `rclone copyto` 与 `rclone check`，且 `rclone delete` 严格限定 `--include 'mysql-*.sql.gz.*' --include 'pre-*.sql.gz.*'`；全部成功后才原子发布 `latest-success.json`，失败由 trap 写入 `latest-status.json=failed`。本地保留期同时覆盖 `mysql-*` 与 `pre-*`。
+4. **`scripts/backup/restore-drill.sh`**：强制校验 `.sha256`；使用无值 `-e MYSQL_ROOT_PASSWORD` 与 `--network none` + 有界内存 `--tmpfs /var/lib/mysql:rw,size=512m`（流式管道无明文 SQL 落盘，恢复库数据亦驻留内存 tmpfs，容器销毁后验证已清理）；强制断言 Flyway ≥ V12、≥ 53 张表、12 张核心表存在并与 `.meta.json` 对账；支持 `--replay-sql` 与 `--replay-verify-sql` 断言撤销与保留会话及来源授权状态。
+5. **`scripts/ops/health-monitor.sh`**：核验容器健康/重启、`/healthz` 与 `/api/v1/restaurants`、磁盘 < 20%、`latest-status.json` + `latest-success.json` + `.sha256` 与备份龄期；通过专用 `llm_monitor` + TLS 统计 `reconcile=TRUE`、超时 `PENDING` 与超时 `ADMITTED`/`RUNNING`（`<= UTC_TIMESTAMP(6)`）。
+6. **`deploy/staging.sh`**：持 `deploy.lock` 互斥锁；校验 3 个 digest、全部 `.env` 权限、`REDIS_MAXMEMORY` 余量、跨文件一致性、Phase 2 占位值与旧环境升级守卫；生成 `cors-origins.conf`；调用 `backup-mysql.sh`（`BACKUP_PREFIX=pre`）做加密部署前备份；在 `db-ops.lock` 下执行 `migration` 并核验 Flyway 版本与零失败；`rollout()` 包含 `web` 冒烟与 `cloudflared` 稳定性/外部 HTTPS 探活，失败时同步回退 `last-good-config/` 全部 4 份配置与 3 个镜像 digest 并重跑冒烟。
+
+## 5. 旧版环境升级与卷/代理迁移说明
+
+本节适用于从旧版后端 `deploy/compose.staging.yaml`（纯 API `nginx` 服务、Compose 默认卷名 `${COMPOSE_PROJECT}_mysql-data` / `_redis-data`、2 行 `last-good`）升级到本版的环境；新建或已按本版初始化的预发主机直接满足新结构，无需执行本节迁移。`deploy/staging.sh` 会在检测到旧卷名、遗留 `nginx` 容器或不足 3 行的 `last-good` 时主动中止，避免空卷启动或固定 IP 冲突。
+
+1. **停流量并备份旧库**：使用旧版 Compose 对 `${COMPOSE_PROJECT}_mysql-data` 执行一次经 `.sha256` 校验的加密备份，并核对当前 Flyway 版本与核心表行数。
+2. **迁移数据卷（经 Owner 批准后执行）**：创建目标卷 `${LUNCH_ENV_NAME:-llm-staging}-mysql-data`（及可选 `-redis-data`），停旧版 `api`/`ai`/`nginx`/`mysql`/`redis`，通过只读挂载旧卷的临时容器将旧卷数据复制到新卷（或启动新卷 MySQL 后从加密备份恢复并核对表数与行数）。确认新卷数据完整后再保留旧卷作短期回退留底。
+3. **移除旧版 `nginx` 容器以释放 `172.30.83.2`**：执行 `docker compose -p large-lunch-staging rm -sf nginx`，确认同 project 内无遗留 `nginx` 容器。
+4. **迁移 `last-good` 发布记录**：备份原 2 行 `/opt/large-lunch/staging/last-good` 至 `last-good.legacy`，移除旧文件（首次三镜像发布成功后将自动写入 3 行 digest 与 `last-good-config/`）；若升级中途失败，可切回旧版 `compose.staging.yaml` 与 `last-good.legacy` 恢复旧 `nginx` + `api` + `ai` 与旧卷。

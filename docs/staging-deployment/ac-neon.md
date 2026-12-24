@@ -1,50 +1,50 @@
 # AC：全栈云部署与运维工程（Neon）
 
-验证环境：本机 macOS（Docker 29.8.1 arm64、Docker Compose v5.5.1、Node 25.7、pnpm 12.29、Python 3.13、`rhysd/actionlint:1.7.9`）。命令均在仓库根目录执行。
+> 说明：本表严格区分每一项的**实际验证环境**（`静态与配置校验` / `本机 APP_ENV=local 全栈` / `预发主机实机` / `留待 Phase 2`）。第一轮审阅（CR）修复后，本轮在开发机仅运行静态与配置解析校验（不连预发主机、不重跑重型容器构建与全栈 E2E），容器构建与 CI 校验交由 PR 上的 GitHub Actions 执行。审阅处理记录见 [review-resolution-neon.md](review-resolution-neon.md)。
 
-## 1. Phase 1 已验收项（零 Cloudflare 依赖，实测通过）
+## 1. Phase 1 仓库与本地验证项（零 Cloudflare 依赖）
 
-| # | 验收项（对应 Spec） | 验证方式 | 类别 | 结果 |
+| # | 验收项（对应 Spec） | 验证方式 | 实际验证环境 | 结果 |
 | --- | --- | --- | --- | --- |
-| 1 | `apps/web/Dockerfile` 缺 live Turnstile site key 时构建失败（ADR 0020） | `docker build apps/web`（未传 `PUBLIC_TURNSTILE_SITE_KEY`），校验非零退出且日志提示 `PUBLIC_TURNSTILE_SITE_KEY` | 自动 | 通过 |
-| 2 | 生产模式 `apps/web/Dockerfile` 构建并通过 `pnpm check:dist`（无 MSW、无 mock、无内联脚本、JS gzip ≤ 380 KB） | `docker build --build-arg PUBLIC_TURNSTILE_MODE=live --build-arg PUBLIC_TURNSTILE_SITE_KEY=1x00000000000000000000AA apps/web` | 自动 | 通过 |
-| 3 | `deploy/nginx.conf` 与 `deploy/nginx.local.conf` 语法与安全头 include 正确 | 在 `web` 镜像内执行 `nginx -t`（`--add-host api:127.0.0.1`） | 自动 | 通过 |
-| 4 | `deploy/compose.staging.yaml`（含 `migration` 与 `tunnel` profile）配置合法、零宿主机端口映射、镜像均固定多架构 digest | `API_IMAGE=local/api AI_IMAGE=local/ai WEB_IMAGE=local/web docker compose -f deploy/compose.staging.yaml --profile migration --profile tunnel config --no-env-resolution --quiet` | 自动 | 通过 |
-| 5 | 全部 Shell 脚本与 Python 脚本语法无误；`deploy.yml` 通过 `actionlint` | `bash -n deploy/*.sh scripts/*.sh scripts/*/*.sh`、`py_compile scripts/fullstack-e2e.py`、`rhysd/actionlint:1.7.9` | 自动 | 通过 |
-| 6 | 最小权限 MySQL 账号初始化（`llm_migrator` DDL、`llm_app` 仅 DML，均 `REQUIRE SSL`）与 Flyway V1–V12 独立迁移 | `scripts/verify-fullstack.sh` 步骤 5–6：实测 `llm_app` `--ssl-mode=REQUIRED` `SELECT 1` 通过且 `CREATE TABLE` 被拒，`llm_migrator` 迁移成功 | 自动 | 通过 |
-| 7 | 业务容器（`api`、`ai`、`web`）均在非 root、`read_only: true`、`cap_drop: [ALL]` 与带 `requirepass` 的 Redis 7.4.12 下健康启动 | `scripts/verify-fullstack.sh` 步骤 7：全部 6 容器 `Healthy` | 自动 | 通过 |
-| 8 | 统一 Nginx：SPA 路由（`/`、`/search`、`/chat`）、`/healthz`、`/theme-init.js`、`/static/*` 长缓存、`/persona/*` 缓存、完整 CSP 与安全头、隐藏版本号 | `scripts/fullstack-e2e.py` `[1/6]` | 自动 | 通过 |
-| 9 | 内部与敏感路径大小写不敏感 404 屏蔽（`/internal/v1/agents`、`/INTERNAL/v1/agents`、`/actuator/health`、`/Actuator/health`、`/swagger-ui/index.html`、`/Swagger-UI/index.html`、`/v3/api-docs`、`/V3/API-DOCS`、`/doc.html`、`/mockServiceWorker.js`） | `scripts/fullstack-e2e.py` `[1/6]` | 自动 | 通过 |
-| 10 | 公开目录接口免 Bearer 访问且经 Nginx 保留条件 GET 缓存（ADR 0004） | `scripts/fullstack-e2e.py` `[2/6]`：`GET /api/v1/restaurants` 返回弱 `ETag`，带 `If-None-Match` 返回 `304 Not Modified` | 自动 | 通过 |
-| 11 | 真实 Spring Boot 认证全链路（Mailpit 真实收 6 位码注册 → 登录 → `HttpOnly; SameSite=Lax; Path=/api/v1/auth` Cookie → 越权调 admin 返回 403 → 非法 Origin 刷新返回 403 → 正常轮换 → 15s 宽限 `401 REFRESH_RETRY` → 退出立即失效 → 停 Redis 后仍回查 MySQL 拒绝旧 Token → 找回密码全端下线） | `scripts/fullstack-e2e.py` `[3/6]` | 自动 | 通过 |
-| 12 | 真实 Nginx → Java → FastAPI SSE 推荐链路、413 限长（35 KiB Java JSON 413 + 50 KiB Nginx JSON 413）、幂等 replay 不扣额度、同 key 异内容 `409 IDEMPOTENCY_CONFLICT`、`GET /recommendations/{id}` 断线恢复、空候选 0 扣费 | `scripts/fullstack-e2e.py` `[4/6]` | 自动 | 通过 |
-| 13 | Nginx 结构化 JSON 日志脱敏（无原始 IP、无 query、无密码/验证码/Bearer/Refresh Cookie） | `scripts/fullstack-e2e.py` `[5/6]`（校验 50 条 JSON 日志） | 自动 | 通过 |
-| 14 | 非对称公钥流式加密备份 + 零网络隔离恢复演练（含 `--replay-sql` 与 RTO 实测） | `scripts/verify-fullstack.sh` 步骤 9：`mysql-*.sql.gz.cms` + `.sha256` 校验通过，隔离容器恢复 Flyway V12 / 53 表、`replay_applied=true`、实测 **RTO = 6 秒** | 自动 | 通过 |
-| 15 | 巡检脚本 `scripts/ops/health-monitor.sh` 正常与告警双路径验证 | `scripts/verify-fullstack.sh` 步骤 10：`MAX_DISK_USED_PCT=99` 返回 `status=OK`；`MAX_DISK_USED_PCT=1` 非零退出并输出 `disk_usage_high` | 自动 | 通过 |
-| 16 | `deploy/bootstrap-vps.sh --dry-run` 审计模式无副作用运行 | `bash deploy/bootstrap-vps.sh --dry-run --skip-ufw` | 自动 | 通过 |
-| 17 | 前端既有静态检查与单测无回归 | `cd apps/web && pnpm lint && pnpm format:check && pnpm typecheck && pnpm test`（17 文件 268 项全通过） | 自动 | 通过 |
+| 1 | `apps/web/Dockerfile` 缺 live Turnstile site key 时构建失败（ADR 0020） | `docker build apps/web`（未传 `PUBLIC_TURNSTILE_SITE_KEY`），校验非零退出且提示该变量 | 本机初轮实测 + PR CI `web` | 通过（CR 改 Dockerfile 后待 CI 复验） |
+| 2 | 生产模式 `apps/web/Dockerfile` 构建并通过 `pnpm check:dist`（无 MSW、无 mock、无内联脚本、JS gzip ≤ 380 KB）且内置独立 `/healthz` | `docker build --build-arg PUBLIC_TURNSTILE_MODE=live ... apps/web` + 无挂载 `nginx -t` | 本机初轮实测 + PR CI `web` | 通过（独立 `/healthz` 改动待 CI `web` 复验） |
+| 3 | `deploy/nginx.conf` 与 `deploy/nginx.local.conf` 语法、安全头 include 及配置一致性 | `scripts/ops/check-staging-config.py`（断言仅边缘转发头差异）+ `web` 镜像内 `nginx -t` | 静态校验（本次通过）+ PR CI `web` | 静态通过 / `nginx -t` 待 CI |
+| 4 | `deploy/compose.staging.yaml`（含 `migration`、`tunnel` profile）合法、零宿主机端口、外部基础镜像固定多架构 digest、应用容器 `read_only` + `cap_drop: [ALL]`、Redis 零 argv 密码与内存档联动 | `docker compose ... config --no-env-resolution --quiet` + `python3 scripts/ops/check-staging-config.py`（含 `compose.fullstack.local.yaml`） | 静态与配置解析（本次通过）+ PR CI | 通过 |
+| 5 | 全部 Shell 与 Python 脚本语法无误；文档链接与模板校验通过 | `bash -n deploy/*.sh scripts/*.sh scripts/*/*.sh`、`py_compile`、`python3 tools/docs/check_workflow_docs.py` | 静态校验（本次通过）+ PR CI | 通过 |
+| 6 | 最小权限 MySQL 账号初始化与 Flyway V1–V12 独立迁移（`llm_migrator`、按表授权 `llm_app`、专用 `llm_backup`/`llm_monitor`，转义 `_` 通配符、`REQUIRE SSL` 与负向拒绝） | `scripts/verify-fullstack.sh` 步骤 5–6（`--phase pre-migrate` → Flyway → `--phase post-migrate` × 2 幂等验权） | 本机 `APP_ENV=local`（初轮已跑；CR 增强版待复跑） | CR 增强后待复验 |
+| 7 | 业务容器（`api`、`ai`、`web`）均在非 root、`read_only: true`、`cap_drop: [ALL]` 与配置式 `requirepass` Redis 下健康启动 | `scripts/verify-fullstack.sh` 步骤 7 | 本机 `APP_ENV=local`（初轮通过；Redis 配置文件化待复跑） | CR 增强后待复验 |
+| 8 | 统一 Nginx（本地版 `nginx.local.conf`）：SPA 路由、`/healthz`、`/theme-init.js`、`/static/*` 长缓存、`/persona/*` 缓存、完整 CSP 与安全头、隐藏版本号 | `scripts/fullstack-e2e.py` `[1/6]`（注：staging 版 `nginx.conf` 的真实 `cloudflared` 转发待 Phase 2 验证，两份配置差异由 CI 校验锁定） | 本机 `APP_ENV=local` 全栈 | 初轮通过（nginx 同步改后待复验） |
+| 9 | 内部与敏感路径大小写不敏感 404 屏蔽（含 `/swagger-ui.html`、`/v3/api-docs.yaml`、`/v3/api-docs.json`） | `scripts/fullstack-e2e.py` `[1/6]` | 本机 `APP_ENV=local` 全栈（初轮测基础路径；CR 补齐扩展名后待复跑） | CR 增强后待复验 |
+| 10 | 公开目录接口免 Bearer 访问、无 `X-Request-Id` 保留 `ETag`/`304`，带调用方 `X-Request-Id` 保持 `private, no-store`（ADR 0004） | `scripts/fullstack-e2e.py` `[2/6]` | 本机 `APP_ENV=local` 全栈（初轮测 304；CR 补调用方 ID 负向测试待复跑） | CR 增强后待复验 |
+| 11 | 真实 Spring Boot 认证全链路（Mailpit 6 位码注册/登录/Cookie 属性/越权 403/Origin 校验/15s `REFRESH_RETRY`/退出/停 Redis 有效会话 200 且已注销 401 `SESSION_REVOKED`/多会话密码重置全端下线） | `scripts/fullstack-e2e.py` `[3/6]`（注：staging 真实 `Secure` Cookie、live Turnstile 与真实 SMTP 留待 Phase 2） | 本机 `APP_ENV=local` 全栈（初轮通过；CR 补停 Redis 有效会话与多设备重置待复跑） | CR 增强后待复验 |
+| 12 | 真实 Nginx → Java → FastAPI 逐行无缓冲 SSE、终态前主动断线恢复、Java（33 KiB）与 Nginx（45 KiB）双层 413 完整信封（`biz_code=A0100`/timestamp/`X-Request-Id`/CORS）、幂等重放与 409、空候选 `items=[]`/`NO_CANDIDATES`/0 扣费 | `scripts/fullstack-e2e.py` `[4/6]` | 本机 `APP_ENV=local` 全栈（初轮通过；CR 补流式延迟、主动断线、413 完整信封与空候选 SSE 断言待复跑） | CR 增强后待复验 |
+| 13 | Nginx 完整 stdout+stderr 日志脱敏（无原始 IP、无 query、无密码/OTP/Bearer/Cookie/canary 请求体） | `scripts/fullstack-e2e.py` `[5/6]` | 本机 `APP_ENV=local` 全栈（初轮通过；CR 补 stderr 与 canary 校验待复跑） | CR 增强后待复验 |
+| 14 | 离线工作站密钥生成 + 专用 `llm_backup` 非对称加密备份 + 零网络 tmpfs 隔离恢复演练（强制 `.sha256`、Flyway ≥ V12、≥ 53 表、`.meta.json` 行数对账、选择性重放验证与 RTO 实测） | `scripts/verify-fullstack.sh` 步骤 9 | 本机 `APP_ENV=local` 全栈（初轮 RTO 6s 通过；CR 增强版待复跑） | CR 增强后待复验 |
+| 15 | 巡检脚本 `scripts/ops/health-monitor.sh`（专用 `llm_monitor`、成功标记 + `.sha256`、`PENDING`/`ADMITTED`/`RUNNING` 微秒级租约、正常/磁盘告警/备份失败告警三路径） | `scripts/verify-fullstack.sh` 步骤 10 | 本机 `APP_ENV=local` 全栈（初轮双路径通过；CR 增强版待复跑） | CR 增强后待复验 |
+| 16 | `deploy/bootstrap-vps.sh`（离线公钥、Phase 2 留空 fail closed、`--deploy-user`/`--memory-profile`/`--install-cron`/`--ufw-preserve-existing`）静态校验 | `bash -n deploy/bootstrap-vps.sh`（初轮已在本机运行 `--dry-run --skip-ufw`） | 静态校验（本次通过） | 通过 |
+| 17 | 前端既有静态检查与单测无回归 | `cd apps/web && pnpm lint && pnpm format:check && pnpm typecheck && pnpm test`（17 文件 268 项） | 本机初轮实测 + PR CI `web` | 通过 |
 
 ## 2. Phase 1B 预发主机实机验证记录（2026-12-21，零 Cloudflare 依赖）
 
-验证目标：脱敏后的 Linux `x86_64` 预发主机（2 vCPU / 约 2.4 GB RAM + Swap，Ubuntu 24.04 LTS，Docker Engine + Compose v2，存在同机原有服务；已停用闲置辅助服务以释放内存）。
+验证目标：脱敏后的 Linux `x86_64` 预发主机（2 vCPU / 约 2.4 GB RAM + Swap，Ubuntu 24.04 LTS，Docker Engine + Compose v2，存在同机原有服务；已停用闲置辅助服务以释放内存）。CR 修复后的脚本改动尚未再次部署到预发主机，将在 Phase 2 经 Owner 批准后统一应用并复验。
 
-| # | 验收项（对应 Spec） | 实机验证方式与脱敏观测 | 类别 | 结果 |
+| # | 验收项（对应 Spec） | 实机验证方式与脱敏观测 | 实际验证环境 | 结果 |
 | --- | --- | --- | --- | --- |
-| 18 | 宿主机内存释放与 2.4 GB 精简资源预算 | 停用同机闲置服务后写入 `/opt/large-lunch/env/host.env`（`MYSQL_MEM_LIMIT=512m`、`innodb_buffer_pool_size=192M`、`API=512m`、`AI=256m`、`REDIS=128m`、`WEB=96m`），启动 MySQL + Redis 后内存余量充足、Swap 零增长（注：完整六服务同启内存预算待首次全栈发布实测） | 预发主机实机（部分） | 部分验证 |
-| 19 | UFW 零公网业务端口（同时保留同机原有服务）与外部扫描 | 移除业务公网端口规则，保留 SSH 与同机原有服务规则；外部 TCP 扫描 `80/443/3000/8080/8000/3306/6379` 全部不可达，同机原有服务保持正常 | 预发主机实机 | 通过 |
-| 20 | 宿主机目录、网络、密钥权限与专用非 root 部署账号 | 创建专用非 root 部署账号（仅加入 `docker` 组、无 sudo、锁定密码）；`/opt/large-lunch/{env,backups,keys}` 权限 `700`，`env/*.env` 权限 `600`；外部网络 `large-lunch-edge` 创建且与已有网段无冲突 | 预发主机实机 | 通过 |
-| 21 | 实机最小权限 MySQL 账号与 Flyway V1–V12 独立迁移 | `mysql:8.4.13` + `redis:7.4.12`（`requirepass`）零端口健康运行；`deploy/init-db-users.sh` 实测 `llm_app` `--ssl-mode=REQUIRED` `SELECT 1` 通过且 `CREATE TABLE` 被拒；一次性 `migration` 容器以 `llm_migrator` + `sslMode=REQUIRED` 完成 V1–V12 全部 12 条迁移 | 预发主机实机 | 通过 |
-| 22 | 实机非对称加密备份、隔离恢复演练、私钥离机与每日 cron | `backup-mysql.sh` 生成加密备份与 `.sha256`；`restore-drill.sh` 在 `--network none` 临时容器校验通过（Flyway V12 / 53 表 / 实测 RTO 约 20+ 秒）；私钥已保存离线并从预发主机移除；已安装每日定时备份任务并实测非 root 无 sudo 执行通过 | 预发主机实机 | 通过 |
-| 23 | 部署执行通道准备 | 部署执行方案待 Owner 拍板前不注册公开仓库自托管 Runner | 待决策 | 待 Owner 拍板 |
+| 18 | 宿主机内存释放与 2.4 GB 精简资源预算 | 停用同机闲置服务后写入 `/opt/large-lunch/env/host.env`，仅启动 MySQL + Redis 内存余量充足、Swap 零增长；CR 已在 `deploy/profiles/host-2.4gb.env` 将 `REDIS_MAXMEMORY` 联动下调至 `64mb`（`< 128m`）。**完整六服务同启与迁移期内存预算尚未实测，留待首次全栈发布补证** | 预发主机实机（仅 MySQL+Redis） | 部分验证（全栈留待 Phase 2） |
+| 19 | UFW 零公网业务端口（同时保留同机原有服务）与外部扫描 | 移除业务公网 TCP 规则，保留 SSH 与同机原有服务规则；外部 TCP 扫描 `80/443/3000/8080/8000/3306/6379` 全部不可达，同机原有服务保持正常 | 预发主机实机 | 通过 |
+| 20 | 宿主机目录、网络、密钥权限与专用非 root 部署账号 | 创建专用非 root 部署账号（仅加入 `docker` 组、无 sudo、锁定密码）；`/opt/large-lunch/{env,backups,keys}` 权限 `700`，`env/*.env` 权限 `600`；外部网络 `large-lunch-edge` 创建且与已有网段无冲突（CR 已将上述步骤全部补入 `deploy/bootstrap-vps.sh`） | 预发主机实机 | 通过 |
+| 21 | 实机最小权限 MySQL 账号与 Flyway V1–V12 独立迁移 | `mysql:8.4.13` + `redis:7.4.12`（`requirepass`）零端口健康运行；初版 `init-db-users.sh` 验权通过且一次性 `migration` 完成 V1–V12（CR 增强后的按表最小权限与 `llm_backup`/`llm_monitor` 账号待下轮高危审批后在预发主机同步执行） | 预发主机实机（初版） | 初版通过（CR 收紧版待复演） |
+| 22 | 实机非对称加密备份、隔离恢复演练、私钥离机与每日 cron | 初版加密备份与 `--network none` 隔离恢复演练通过（Flyway V12 / 53 表 / RTO 约 20+ 秒），私钥已保存离线并从主机移除，每日定时任务已按非 root 账号实测通过（CR 已改为仅在离线工作站生成密钥对） | 预发主机实机（初版） | 初版通过 |
+| 23 | 部署执行通道准备 | **Owner 拍板前不注册公开仓库自托管 Runner**（候选方案见 [ADR 0026](../adr/0026-asymmetric-streaming-backup-and-two-phase-rollout-neon.md)） | 待决策 | 冻结，待 Owner 拍板 |
 
-## 3. Phase 2 待执行项（需注册 Runner 及接入 Cloudflare / SMTP）
+## 3. Phase 2 待执行项（需决策部署通道及接入 Cloudflare / SMTP）
 
-以下项严格遵循“未实机验证不标记完成”原则，待注册 Runner 与接入 Cloudflare / SMTP 后逐条补充实机证据：
+以下项严格遵循“未实机验证不标记完成”原则，待 Owner 拍板部署通道并接入 Cloudflare / SMTP 后另开 Phase 2 单逐条补证：
 
 | 阶段 | 待验收项 | 前置依赖 |
 | --- | --- | --- |
-| Phase 1B 收尾（零 Cloudflare） | 在 GitHub 仓库创建 `staging` environment（限 `main` + 人工审批），按 Owner 拍板后的安全部署通道完成发布接入（公开仓库拍板前不注册自托管 Runner） | Owner GitHub 仓库管理权限 |
-| Phase 2（Cloudflare + SMTP） | GitHub 设 `STAGING_TURNSTILE_SITE_KEY`、`api.env` 填入 HTTPS `AUTH_ALLOWED_ORIGINS` / live `TURNSTILE_SECRET_KEY` / 真实 SMTP（SPF/DKIM/DMARC）、`tunnel.env` 启用 `cloudflared`（origin `http://nginx:8080`）、触发 `deploy.yml` 实跑三镜像发布与回滚 | Cloudflare 账号、域名、SMTP |
-| Phase 2（边缘与浏览器） | 真实 HTTPS 域名经 Cloudflare Edge → Tunnel → Nginx → Java → FastAPI 验证 SSE 15s heartbeat 保活、无 HTML Managed Challenge、真实 Turnstile 失败/重放/不可用 fail closed、浏览器多 tab Web Locks 并发续期与控制台零 CSP 违规 | 同上 |
-| Phase 2（R2 备份） | 开通 `llm-staging-backups`（及按需 `raw`/`assets`）R2 桶，VPS 安装 `rclone` 并配置 `R2_REMOTE`，完成一次从 R2 拉取密文、解密并在隔离容器恢复的演练记录；配置 `health-monitor.sh` cron 与告警 webhook 实发验证 | Cloudflare R2 |
-| 独立合规门禁 | 真实菜单来源授权（D3）签字前仅保留合成样本与 `AI_PROVIDER=mock`；外部 LLM 仅在 D3 通过后开启 `AI_ALLOW_EXTERNAL=true` 并做受控 live smoke | Owner 决策 D3 |
+| 部署通道拍板（高危/安全前提） | Owner 从 [ADR 0026](../adr/0026-asymmetric-streaming-backup-and-two-phase-rollout-neon.md) 三方案拍板（GitHub 托管 job + 受限 SSH `command=` / 仓库改私有 / JIT runner + 外部 PR 审批）；创建受保护 `staging` environment（限 `main` + 人工审批）；禁止未授权 job 调度 | Owner 拍板与仓库管理权限 |
+| Phase 2（Cloudflare + SMTP + 全栈发布） | GitHub Repository Variables 设 `STAGING_TURNSTILE_SITE_KEY`；预发主机 `api.env` 填入真实 HTTPS `AUTH_ALLOWED_ORIGINS` / live `TURNSTILE_SECRET_KEY` / 真实 SMTP（SPF/DKIM/DMARC）、`host.env` 同步 `REDIS_MAXMEMORY=64mb`、`tunnel.env` 启用 `cloudflared`（`http://nginx:8080`）、执行 CR 后的 `init-db-users.sh --phase post-migrate`；实跑三镜像发布、配置+镜像联动回滚、Tunnel 就绪校验与 2.4 GB 全栈负载及迁移期内存验收 | 部署通道、Cloudflare、域名、SMTP |
+| Phase 2（边缘与受控认证验收） | 真实 HTTPS 域名经 Cloudflare Edge → Tunnel（`172.30.84.2`）→ Nginx → Java → FastAPI 验证：`Secure` Cookie、受控真实发码注册/登录、live Turnstile 失败/重放/不可用 fail closed、SSE 15s heartbeat 保活、无 HTML Managed Challenge、浏览器多 tab Web Locks 并发续期与控制台零 CSP 违规、同网伪造 `CF-Connecting-IP` 负向测试 | 同上 |
+| Phase 2（R2 备份与巡检） | 开通 `llm-staging-backups` 桶（备份前缀 `mysql/` 与审计前缀 `audit/` 分离），主机配置 `rclone` 与 `R2_REMOTE`，完成一次从 R2 拉取密文并用离线私钥在 tmpfs 隔离容器恢复与重放验证的演练记录；配置 `health-monitor.sh` cron 与告警 webhook 实发验证 | Cloudflare R2 |
+| 独立合规门禁 | 真实菜单来源授权（D3）签字前仅保留合成样本与 `AI_PROVIDER=mock`；外部 LLM 仅在 D3 通过后于 `api.env` 与 `ai.env` 同步切换 `AI_PROVIDER` 并开启 `AI_ALLOW_EXTERNAL=true` 做受控 live smoke | Owner 决策 D3 |
