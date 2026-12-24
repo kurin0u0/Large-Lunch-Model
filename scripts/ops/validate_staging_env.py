@@ -182,6 +182,10 @@ def validate_staging_env_dict(
     if "REFRESH_TOKEN_TTL_DAYS" in api_kv and api_kv["REFRESH_TOKEN_TTL_DAYS"] != "":
         _parse_int_in_range(api_kv["REFRESH_TOKEN_TTL_DAYS"], "REFRESH_TOKEN_TTL_DAYS", 1, 14, errors)
 
+    # 2b. Database port pinned to 3306 in staging (astra-R4-P2-6)
+    if "DB_PORT" in api_kv and api_kv["DB_PORT"] != "" and api_kv["DB_PORT"] != "3306":
+        errors.append("DB_PORT must be 3306 in staging")
+
     # 3. Staging cookie & Turnstile invariants (AuthSettings.java:89-112)
     if "AUTH_COOKIE_SECURE" in api_kv and api_kv["AUTH_COOKIE_SECURE"].lower() != "true":
         errors.append("AUTH_COOKIE_SECURE must be true in staging")

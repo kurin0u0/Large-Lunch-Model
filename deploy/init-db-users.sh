@@ -707,7 +707,7 @@ verify_managed_account() {
   local role="$1" user="$2" pass="$3"
   local grantee="'''${user}''@''%'''"
   local self_cur self_u self_s self_t self_c
-  local root_u root_s root_t root_c root_gg root_re root_dr
+  local root_u root_s root_t root_c root_gg root_re root_dr root_mu
 
   self_cur="$(run_as_user "$user" "$pass" REQUIRED "" "SELECT CURRENT_USER();")"
   self_u="$(run_as_user "$user" "$pass" REQUIRED "" "SELECT PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.USER_PRIVILEGES;")"
@@ -722,6 +722,7 @@ verify_managed_account() {
   root_gg="$(mysql_root -N -B -r -e "SELECT PRIV, WITH_GRANT_OPTION FROM mysql.global_grants WHERE USER = '${user}' AND HOST = '%';")"
   root_re="$(mysql_root -N -B -r -e "SELECT FROM_USER, FROM_HOST, WITH_ADMIN_OPTION FROM mysql.role_edges WHERE TO_USER = '${user}' AND TO_HOST = '%';")"
   root_dr="$(mysql_root -N -B -r -e "SELECT DEFAULT_ROLE_USER, DEFAULT_ROLE_HOST FROM mysql.default_roles WHERE USER = '${user}' AND HOST = '%';")"
+  root_mu="$(mysql_root -N -B -r -e "SELECT user, host FROM mysql.user WHERE user = '' OR user = '${user}';")"
 
   SELF_CURRENT_USER="$self_cur" \
   SELF_USER_PRIVS="$self_u" \
@@ -735,6 +736,7 @@ verify_managed_account() {
   ROOT_GLOBAL_GRANTS="$root_gg" \
   ROOT_ROLE_EDGES="$root_re" \
   ROOT_DEFAULT_ROLES="$root_dr" \
+  ROOT_MYSQL_USERS="$root_mu" \
     python3 "$VERIFY_GRANTS_PY" \
       --role "$role" \
       --user "$user" \
@@ -742,7 +744,8 @@ verify_managed_account() {
       --db-name "$DB_NAME" \
       --db-grant-pattern "$DB_GRANT_PATTERN" \
       --grants-file "$GRANTS_FILE" \
-      --apply-table-grants "$APPLY_TABLE_GRANTS"
+      --apply-table-grants "$APPLY_TABLE_GRANTS" \
+      --managed-users "$user"
 }
 
 echo "Verifying TLS enforcement (REQUIRED succeeds, DISABLED rejected) and exact grants for $MIG_USER..."

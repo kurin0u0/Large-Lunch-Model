@@ -65,6 +65,7 @@ services:
     env_file: ${LUNCH_ENV_DIR:-/opt/large-lunch/env}/migration.env
     environment:
       DB_HOST: mysql
+      DB_PORT: "3306"
     networks: [storage]
     healthcheck: {disable: true}
 
@@ -81,6 +82,7 @@ services:
       APP_ENV: staging
       FLYWAY_ENABLED: "false"
       DB_HOST: mysql
+      DB_PORT: "3306"
       REDIS_HOST: redis
       AI_BASE_URL: http://ai:8000
       TURNSTILE_MODE: live

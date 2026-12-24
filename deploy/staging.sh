@@ -204,7 +204,17 @@ mysql_db="$(read_env_val "$LUNCH_ENV_DIR/mysql.env" MYSQL_DATABASE)"
 mig_db="$(read_env_val "$LUNCH_ENV_DIR/migration.env" DB_NAME)"
 mig_user="$(read_env_val "$LUNCH_ENV_DIR/migration.env" DB_MIGRATION_USER)"
 mig_pass="$(read_env_val "$LUNCH_ENV_DIR/migration.env" DB_MIGRATION_PASSWORD)"
+mig_port="$(read_env_opt "$LUNCH_ENV_DIR/migration.env" DB_PORT)"
 api_db="$(read_env_val "$LUNCH_ENV_DIR/api.env" DB_NAME)"
+api_port="$(read_env_opt "$LUNCH_ENV_DIR/api.env" DB_PORT)"
+if [[ -n "$mig_port" && "$mig_port" != "3306" ]]; then
+  echo "ERROR: DB_PORT in migration.env must be 3306 (or omitted) in staging." >&2
+  exit 3
+fi
+if [[ -n "$api_port" && "$api_port" != "3306" ]]; then
+  echo "ERROR: DB_PORT in api.env must be 3306 (or omitted) in staging." >&2
+  exit 3
+fi
 [[ "$mysql_db" == "$mig_db" && "$mysql_db" == "$api_db" ]] || {
   echo "ERROR: DB_NAME mismatch across mysql.env, migration.env, and api.env." >&2; exit 3
 }
@@ -401,14 +411,34 @@ verify_app_table_grants() {
   local grants_file="$SCRIPT_DIR/db-app-grants.json"
   [[ -r "$grants_file" ]] || { echo "ERROR: Missing readable grants manifest: $grants_file" >&2; exit 3; }
 
-  local app_user app_pass grantee
+  local app_user app_pass bak_user mon_user grantee
   local self_cur self_u self_s self_t self_c
-  local root_u root_s root_t root_c root_gg root_re root_dr
+  local root_u root_s root_t root_c root_gg root_re root_dr root_mu
+  local managed_users_csv managed_users_sql u
+  local managed_users_arr=()
   app_user="$(read_env_val "$LUNCH_ENV_DIR/api.env" DB_APP_USER)"
   app_pass="$(read_env_val "$LUNCH_ENV_DIR/api.env" DB_APP_PASSWORD)"
   [[ "$api_db" =~ ^[A-Za-z_][A-Za-z0-9_]{0,31}$ ]] || { echo "ERROR: Invalid DB_NAME: $api_db" >&2; exit 3; }
+  [[ "$mig_user" =~ ^[A-Za-z_][A-Za-z0-9_]{0,31}$ ]] || { echo "ERROR: Invalid DB_MIGRATION_USER: $mig_user" >&2; exit 3; }
   [[ "$app_user" =~ ^[A-Za-z_][A-Za-z0-9_]{0,31}$ ]] || { echo "ERROR: Invalid DB_APP_USER: $app_user" >&2; exit 3; }
   [[ -n "$app_pass" ]] || { echo "ERROR: Empty DB_APP_PASSWORD in api.env" >&2; exit 3; }
+  managed_users_arr=("$mig_user" "$app_user")
+  if [[ -s "$LUNCH_ENV_DIR/backup-db.env" ]]; then
+    bak_user="$(read_env_val "$LUNCH_ENV_DIR/backup-db.env" DB_BACKUP_USER)"
+    [[ "$bak_user" =~ ^[A-Za-z_][A-Za-z0-9_]{0,31}$ ]] || { echo "ERROR: Invalid DB_BACKUP_USER: $bak_user" >&2; exit 3; }
+    managed_users_arr+=("$bak_user")
+  fi
+  if [[ -s "$LUNCH_ENV_DIR/monitor-db.env" ]]; then
+    mon_user="$(read_env_val "$LUNCH_ENV_DIR/monitor-db.env" DB_MONITOR_USER)"
+    [[ "$mon_user" =~ ^[A-Za-z_][A-Za-z0-9_]{0,31}$ ]] || { echo "ERROR: Invalid DB_MONITOR_USER: $mon_user" >&2; exit 3; }
+    managed_users_arr+=("$mon_user")
+  fi
+  managed_users_csv=""
+  managed_users_sql=""
+  for u in "${managed_users_arr[@]}"; do
+    managed_users_csv="${managed_users_csv:+${managed_users_csv},}${u}"
+    managed_users_sql="${managed_users_sql:+${managed_users_sql}, }'${u}'"
+  done
 
   run_app_sql() {
     local sql="$1"
@@ -438,6 +468,7 @@ verify_app_table_grants() {
   root_gg="$(run_root_sql "SELECT PRIV, WITH_GRANT_OPTION FROM mysql.global_grants WHERE USER = '${app_user}' AND HOST = '%';")"
   root_re="$(run_root_sql "SELECT FROM_USER, FROM_HOST, WITH_ADMIN_OPTION FROM mysql.role_edges WHERE TO_USER = '${app_user}' AND TO_HOST = '%';")"
   root_dr="$(run_root_sql "SELECT DEFAULT_ROLE_USER, DEFAULT_ROLE_HOST FROM mysql.default_roles WHERE USER = '${app_user}' AND HOST = '%';")"
+  root_mu="$(run_root_sql "SELECT user, host FROM mysql.user WHERE user = '' OR user IN (${managed_users_sql});")"
 
   if ! SELF_CURRENT_USER="$self_cur" \
        SELF_USER_PRIVS="$self_u" \
@@ -451,13 +482,15 @@ verify_app_table_grants() {
        ROOT_GLOBAL_GRANTS="$root_gg" \
        ROOT_ROLE_EDGES="$root_re" \
        ROOT_DEFAULT_ROLES="$root_dr" \
+       ROOT_MYSQL_USERS="$root_mu" \
        python3 "$VERIFY_GRANTS_PY" \
          --role app \
          --user "$app_user" \
          --host "%" \
          --db-name "$api_db" \
          --grants-file "$grants_file" \
-         --apply-table-grants true; then
+         --apply-table-grants true \
+         --managed-users "$managed_users_csv"; then
     echo "Aborting before rollout (active release untouched). After Owner approval (workflow 7.2), run: deploy/init-db-users.sh --phase post-migrate" >&2
     exit 1
   fi

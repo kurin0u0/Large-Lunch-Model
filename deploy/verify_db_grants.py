@@ -179,6 +179,41 @@ def _check_priv_view(
     return errors
 
 
+def verify_managed_user_hosts(
+    managed_users: list[str],
+    root_mysql_users_raw: str,
+    expected_host: str = "%",
+) -> list[str]:
+    """Verify from root's view of mysql.user that managed usernames only exist for expected_host
+    and that zero anonymous (empty username) accounts exist (astra-R4-P1-5)."""
+    errors: list[str] = []
+    managed_set = {u for u in managed_users if u}
+    seen_expected: set[str] = set()
+
+    for raw_line in root_mysql_users_raw.splitlines():
+        line = raw_line.rstrip("\r\n")
+        if line == "":
+            continue
+        parts = line.split("\t")
+        if len(parts) != 2:
+            errors.append(f"[root] malformed mysql.user row: {parts!r}")
+            continue
+        u, h = parts[0], parts[1]
+        if u == "":
+            errors.append(f"[root] unexpected anonymous MySQL account in mysql.user: ''@'{h}'")
+        elif u in managed_set:
+            if h != expected_host:
+                errors.append(
+                    f"[root] unexpected non-'{expected_host}' host for managed account in mysql.user: {u}@{h}"
+                )
+            else:
+                seen_expected.add(u)
+
+    for u in sorted(managed_set - seen_expected):
+        errors.append(f"[root] missing expected managed account in mysql.user: {u}@{expected_host}")
+    return errors
+
+
 def verify_account_grants(
     *,
     role: str,
@@ -200,6 +235,8 @@ def verify_account_grants(
     root_global_grants: str,
     root_role_edges: str,
     root_default_roles: str,
+    managed_users: list[str] | None = None,
+    root_mysql_users: str | None = None,
 ) -> list[str]:
     expected = build_expected_spec(
         role,
@@ -269,6 +306,8 @@ def verify_account_grants(
             root_col_privs,
         )
     )
+    if managed_users is not None:
+        errors.extend(verify_managed_user_hosts(managed_users, root_mysql_users or "", expected_host=host))
     return errors
 
 
@@ -281,8 +320,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--db-grant-pattern", default=None)
     parser.add_argument("--grants-file", type=Path, default=None)
     parser.add_argument("--apply-table-grants", default="true", choices=["true", "false"])
+    parser.add_argument(
+        "--managed-users",
+        default=None,
+        help="Comma-separated managed MySQL usernames to verify exclusive host and zero anonymous accounts via ROOT_MYSQL_USERS.",
+    )
     args = parser.parse_args(argv)
 
+    managed_list = (
+        [u.strip() for u in args.managed_users.split(",") if u.strip()]
+        if args.managed_users is not None
+        else None
+    )
     db_pat = args.db_grant_pattern if args.db_grant_pattern is not None else escape_db_grant_pattern(args.db_name)
     errors = verify_account_grants(
         role=args.role,
@@ -304,6 +353,8 @@ def main(argv: list[str] | None = None) -> int:
         root_global_grants=os.environ.get("ROOT_GLOBAL_GRANTS", ""),
         root_role_edges=os.environ.get("ROOT_ROLE_EDGES", ""),
         root_default_roles=os.environ.get("ROOT_DEFAULT_ROLES", ""),
+        managed_users=managed_list,
+        root_mysql_users=os.environ.get("ROOT_MYSQL_USERS", "") if managed_list is not None else None,
     )
     if errors:
         print(

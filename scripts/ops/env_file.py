@@ -2,9 +2,13 @@
 """Strict parser and validator for managed staging/ops KEY=VALUE env files.
 
 Enforces a single unambiguous syntax across shell scripts, Python validators, and Docker Compose env_file:
-  - Only blank lines, '#' comments, and KEY=VALUE lines (no 'export ' prefix, no leading spaces before KEY)
-  - Rejects duplicate keys
-  - Rejects '$' expansion syntax, backticks, inline comments (space/tab followed by '#'), CR/NUL bytes, and leading/trailing value whitespace
+  - Reads raw bytes and decodes strictly as UTF-8 (no universal newline translation); splits strictly on LF ('\n').
+  - Rejects CR ('\r'), NUL, all control characters other than '\n' and '\t' (including vertical tab '\v',
+    form feed '\f', DEL, C1 controls including U+0085 NEL), and Unicode line separators (U+2028, U+2029).
+  - Only blank lines, '#' comments, and KEY=VALUE lines (no 'export ' prefix, no leading spaces before KEY).
+  - Rejects duplicate keys.
+  - Rejects '$' expansion syntax, backticks, backslashes ('\\'), inline comments (space/tab followed by '#'),
+    and leading/trailing value whitespace.
   - Rejects quoted values (single or double quotes), with a narrow exception for OPENAI_MODEL_ALLOWLIST
     when formatted as an unquoted JSON array of strings (e.g. OPENAI_MODEL_ALLOWLIST=["gpt-4.1-mini-2025-04-14"]),
     which Docker Compose, awk, and Python all interpret identically.
@@ -22,6 +26,7 @@ from pathlib import Path
 KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 EXPORT_PREFIX_RE = re.compile(r"^[ \t]*export[ \t]+")
 INLINE_COMMENT_RE = re.compile(r"[ \t]#")
+UNICODE_LINE_SEPS = {"\u0085", "\u2028", "\u2029"}
 
 
 class EnvFileSyntaxError(ValueError):
@@ -38,20 +43,33 @@ def _is_valid_json_string_array(raw: str) -> bool:
     return isinstance(parsed, list) and len(parsed) > 0 and all(isinstance(item, str) and item for item in parsed)
 
 
+def _find_disallowed_control_char(text: str) -> str | None:
+    for ch in text:
+        code = ord(ch)
+        if ch == "\x00":
+            return "NUL byte"
+        if ch == "\r":
+            return "CR (CRLF or bare CR line endings are not allowed)"
+        if ch in UNICODE_LINE_SEPS:
+            return f"Unicode line separator U+{code:04X}"
+        if (code < 0x20 and ch not in ("\n", "\t")) or code == 0x7F or (0x80 <= code <= 0x9F):
+            return f"disallowed control character U+{code:04X}"
+    return None
+
+
 def parse_strict_env_text(
     text: str,
     source_name: str = "<env>",
     *,
     allow_keys: set[str] | None = None,
 ) -> dict[str, str]:
-    if "\x00" in text:
-        raise EnvFileSyntaxError(f"{source_name}: file contains NUL byte")
-    if "\r" in text:
-        raise EnvFileSyntaxError(f"{source_name}: file contains CR (CRLF line endings are not allowed)")
+    ctrl_err = _find_disallowed_control_char(text)
+    if ctrl_err is not None:
+        raise EnvFileSyntaxError(f"{source_name}: file contains {ctrl_err}")
 
     kv: dict[str, str] = {}
-    for lineno, raw in enumerate(text.splitlines(), start=1):
-        stripped = raw.strip()
+    for lineno, raw in enumerate(text.split("\n"), start=1):
+        stripped = raw.strip(" \t")
         if not stripped or stripped.startswith("#"):
             continue
         if EXPORT_PREFIX_RE.match(raw):
@@ -75,6 +93,8 @@ def parse_strict_env_text(
             raise EnvFileSyntaxError(f"{source_name}:{lineno}: key '{key}' contains disallowed '$' variable expansion syntax")
         if "`" in val:
             raise EnvFileSyntaxError(f"{source_name}:{lineno}: key '{key}' contains disallowed backtick character")
+        if "\\" in val:
+            raise EnvFileSyntaxError(f"{source_name}:{lineno}: key '{key}' contains disallowed backslash character")
         if INLINE_COMMENT_RE.search(val):
             raise EnvFileSyntaxError(
                 f"{source_name}:{lineno}: key '{key}' contains disallowed inline comment syntax (whitespace followed by '#')"
@@ -93,9 +113,11 @@ def parse_strict_env_text(
 
 def parse_strict_env_file(path: Path, *, allow_keys: set[str] | None = None) -> dict[str, str]:
     try:
-        text = path.read_text(encoding="utf-8")
+        raw_bytes = path.read_bytes()
     except OSError as exc:
         raise EnvFileSyntaxError(f"{path.name}: unreadable env file ({exc.strerror or 'I/O error'})") from None
+    try:
+        text = raw_bytes.decode("utf-8")
     except UnicodeDecodeError:
         raise EnvFileSyntaxError(f"{path.name}: file is not valid UTF-8") from None
     return parse_strict_env_text(text, source_name=path.name, allow_keys=allow_keys)
