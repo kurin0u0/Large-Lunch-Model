@@ -1,6 +1,7 @@
-# Staging Docker Compose stack (single Linux x86_64 VPS, >= 4 GB RAM).
-# Zero public host ports: only the unified web/Nginx container joins the external edge network
-# shared with cloudflared. Activate cloudflared in Phase 2 via `--profile tunnel` once tunnel.env exists.
+# Staging Docker Compose stack (single Linux x86_64 host, >= 4 GB RAM default; compact profile in deploy/profiles/).
+# Zero public host ports: only cloudflared joins the external edge network for outbound tunnel connectivity,
+# and forwards exclusively over the internal ingress subnet (172.30.84.2 -> 172.30.84.3) to web/Nginx.
+# Activate cloudflared in Phase 2 via `--profile tunnel` once tunnel.env exists.
 x-runtime: &runtime
   restart: unless-stopped
   logging:
@@ -35,7 +36,12 @@ services:
     entrypoint:
       - sh
       - -ec
-      - 'test -n "$$REDIS_PASSWORD" && exec redis-server --appendonly yes --maxmemory ${REDIS_MAXMEMORY:-192mb} --maxmemory-policy noeviction --requirepass "$$REDIS_PASSWORD"'
+      - >-
+        test -n "$$REDIS_PASSWORD" &&
+        printf '%s\n' "$$REDIS_PASSWORD" | grep -Eq '^[A-Za-z0-9._:@/+%=-]+$$' &&
+        umask 077 &&
+        printf 'appendonly yes\nmaxmemory %s\nmaxmemory-policy noeviction\nrequirepass %s\n' "${REDIS_MAXMEMORY:-192mb}" "$$REDIS_PASSWORD" > /tmp/redis.conf &&
+        exec redis-server /tmp/redis.conf
     mem_limit: ${REDIS_MEM_LIMIT:-256m}
     stop_grace_period: 15s
     env_file: ${LUNCH_ENV_DIR:-/opt/large-lunch/env}/redis.env
@@ -119,11 +125,13 @@ services:
     volumes:
       - "./nginx.conf:/etc/nginx/conf.d/default.conf:ro"
       - "./security-headers.conf:/etc/nginx/snippets/llm-security-headers.conf:ro"
+      - "./cors-origins.conf:/etc/nginx/snippets/llm-cors-origins.conf:ro"
     networks:
       proxy:
         ipv4_address: 172.30.83.2
         aliases: [nginx]
-      edge:
+      ingress:
+        ipv4_address: 172.30.84.3
         aliases: [nginx]
     depends_on:
       api: {condition: service_healthy}
@@ -143,7 +151,9 @@ services:
     cap_drop: ["ALL"]
     read_only: true
     env_file: ${LUNCH_ENV_DIR:-/opt/large-lunch/env}/tunnel.env
-    networks: [edge]
+    networks:
+      edge: {}
+      ingress: {ipv4_address: 172.30.84.2}
     depends_on:
       web: {condition: service_healthy}
 
@@ -154,6 +164,10 @@ networks:
     internal: true
     ipam:
       config: [{subnet: 172.30.83.0/28}]
+  ingress:
+    internal: true
+    ipam:
+      config: [{subnet: 172.30.84.0/28}]
   edge:
     external: true
     name: ${LUNCH_EDGE_NETWORK:-large-lunch-edge}
