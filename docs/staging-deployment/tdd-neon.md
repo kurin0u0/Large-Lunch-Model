@@ -49,10 +49,10 @@ cd apps/web && pnpm lint && pnpm format:check && pnpm typecheck && pnpm test  # 
 
 ```text
 bash -n deploy/*.sh scripts/*.sh scripts/*/*.sh             # 全部 9 个脚本通过
-python3 -m py_compile scripts/fullstack-e2e.py scripts/ops/check-staging-config.py  # 通过
+python3 -m py_compile scripts/fullstack-e2e.py scripts/ops/check-staging-config.py scripts/ops/validate_staging_env.py  # 通过
 docker compose -f deploy/compose.staging.yaml --profile migration --profile tunnel config --no-env-resolution --quiet  # 通过
 docker compose -f compose.yaml -f compose.fullstack.local.yaml config --no-env-resolution --quiet                      # 通过
-python3 scripts/ops/check-staging-config.py                 # compose / memory profiles / nginx parity / db-app-grants / flyway query 5 项全通过
+python3 scripts/ops/check-staging-config.py                 # compose / memory profiles / nginx rules+parity / db-app-grants / flyway query / init-db-users safety / validate_staging_env 7 项全通过
 python3 tools/docs/check_workflow_docs.py                   # 链接、流程图、模板全通过
 ```
 
