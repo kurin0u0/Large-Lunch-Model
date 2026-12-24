@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 静态与结构化契约 | `bash -n`、`py_compile`、`docker compose config`、`scripts/ops/check-staging-config.py`、`tools/docs/check_workflow_docs.py`、`nginx -t`、CI `mysql-migrations` 版本查询 | Shell/Python 语法错误、Compose 误开端口或退回浮动标签、Redis argv 密码或 `maxmemory` 超限、`nginx.conf` 与 `nginx.local.conf` 漂移、迁移新表漏入 `deploy/db-app-grants.json`、Flyway 版本查询误用 `MAX(version)`、文档断链 |
 | 构建守卫（负向） | `docker build apps/web`（缺 site key）+ 无挂载 `nginx -t` | ADR 0020 生产构建守卫被绕过、独立运行 web 镜像缺 `/healthz` 导致 unhealthy |
-| 安全权限（正负向） | `deploy/init-db-users.sh`（`pre-migrate` / `post-migrate` 幂等重跑） | 非 TLS 连接未被拒、库名 `_` 通配符越权跨 schema、应用账号读写 `flyway_schema_history` 或删改审计表、命令行 argv 暴露密码 |
+| 安全权限（正负向 + CI 真库回归） | `deploy/init-db-users.sh`（CI `mysql-migrations` 直连测试模式 + `verify-fullstack.sh`） | 批处理模式双重转义 `\_` 导致二次运行必败、非 TLS 连接未被拒、库名 `_` 通配符越权跨 schema 或误删既有同名库、多余授权未回收、已迁移库误跑 `pre-migrate`、命令行 argv 暴露密码 |
 | 真后端全栈 E2E（`APP_ENV=local`） | `scripts/verify-fullstack.sh` + `scripts/fullstack-e2e.py` | SPA/CSP 丢失、扩展名路径绕过 404、调用方 `X-Request-Id` 误进公共缓存、停 Redis 时有效会话误拒或注销会话复活、多设备密码重置漏撤、SSE 被代理缓冲或断线未取消、413 `biz_code`/CORS 失配、stderr 或失败输出泄密 |
 | 灾备与巡检（正负向） | `scripts/backup/generate-backup-keypair.sh`、`backup-mysql.sh`、`restore-drill.sh`、`health-monitor.sh` | 备份使用 `root`、缺 `.sha256` 仍报 PASS、表数/行数/V12 未对账、重放未校验撤销与保留会话、恢复数据落盘、备份失败后巡检误报 OK、`PENDING` 超时租约漏报 |
 
@@ -19,7 +19,8 @@
 | 生产前端镜像缺 Turnstile site key 仍构建成功 | 无参执行 `docker build apps/web` 非零失败并提示 `PUBLIC_TURNSTILE_SITE_KEY` | CI `web` |
 | 独立运行 `web` 镜像缺 `/healthz` 导致健康检查失败 | 无 bind-mount 执行 `docker run --rm --entrypoint nginx lunch-web:ci-check -t` | CI `web` |
 | `compose.staging.yaml` 误开宿主机端口、使用浮动镜像或 `REDIS_MAXMEMORY >= REDIS_MEM_LIMIT` | 结构化解析渲染后的 JSON Compose 与 `deploy/profiles/host-*.env`，全部断言通过 | `scripts/ops/check-staging-config.py` + CI |
-| `deploy/nginx.conf` 与 `deploy/nginx.local.conf` 规则漂移 | 规范化比对两份配置，断言仅允许 `geo` 隧道信任规则与 `X-Forwarded-Proto` 存在差异 | `scripts/ops/check-staging-config.py` + CI |
+| `deploy/nginx.conf` 与 `deploy/nginx.local.conf` 规则漂移或 `error_log crit` 后缺上游状态诊断 | 规范化比对两份配置，断言仅允许 `geo` 隧道信任规则与 `X-Forwarded-Proto` 存在差异，并分别校验 `error_log crit` 与 `lunch_json` 包含 `upstream_status` | `scripts/ops/check-staging-config.py` + CI |
+| `init-db-users.sh` 权限对账二次重跑失败、多余授权未撤、误跑 `pre-migrate` 或误删探测碰撞库 | CI `mysql-migrations` 针对真实 MySQL 8.4（仅用于 CI 测试的直连模式）预建 `largexlunch_ci` 哨兵库，连跑两次 `--phase post-migrate` 断言退出 0 且 4 账号 `SHOW GRANTS` 一致；加多余 `security_audit` `SELECT` 后重跑确认撤销；跑 `--phase pre-migrate` 断言退出 10、`REFUSED_PRE_MIGRATE_ALREADY_INITIALIZED` 且授权不变；断言哨兵数据完好并清理；静态断言 4 条权限查询带 `-r` | CI `mysql-migrations` + `scripts/ops/check-staging-config.py` |
 | 大小写或扩展名变体绕过 Nginx 404 屏蔽 | 访问 `/INTERNAL/v1/agents`、`/Actuator/health`、`/swagger-ui.html`、`/Swagger-UI.html`、`/v3/api-docs.yaml`、`/V3/API-DOCS.YAML`、`/v3/api-docs.json`、`/doc.html`、`/mockServiceWorker.js` 全部返回 `404` | `fullstack-e2e.py` `[1/6]` + `staging.sh` smoke |
 | 公开目录 GET 丢失调用方 `X-Request-Id` 或破坏条件缓存 | 不带 ID 时返回弱 `ETag` 与 `304`；带 `X-Request-Id` 时透传并断言 `Cache-Control: private, no-store` 且无公共 `ETag` | `fullstack-e2e.py` `[2/6]` |
 | Redis 宕机破坏有效会话或复活已注销 Token；密码重置仅撤销单设备 | 停 Redis 期间有效会话返回 `200`、已退出会话返回 `401 SESSION_REVOKED`；密码重置后多条独立 family 会话全部立即 `401` | `fullstack-e2e.py` `[3/6]` |
@@ -52,7 +53,8 @@ bash -n deploy/*.sh scripts/*.sh scripts/*/*.sh             # 全部 9 个脚本
 python3 -m py_compile scripts/fullstack-e2e.py scripts/ops/check-staging-config.py scripts/ops/validate_staging_env.py  # 通过
 docker compose -f deploy/compose.staging.yaml --profile migration --profile tunnel config --no-env-resolution --quiet  # 通过
 docker compose -f compose.yaml -f compose.fullstack.local.yaml config --no-env-resolution --quiet                      # 通过
-python3 scripts/ops/check-staging-config.py                 # compose / memory profiles / nginx rules+parity / db-app-grants / flyway query / init-db-users safety / validate_staging_env 7 项全通过
+python3 scripts/ops/check-staging-config.py                 # compose / memory profiles / nginx rules+parity(含 upstream_status) / db-app-grants / flyway query / init-db-users safety(含 4 条 -r 查询) / validate_staging_env 7 项全通过
+python3 -c 'import yaml; yaml.safe_load(open(".github/workflows/ci.yml"))' + 提取 CI 回归步骤 bash -n  # 第四轮通过
 python3 tools/docs/check_workflow_docs.py                   # 链接、流程图、模板全通过
 ```
 
@@ -62,3 +64,4 @@ python3 tools/docs/check_workflow_docs.py                   # 链接、流程图
 2. **`health-monitor.sh` SQL 口径**：CR 核对 `AdmissionLedger.java:388-395` 后补齐 `PENDING` 状态与 `<= UTC_TIMESTAMP(6)` 微秒精度，并切换至专用 `llm_monitor` 账号。
 3. **预发主机非 root 部署账号与 cron 缺变量**：在 `bootstrap-vps.sh` 中代码化 `--deploy-user`、`--memory-profile`、`--install-cron` 与 `--ufw-preserve-existing`，并在 `init-db-users.sh`、`backup-mysql.sh`、`health-monitor.sh` 中补齐安全占位与 `cd "$BACKUP_DIR"`。
 4. **CR 暴露的明文部署前备份、回滚缺配置、argv 密码与库名 `_` 通配符**：均已在第二、三轮提交中按最小权限与零明文落盘彻底修复（详见 [review-resolution-neon.md](review-resolution-neon.md)）。
+5. **第四轮实库复现暴露的 `mysql -N -B` 反斜杠双重转义**：批处理模式默认将 `SCHEMA_PRIVILEGES.TABLE_SCHEMA` 中的 `\_` 再次转义为 `\\_`，导致先补后撤对账第二次运行即因 `ERROR 1141` 失败。已在 `init-db-users.sh` 权限查询及关联脚本补齐 `-r`（`--raw`），并在 CI `mysql-migrations` 中加入针对真实 MySQL 8.4 的全量回归步骤（通过仅用于 CI 测试的直连模式）。
