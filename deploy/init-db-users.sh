@@ -47,11 +47,13 @@ GRANTS_FILE="${DB_APP_GRANTS_FILE:-$SCRIPT_DIR/db-app-grants.json}"
 VERIFY_GRANTS_PY="${VERIFY_DB_GRANTS_PY:-$SCRIPT_DIR/verify_db_grants.py}"
 FLYWAY_SQL_FILE="${FLYWAY_VERSION_SQL_FILE:-$SCRIPT_DIR/sql/flyway-latest-version.sql}"
 ENV_FILE_TOOL="${ENV_FILE_TOOL:-$REPO_ROOT/scripts/ops/env_file.py}"
+RELEASE_MANAGER="$SCRIPT_DIR/release_manager.py"
 
 [[ -r "$GRANTS_FILE" ]] || { echo "ERROR: Missing readable grants manifest: $GRANTS_FILE" >&2; exit 2; }
 [[ -r "$VERIFY_GRANTS_PY" ]] || { echo "ERROR: Missing readable grant verifier: $VERIFY_GRANTS_PY" >&2; exit 2; }
 [[ -r "$FLYWAY_SQL_FILE" ]] || { echo "ERROR: Missing readable Flyway SQL file: $FLYWAY_SQL_FILE" >&2; exit 2; }
 [[ -r "$ENV_FILE_TOOL" ]] || { echo "ERROR: Missing readable env parser: $ENV_FILE_TOOL" >&2; exit 2; }
+[[ -r "$RELEASE_MANAGER" ]] || { echo "ERROR: Missing readable release manager: $RELEASE_MANAGER" >&2; exit 2; }
 
 LUNCH_ROOT="${LUNCH_ROOT:-/opt/large-lunch}"
 LUNCH_ENV_DIR="${LUNCH_ENV_DIR:-$LUNCH_ROOT/env}"
@@ -71,11 +73,7 @@ if [[ -n "$DIRECT_MYSQL_HOST" || -n "$DIRECT_MYSQL_PORT" ]]; then
 else
   COMPOSE_PROJECT="${LUNCH_COMPOSE_PROJECT:-large-lunch-staging}"
   if [[ -z "${LUNCH_COMPOSE_FILE:-}" ]]; then
-    if [[ -r "$LUNCH_ROOT/staging/current/compose.staging.yaml" && ! -e "$LUNCH_ROOT/staging/current/.failed-release" ]]; then
-      COMPOSE_FILE="$LUNCH_ROOT/staging/current/compose.staging.yaml"
-    else
-      COMPOSE_FILE="$LUNCH_ROOT/staging/compose.staging.yaml"
-    fi
+    COMPOSE_FILE="$(python3 "$RELEASE_MANAGER" resolve-compose --staging-dir "$LUNCH_ROOT/staging")"
   else
     COMPOSE_FILE="$LUNCH_COMPOSE_FILE"
   fi

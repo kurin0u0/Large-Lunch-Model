@@ -28,9 +28,10 @@ ENV_FILE_TOOL="$REPO_ROOT/scripts/ops/env_file.py"
 FLYWAY_SQL_FILE="$SCRIPT_DIR/sql/flyway-latest-version.sql"
 VERIFY_GRANTS_PY="$SCRIPT_DIR/verify_db_grants.py"
 RELEASE_MANAGER="$SCRIPT_DIR/release_manager.py"
+STAGING_RUNTIME="$SCRIPT_DIR/staging_runtime.sh"
 cd "$SCRIPT_DIR"
 
-for req_helper in "$ENV_FILE_TOOL" "$FLYWAY_SQL_FILE" "$VERIFY_GRANTS_PY" "$RELEASE_MANAGER"; do
+for req_helper in "$ENV_FILE_TOOL" "$FLYWAY_SQL_FILE" "$VERIFY_GRANTS_PY" "$RELEASE_MANAGER" "$STAGING_RUNTIME"; do
   [[ -r "$req_helper" ]] || { echo "ERROR: Missing required deployment helper: $req_helper" >&2; exit 2; }
 done
 
@@ -148,7 +149,7 @@ CURRENT_LINK="$root/staging/current"
 PREVIOUS_LINK="$root/staging/previous"
 DB_OPS_LOCK_FILE="${LUNCH_DB_OPS_LOCK:-$root/staging/db-ops.lock}"
 
-mkdir -p "$root/backups" "$root/staging" "$RELEASES_DIR"
+mkdir -p "$root/backups" "$root/staging" "$RELEASES_DIR" "$root/logs"
 
 # Host-side mutual exclusion lock preventing overlapping deploys.
 LOCK_FILE="$root/staging/deploy.lock"
@@ -272,19 +273,25 @@ PREV_RELEASE_DIR="$(python3 "$RELEASE_MANAGER" preflight --staging-dir "$root/st
 # Stage candidate release in an immutable release directory BEFORE touching anything in $CURRENT_LINK.
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 CANDIDATE_DIR="$(mktemp -d "$RELEASES_DIR/rel-${STAMP}.XXXXXXXX")"
+# shellcheck source=deploy/staging_runtime.sh
+source "$STAGING_RUNTIME"
+DEPLOY_LOG_FILE="$root/logs/deploy-rollback.log"
 PROMOTED=false
 ROLLOUT_STARTED=false
+ROLLBACK_ATTEMPTED=false
 ROLLBACK_SUCCEEDED=false
-cleanup_candidate() {
-  if [[ "$PROMOTED" != "true" && -n "${CANDIDATE_DIR:-}" && -d "$CANDIDATE_DIR" ]]; then
-    python3 "$RELEASE_MANAGER" handle-failure \
-      --staging-dir "$root/staging" \
-      --candidate-dir "$CANDIDATE_DIR" \
-      --rollout-started "$ROLLOUT_STARTED" \
-      --rollback-succeeded "$ROLLBACK_SUCCEEDED" || true
-  fi
+handle_failed_candidate_hook() {
+  local rs="$1" rb="$2"
+  python3 "$RELEASE_MANAGER" handle-failure \
+    --staging-dir "$root/staging" \
+    --candidate-dir "$CANDIDATE_DIR" \
+    --rollout-started "$rs" \
+    --rollback-succeeded "$rb"
 }
-trap cleanup_candidate EXIT
+clear_deploy_in_progress() {
+  python3 "$RELEASE_MANAGER" clear-in-progress --staging-dir "$root/staging"
+}
+init_deploy_traps
 
 # Validate api.env + ai.env with full AuthSettings.java/SMTP parity AND generate cors-origins.conf from the same normalized origin list.
 python3 "$REPO_ROOT/scripts/ops/validate_staging_env.py" \
@@ -530,23 +537,52 @@ do_rollback() {
   fi
 }
 
-# Unified rollout + promotion failure handling: promotion failure triggers the exact same rollback path.
+# Unified rollout + promotion failure handling with persistent in-progress marker (astra-R4-P1-1, P1-2).
+mark_args=(--staging-dir "$root/staging" --candidate-dir "$CANDIDATE_DIR")
+if [[ -n "$PREV_RELEASE_DIR" ]]; then
+  mark_args+=(--prev-release-dir "$PREV_RELEASE_DIR")
+fi
+python3 "$RELEASE_MANAGER" mark-in-progress "${mark_args[@]}"
+
 ROLLOUT_STARTED=true
 if ! rollout "$CANDIDATE_DIR"; then
-  do_rollback || true
+  attempt_rollback_once || true
   exit 1
 fi
 
+PRIOR_PREVIOUS_TARGET="$(readlink "$PREVIOUS_LINK" 2>/dev/null || true)"
 promote_args=(--staging-dir "$root/staging" --candidate-dir "$CANDIDATE_DIR")
 if [[ -n "$PREV_RELEASE_DIR" ]]; then
   promote_args+=(--prev-release-dir "$PREV_RELEASE_DIR")
 fi
 if ! python3 "$RELEASE_MANAGER" promote "${promote_args[@]}"; then
-  echo "ERROR: Atomic release promotion failed after rollout; rolling back running stack to previous release." >&2
-  do_rollback || true
-  exit 1
+  reconcile_args=(--staging-dir "$root/staging" --candidate-dir "$CANDIDATE_DIR")
+  if [[ -n "$PREV_RELEASE_DIR" ]]; then
+    reconcile_args+=(--prev-release-dir "$PREV_RELEASE_DIR")
+  fi
+  if [[ -n "$PRIOR_PREVIOUS_TARGET" ]]; then
+    reconcile_args+=(--prior-previous-target "$PRIOR_PREVIOUS_TARGET")
+  fi
+  reconcile_rc=0
+  reconcile_state="$(python3 "$RELEASE_MANAGER" reconcile-promotion "${reconcile_args[@]}")" || reconcile_rc=$?
+  if (( reconcile_rc == 0 )) && [[ "$reconcile_state" == "promoted" ]]; then
+    echo "WARNING: promote returned non-zero, but 'current' already points to candidate release; continuing as promoted." >&2
+    PROMOTED=true
+    clear_deploy_in_progress || true
+  elif (( reconcile_rc == 0 )) && [[ "$reconcile_state" == "not_promoted" ]]; then
+    echo "ERROR: Atomic release promotion failed before commit point (symlinks restored); rolling back running stack to previous release." >&2
+    attempt_rollback_once || true
+    exit 1
+  else
+    echo "ERROR: Atomic release promotion failed AND link reconciliation failed (rc=${reconcile_rc}); treating as rollback failure (manual repair required)." >&2
+    ROLLBACK_ATTEMPTED=true
+    ROLLBACK_SUCCEEDED=false
+    exit 1
+  fi
+else
+  PROMOTED=true
+  clear_deploy_in_progress || true
 fi
-PROMOTED=true
 
 python3 "$RELEASE_MANAGER" prune --staging-dir "$root/staging" --promoted-release "$CANDIDATE_DIR"
 

@@ -22,6 +22,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 ENV_FILE_TOOL="${ENV_FILE_TOOL:-$REPO_ROOT/scripts/ops/env_file.py}"
 FLYWAY_SQL_FILE="${FLYWAY_VERSION_SQL_FILE:-$REPO_ROOT/deploy/sql/flyway-latest-version.sql}"
+RELEASE_MANAGER="$REPO_ROOT/deploy/release_manager.py"
 
 # Initialize ONLY state needed by the early EXIT trap before loading backup.env.
 # Do NOT set defaults for BACKUP_DIR/BACKUP_CRYPTO/BACKUP_PUBLIC_KEY/LOCAL_RETENTION_DAYS/R2_REMOTE/R2_RETENTION_DAYS here
@@ -108,6 +109,7 @@ trap cleanup EXIT
 
 [[ -r "$ENV_FILE_TOOL" ]] || { echo "ERROR: Missing readable env parser: $ENV_FILE_TOOL" >&2; exit 2; }
 [[ -r "$FLYWAY_SQL_FILE" ]] || { echo "ERROR: Missing readable Flyway SQL file: $FLYWAY_SQL_FILE" >&2; exit 2; }
+[[ -r "$RELEASE_MANAGER" ]] || { echo "ERROR: Missing readable release manager: $RELEASE_MANAGER" >&2; exit 2; }
 
 stat_mode() {
   stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"
@@ -394,11 +396,7 @@ fi
 
 COMPOSE_PROJECT="${LUNCH_COMPOSE_PROJECT:-large-lunch-staging}"
 if [[ -z "${LUNCH_COMPOSE_FILE:-}" ]]; then
-  if [[ -r "$LUNCH_ROOT/staging/current/compose.staging.yaml" && ! -e "$LUNCH_ROOT/staging/current/.failed-release" ]]; then
-    COMPOSE_FILE="$LUNCH_ROOT/staging/current/compose.staging.yaml"
-  else
-    COMPOSE_FILE="$LUNCH_ROOT/staging/compose.staging.yaml"
-  fi
+  COMPOSE_FILE="$(python3 "$RELEASE_MANAGER" resolve-compose --staging-dir "$LUNCH_ROOT/staging")"
 else
   COMPOSE_FILE="$LUNCH_COMPOSE_FILE"
 fi

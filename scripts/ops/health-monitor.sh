@@ -7,16 +7,14 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 ENV_FILE_TOOL="${ENV_FILE_TOOL:-$REPO_ROOT/scripts/ops/env_file.py}"
+RELEASE_MANAGER="$REPO_ROOT/deploy/release_manager.py"
+[[ -r "$RELEASE_MANAGER" ]] || { echo "ERROR: Missing readable release manager: $RELEASE_MANAGER" >&2; exit 2; }
 
 LUNCH_ROOT="${LUNCH_ROOT:-/opt/large-lunch}"
 LUNCH_ENV_DIR="${LUNCH_ENV_DIR:-$LUNCH_ROOT/env}"
 COMPOSE_PROJECT="${LUNCH_COMPOSE_PROJECT:-large-lunch-staging}"
 if [[ -z "${LUNCH_COMPOSE_FILE:-}" ]]; then
-  if [[ -r "$LUNCH_ROOT/staging/current/compose.staging.yaml" && ! -e "$LUNCH_ROOT/staging/current/.failed-release" ]]; then
-    COMPOSE_FILE="$LUNCH_ROOT/staging/current/compose.staging.yaml"
-  else
-    COMPOSE_FILE="$LUNCH_ROOT/staging/compose.staging.yaml"
-  fi
+  COMPOSE_FILE="$(python3 "$RELEASE_MANAGER" resolve-compose --staging-dir "$LUNCH_ROOT/staging")"
 else
   COMPOSE_FILE="$LUNCH_COMPOSE_FILE"
 fi
@@ -24,6 +22,7 @@ COMPOSE_EXTRA_FILE="${LUNCH_COMPOSE_EXTRA_FILE:-}"
 BACKUP_DIR="${BACKUP_DIR:-$LUNCH_ROOT/backups}"
 MAX_DISK_USED_PCT="${MAX_DISK_USED_PCT:-80}"
 MAX_BACKUP_AGE_HOURS="${MAX_BACKUP_AGE_HOURS:-26}"
+MAX_DEPLOY_IN_PROGRESS_MINUTES="${MAX_DEPLOY_IN_PROGRESS_MINUTES:-30}"
 ALERT_WEBHOOK_URL="${ALERT_WEBHOOK_URL:-}"
 SKIP_BACKUP_CHECK="${SKIP_BACKUP_CHECK:-false}"
 REQUIRE_R2_UPLOAD="${REQUIRE_R2_UPLOAD:-}"
@@ -106,6 +105,33 @@ if ! "${stack[@]}" exec -T web wget -qO- http://127.0.0.1:8080/healthz 2>/dev/nu
 fi
 if ! "${stack[@]}" exec -T web wget -qO- http://127.0.0.1:8080/api/v1/restaurants 2>/dev/null | grep -q '"code":"OK"'; then
   add_alert "api_restaurants_probe_failed"
+fi
+
+# 2b. Stale deploy-in-progress or incomplete promotion recovery check (astra-R4-P1-2, P2-1)
+if [[ -e "$LUNCH_ROOT/staging/.promotion-recovery-needed" ]]; then
+  add_alert "promotion_recovery_needed"
+fi
+if [[ -e "$LUNCH_ROOT/staging/.deploy-in-progress" ]]; then
+  dep_age_min="$(python3 - "$LUNCH_ROOT/staging/.deploy-in-progress" <<'INNER_PY' 2>/dev/null || echo "-1"
+import json, os, sys, time
+p = sys.argv[1]
+started = None
+try:
+    doc = json.loads(open(p, encoding="utf-8").read())
+    if isinstance(doc, dict) and isinstance(doc.get("started_epoch"), (int, float)):
+        started = float(doc["started_epoch"])
+except Exception:
+    pass
+if started is None:
+    started = os.path.getmtime(p)
+print(int(max(0, (time.time() - started) // 60)))
+INNER_PY
+)"
+  if [[ "$dep_age_min" =~ ^[0-9]+$ ]] && (( dep_age_min >= MAX_DEPLOY_IN_PROGRESS_MINUTES )); then
+    add_alert "deploy_in_progress_stale:${dep_age_min}m"
+  elif [[ ! "$dep_age_min" =~ ^[0-9]+$ ]]; then
+    add_alert "deploy_in_progress_marker_unreadable"
+  fi
 fi
 
 # 3. Disk space check (alert if free space < 20%, i.e., used > 80%)
