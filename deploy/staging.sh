@@ -9,6 +9,9 @@
 #   - Only after rollout + internal smoke + (when enabled) Tunnel readiness & external HTTPS smoke succeed
 #     does this script atomically switch $LUNCH_ROOT/staging/current in ONE rename(2) syscall while preserving
 #     $LUNCH_ROOT/staging/previous pointing to the prior complete release.
+#   - Pre-rollout failures remove the candidate directory; failures after rollout starts rename the candidate
+#     to $LUNCH_ROOT/staging/releases/failed-rel-* (retaining the latest 2) so mounted configs stay inspectable.
+#   - current/previous never point to failed-rel-*; validate_release_dir rejects non-rel-* / failed-rel-* dirs.
 #   - Rollback validates release completeness and refuses incomplete records.
 set -euo pipefail
 umask 077
@@ -112,10 +115,16 @@ load_host_env() {
   done < "$file"
 }
 
-# Validate that a release directory contains all 4 paired configs + valid 3-digest images.env.
+# Validate that a release directory is a normal rel-* dir (never failed-rel-*) with all 4 paired configs + 3-digest images.env.
 validate_release_dir() {
   local dir="$1"
   [[ -d "$dir" ]] || { echo "ERROR: Release directory missing: $dir" >&2; return 1; }
+  local base
+  base="$(basename "$dir")"
+  if [[ "$base" == failed-rel-* || "$base" != rel-* ]]; then
+    echo "ERROR: Refusing failed or non-release directory '$dir' (expected rel-*)." >&2
+    return 1
+  fi
   local f
   for f in compose.staging.yaml nginx.conf security-headers.conf cors-origins.conf images.env; do
     [[ -s "$dir/$f" ]] || { echo "ERROR: Incomplete release directory '$dir' (missing $f)." >&2; return 1; }
@@ -297,13 +306,42 @@ elif [[ -e "$root/staging/last-good" || -d "$root/staging/last-good-config" ]]; 
   exit 5
 fi
 
+# Retain at most the 2 newest failed-rel-* directories; never touches normal rel-* releases.
+prune_failed_releases() {
+  [[ -d "$RELEASES_DIR" ]] || return 0
+  python3 - "$RELEASES_DIR" <<'INNER_PY'
+import shutil, sys
+from pathlib import Path
+
+releases_dir = Path(sys.argv[1])
+failed = sorted(
+    [d for d in releases_dir.iterdir() if d.is_dir() and d.name.startswith("failed-rel-")],
+    key=lambda d: d.name,
+    reverse=True,
+)
+for d in failed[2:]:
+    shutil.rmtree(d, ignore_errors=True)
+INNER_PY
+}
+
 # Stage candidate release in an immutable release directory BEFORE touching anything in $CURRENT_LINK.
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 CANDIDATE_DIR="$(mktemp -d "$RELEASES_DIR/rel-${STAMP}.XXXXXXXX")"
 PROMOTED=false
+ROLLOUT_STARTED=false
 cleanup_candidate() {
   if [[ "$PROMOTED" != "true" && -n "${CANDIDATE_DIR:-}" && -d "$CANDIDATE_DIR" ]]; then
-    rm -rf "$CANDIDATE_DIR"
+    if [[ "$ROLLOUT_STARTED" == "true" ]]; then
+      local failed_dir="$RELEASES_DIR/failed-$(basename "$CANDIDATE_DIR")"
+      if mv "$CANDIDATE_DIR" "$failed_dir" 2>/dev/null; then
+        echo "NOTICE: Preserved failed post-rollout candidate directory at '$failed_dir' (retaining latest 2 failed-rel-*)." >&2
+        prune_failed_releases || true
+      else
+        echo "WARNING: Failed to rename post-rollout candidate directory '$CANDIDATE_DIR' to '$failed_dir'; keeping directory in place." >&2
+      fi
+    else
+      rm -rf "$CANDIDATE_DIR"
+    fi
   fi
 }
 trap cleanup_candidate EXIT
@@ -547,6 +585,7 @@ rollout() {
   fi
 }
 
+ROLLOUT_STARTED=true
 if ! rollout "$CANDIDATE_DIR"; then
   if [[ -n "$PREV_RELEASE_DIR" ]]; then
     echo "Rollout failed; rolling application images AND paired configs back to complete previous release '$PREV_RELEASE_DIR'." >&2
@@ -563,17 +602,28 @@ fi
 
 # Atomically switch active release pointer ONLY after rollout + smoke + Tunnel readiness succeed.
 # Preserves previous complete release at $PREVIOUS_LINK and performs ONE atomic rename(2) on $CURRENT_LINK.
-CANDIDATE_REL="releases/$(basename "$CANDIDATE_DIR")"
+# Guard: current and previous must NEVER point to failed-rel-* directories.
+CANDIDATE_BASE="$(basename "$CANDIDATE_DIR")"
+[[ "$CANDIDATE_BASE" == rel-* && "$CANDIDATE_BASE" != failed-rel-* ]] || {
+  echo "ERROR: Refusing to point current at non-release directory '$CANDIDATE_DIR'." >&2
+  exit 1
+}
+CANDIDATE_REL="releases/${CANDIDATE_BASE}"
 if [[ -n "$PREV_RELEASE_DIR" && "$PREV_RELEASE_DIR" != "$CANDIDATE_DIR" ]]; then
-  PREV_REL="releases/$(basename "$PREV_RELEASE_DIR")"
+  PREV_BASE="$(basename "$PREV_RELEASE_DIR")"
+  [[ "$PREV_BASE" == rel-* && "$PREV_BASE" != failed-rel-* ]] || {
+    echo "ERROR: Refusing to point previous at non-release directory '$PREV_RELEASE_DIR'." >&2
+    exit 1
+  }
+  PREV_REL="releases/${PREV_BASE}"
   atomic_symlink "$PREV_REL" "$PREVIOUS_LINK"
 fi
 atomic_symlink "$CANDIDATE_REL" "$CURRENT_LINK"
 PROMOTED=true
 
-# Retain current, previous, and the 3 newest releases; prune older immutable release directories.
+# Retain current, previous, and the 3 newest normal rel-* releases; retain at most the 2 newest failed-rel-* dirs.
 python3 - "$RELEASES_DIR" "$CURRENT_LINK" "$PREVIOUS_LINK" <<'INNER_PY'
-import os, shutil, sys
+import shutil, sys
 from pathlib import Path
 
 releases_dir = Path(sys.argv[1])
@@ -581,7 +631,9 @@ keep = set()
 for link in sys.argv[2:4]:
     p = Path(link)
     if p.exists():
-        keep.add(p.resolve())
+        resolved = p.resolve()
+        if resolved.name.startswith("rel-") and not resolved.name.startswith("failed-rel-"):
+            keep.add(resolved)
 
 dirs = sorted(
     [d for d in releases_dir.iterdir() if d.is_dir() and d.name.startswith("rel-")],
@@ -593,6 +645,14 @@ for d in dirs[:3]:
 for d in dirs[3:]:
     if d.resolve() not in keep:
         shutil.rmtree(d, ignore_errors=True)
+
+failed_dirs = sorted(
+    [d for d in releases_dir.iterdir() if d.is_dir() and d.name.startswith("failed-rel-")],
+    key=lambda d: d.name,
+    reverse=True,
+)
+for d in failed_dirs[2:]:
+    shutil.rmtree(d, ignore_errors=True)
 INNER_PY
 
 echo "OK: Promoted verified release '${CANDIDATE_REL}' atomically to '${CURRENT_LINK}'."

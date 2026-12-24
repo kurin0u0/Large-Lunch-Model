@@ -197,6 +197,8 @@ def check_nginx_parity() -> list[str]:
             errors.append(f"{label} must preserve private cache semantics when caller sends an invalid non-empty X-Request-Id")
         if "error_log /dev/stderr crit;" not in raw:
             errors.append(f"{label} must set error_log /dev/stderr crit; to avoid logging raw request-line query strings / peer IPs")
+        if '"upstream_status":"$upstream_status"' not in raw:
+            errors.append(f"{label} lunch_json must include upstream_status for 502/504 diagnostics under error_log crit")
 
     staging = normalize_nginx(staging_path)
     local = normalize_nginx(local_path)
