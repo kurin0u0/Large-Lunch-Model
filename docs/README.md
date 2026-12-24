@@ -78,11 +78,12 @@
 ## 05 开发、交付与部署
 
 - [本地开发要求](05-delivery/local-development.md)
-- [后端 CI/CD 与部署手册](05-delivery/backend-delivery.md)
+- [全栈 CI/CD 与部署手册](05-delivery/backend-delivery.md)
 - [VPS 与 Cloudflare 部署要求](05-delivery/deployment-requirements.md)
 
 ## 开发节点与技术决策
 
+- [全栈云部署与运维工程（Phase 1）](staging-deployment/spec-neon.md) · [AC](staging-deployment/ac-neon.md) · [TDD](staging-deployment/tdd-neon.md) · [HLD](staging-deployment/hld-neon.md) · [LLD](staging-deployment/lld-neon.md) · [API](staging-deployment/api-neon.md)
 - [后端双评审修复](backend-review/spec-astra.md) · [AC](backend-review/ac-astra.md) · [TDD](backend-review/tdd-astra.md) · [HLD](backend-review/hld-astra.md) · [LLD](backend-review/lld-astra.md) · [API](backend-review/api-astra.md)
 - [前端 UI/UX 设计](frontend-ui-ux/spec-opus.md) · [AC](frontend-ui-ux/ac-opus.md) · [TDD](frontend-ui-ux/tdd-opus.md) · [HLD](frontend-ui-ux/hld-opus.md) · [LLD](frontend-ui-ux/lld-opus.md) · [API](frontend-ui-ux/api-opus.md)
 - [暗色主题与 AI 娘看板娘](frontend-theme-persona/spec-opus.md) · [AC](frontend-theme-persona/ac-opus.md) · [TDD](frontend-theme-persona/tdd-opus.md) · [HLD](frontend-theme-persona/hld-opus.md) · [LLD](frontend-theme-persona/lld-opus.md) · [API](frontend-theme-persona/api-opus.md)

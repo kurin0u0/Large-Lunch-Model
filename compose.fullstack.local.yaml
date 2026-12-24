@@ -1,0 +1,88 @@
+# Disposable full-stack local integration Compose override (web + api + ai + mysql + redis + mailpit).
+# Validates real React SPA (via unified unprivileged Nginx) against real Java + FastAPI + password-protected
+# Redis + MySQL 8.4 + Mailpit over loopback without Cloudflare. See scripts/verify-fullstack.sh.
+services:
+  mysql:
+    image: mysql:8.4.13@sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac
+    command:
+      - "--character-set-server=utf8mb4"
+      - "--collation-server=utf8mb4_0900_ai_ci"
+      - "--default-time-zone=+00:00"
+      - "--innodb-buffer-pool-size=256M"
+    ports: !reset []
+
+  redis:
+    image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    entrypoint:
+      - sh
+      - -ec
+      - 'exec redis-server --appendonly yes --maxmemory 128mb --maxmemory-policy noeviction --requirepass "local-fullstack-redis-only"'
+    ports: !reset []
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=local-fullstack-redis-only redis-cli ping | grep -q '^PONG$$'"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  mailpit:
+    ports: !override ["127.0.0.1:18026:8025"]
+
+  api:
+    build:
+      context: ./services/business-api
+      target: ${FULLSTACK_API_TARGET:-development}
+    cap_drop: ["ALL"]
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      APP_ENV: local
+      SPRING_FLYWAY_ENABLED: "false"
+      FLYWAY_ENABLED: "false"
+      DB_HOST: mysql
+      REDIS_HOST: redis
+      REDIS_PASSWORD: local-fullstack-redis-only
+      SMTP_HOST: mailpit
+      JWT_SIGNING_SECRET: local-fullstack-only-jwt-key-00000000000
+      AUTH_ALLOWED_ORIGINS: http://127.0.0.1:18088,http://localhost:18088
+      AI_BASE_URL: http://ai:8000
+      AI_PROVIDER: mock
+      SERVER_FORWARD_HEADERS_STRATEGY: native
+    depends_on:
+      mysql: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      mailpit: {condition: service_started}
+      ai: {condition: service_healthy}
+
+  ai:
+    build: ./services/ai-service
+    cap_drop: ["ALL"]
+    read_only: true
+    tmpfs: ["/tmp:size=32m"]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      APP_ENV: local
+      AI_PROVIDER: mock
+      JAVA_BASE_URL: http://api:8080
+      JAVA_TO_AI_TOKEN: local-java-to-ai-not-for-production-0000
+      AI_TO_JAVA_TOKEN: local-ai-to-java-not-for-production-0000
+
+  web:
+    image: ${LLM_FULLSTACK_PROJECT:-llm-fullstack}-web:local
+    build:
+      context: ./apps/web
+      args:
+        PUBLIC_TURNSTILE_MODE: mock
+    cap_drop: ["ALL"]
+    read_only: true
+    tmpfs:
+      - "/tmp:size=16m"
+      - "/var/cache/nginx:size=32m"
+      - "/var/run:size=8m"
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - "./deploy/nginx.local.conf:/etc/nginx/conf.d/default.conf:ro"
+      - "./apps/web/deploy/security-headers.conf:/etc/nginx/snippets/llm-security-headers.conf:ro"
+    ports: ["127.0.0.1:18088:8080"]
+    depends_on:
+      api: {condition: service_healthy}

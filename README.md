@@ -16,6 +16,21 @@
 - **确认**：2026-12-25 Owner 确认流程文档第 11 节的 10 条补充规则，本节点完成。用 GitHub 自带的看板、原生 Review 和规则集落地流程，另开需求 [#11](https://github.com/kurin0u0/Large-Lunch-Model/issues/11)。
 - 安全扫描、评测集回归、灰度和监控等还没有，缺口清单在流程文档的 6.4 和 7.1。节点文档：[docs/collaboration-workflow/](docs/collaboration-workflow/spec-opus.md)。
 
+## 2026-12-21 · 全栈云部署与运维工程 Phase 1（Neon）
+
+补齐面向单台 Linux x86_64（≥ 4 GB）VPS + GitHub Actions Self-hosted Runner 的全栈云部署编排、加密备份恢复与本地真后端联调工程（零 Cloudflare 依赖即可完成 Phase 1，不弱化任何线上安全守卫）：
+
+- **统一前端与边缘容器**：新增 [apps/web/Dockerfile](apps/web/Dockerfile)（构建期保留 ADR 0020 live Turnstile 守卫与 `pnpm check:dist`，运行期使用固定 digest 的非特权 Nginx 1.30.6 监听 8080 端口），合并 [deploy/nginx.conf](deploy/nginx.conf) 与 [security-headers.conf](apps/web/deploy/security-headers.conf)（SPA 路由、CSP、大小写不敏感 404 屏蔽、SSE 无缓冲与 JSON 413、ETag 条件缓存与脱敏 JSON 日志，见 [ADR 0024](docs/adr/0024-unified-unprivileged-web-nginx-neon.md)）。
+- **Staging 编排与三镜像 CI/CD**：升级 [deploy/compose.staging.yaml](deploy/compose.staging.yaml)、[deploy/staging.sh](deploy/staging.sh) 与 [deploy.yml](.github/workflows/deploy.yml) 为 `api` / `ai` / `web` 三镜像 `@sha256:` digest 发布与回滚；基础镜像全部固定多架构 digest；Redis 开启 `requirepass` 并保持 `noeviction`；应用容器启用 `read_only`、`cap_drop: [ALL]` 与 4 GB 内存预算；`cloudflared` 置于 `profiles: [tunnel]` 供 Phase 2 启用（[ADR 0025](docs/adr/0025-redis-auth-noeviction-and-resource-pinning-neon.md)）。
+- **宿主机、备份恢复与巡检**：新增 [deploy/bootstrap-vps.sh](deploy/bootstrap-vps.sh)（UFW 仅放行 SSH、零公网业务端口、600 权限密钥模板、非对称备份密钥）、[deploy/init-db-users.sh](deploy/init-db-users.sh)（`llm_migrator` DDL / `llm_app` 仅 DML + `REQUIRE SSL` 验权）、[scripts/backup/backup-mysql.sh](scripts/backup/backup-mysql.sh)（`age` / OpenSSL CMS 零明文流式加密备份 + Phase 2 R2 钩子）、[scripts/backup/restore-drill.sh](scripts/backup/restore-drill.sh)（`--network none` 隔离恢复演练与 RTO 测量）与 [scripts/ops/health-monitor.sh](scripts/ops/health-monitor.sh)（[ADR 0026](docs/adr/0026-asymmetric-streaming-backup-and-two-phase-rollout-neon.md)）。
+- **验证**：新增 [scripts/verify-fullstack.sh](scripts/verify-fullstack.sh) 跑通真实 `web + api + ai + mysql + redis(auth) + mailpit` 全栈联调（SPA/CSP、大小写 404、ETag 304、Mailpit 真实注册登录/刷新/退出、停 Redis 回查 MySQL、真实 SSE 与 413、脱敏 JSON 日志）、非对称加密备份与隔离恢复演练（Flyway V12、53 表、`replay_applied=true`、实测 RTO 6 秒）以及监控告警双路径；`apps/web` 268 项单测与静态检查全绿。VPS 实机初始化与 Cloudflare / SMTP / R2 验收待后续执行。
+
+```sh
+./scripts/verify-fullstack.sh   # 本地零 Cloudflare 跑通全栈真后端联调 + 加密备份恢复演练 + 监控验证
+```
+
+本节点文档：[Spec](docs/staging-deployment/spec-neon.md)、[AC](docs/staging-deployment/ac-neon.md)、[TDD](docs/staging-deployment/tdd-neon.md)、[HLD](docs/staging-deployment/hld-neon.md)、[LLD](docs/staging-deployment/lld-neon.md)、[ADR 0024–0026](docs/adr/)、[API 说明](docs/staging-deployment/api-neon.md)、[全栈 CI/CD 与部署手册](docs/05-delivery/backend-delivery.md) 与 [CHANGELOG](CHANGELOG.md)。
+
 ## 2026-12-20 · React 前端应用（Opus）
 
 前端应用写好了，在 [apps/web/](apps/web/README.md)。目前先连 mock 数据，后端接口稳定后可以直接联调。
