@@ -415,11 +415,13 @@ def test_sse_idempotency_limits_and_recovery(token):
     check(s == 200, f"Create conversation HTTP {s}")
     conv_id = json.loads(raw)["data"]["id"]
 
-    # 3. Exact 413 layer verification: Java (33 KiB) vs Nginx (45 KiB), envelope, biz_code=A0100, timestamp, X-Request-Id, CORS
+    # 3. Exact 413 layer verification: Java (33 KiB) vs Nginx (45 KiB), envelope, biz_code=A0100, UTC timestamp,
+    # caller-supplied X-Request-Id preservation (both header and body), and CORS allowlist
     for size_kb, expected_msg, label in (
         (33, "32 KiB limit", "Java"),
         (45, "Request body too large", "Nginx"),
     ):
+        caller_413_rid = f"caller-413-{label.lower()}-{uuid.uuid4().hex[:8]}"
         big_body = (
             '{"conversationId":"' + conv_id + '","canary":"' + canary_secret + '","padding":"' + ("a" * (size_kb * 1024)) + '"}'
         ).encode()
@@ -432,6 +434,7 @@ def test_sse_idempotency_limits_and_recovery(token):
                 "Authorization": f"Bearer {token}",
                 "Content-Type": "application/json",
                 "Origin": ORIGIN,
+                "X-Request-Id": caller_413_rid,
                 "Idempotency-Key": str(uuid.uuid4()),
             },
         )
@@ -441,14 +444,15 @@ def test_sse_idempotency_limits_and_recovery(token):
         check(parsed.get("biz_code") == "A0100", f"{label} 413 biz_code expected A0100, got {parsed.get('biz_code')}")
         check(parsed.get("message") == expected_msg, f"{label} 413 layer message mismatch: {parsed.get('message')}")
         check(parsed.get("retryable") is False, f"{label} 413 retryable mismatch")
-        check(bool(parsed.get("timestamp")), f"{label} 413 missing timestamp")
-        check(bool(h.get("x-request-id")) and h.get("x-request-id") == parsed.get("request_id"),
-              f"{label} 413 X-Request-Id header/body mismatch")
+        ts = str(parsed.get("timestamp", ""))
+        check(ts.endswith("Z") or ts.endswith("+00:00"), f"{label} 413 timestamp expected UTC ISO-8601, got {ts!r}")
+        check(h.get("x-request-id") == caller_413_rid and parsed.get("request_id") == caller_413_rid,
+              f"{label} 413 X-Request-Id mismatch (expected={caller_413_rid}, header={h.get('x-request-id')}, body={parsed.get('request_id')})")
         check(h.get("access-control-allow-origin") == ORIGIN, f"{label} 413 missing CORS allow-origin for allowed Origin")
 
-    # Nginx 413 with untrusted Origin MUST NOT emit Access-Control-Allow-Origin
+    # Nginx 413 without X-Request-Id and with untrusted Origin: generates non-empty matching request_id, omits ACAO
     evil_big = ('{"conversationId":"' + conv_id + '","padding":"' + ("a" * (45 * 1024)) + '"}').encode()
-    s_evil, h_evil, _, _ = http_req(
+    s_evil, h_evil, _, raw_evil = http_req(
         WEB_PORT,
         "POST",
         "/api/v1/recommendations/stream",
@@ -460,8 +464,11 @@ def test_sse_idempotency_limits_and_recovery(token):
             "Idempotency-Key": str(uuid.uuid4()),
         },
     )
+    parsed_evil = json.loads(raw_evil.decode("utf-8"))
     check(s_evil == 413 and "access-control-allow-origin" not in h_evil,
           f"Untrusted origin 413 must not emit ACAO header (status={s_evil})")
+    check(bool(h_evil.get("x-request-id")) and h_evil.get("x-request-id") == parsed_evil.get("request_id"),
+          "Nginx 413 without caller X-Request-Id must emit matching generated request_id")
 
     # 4. Incremental unbuffered SSE stream (AI_MOCK_DELAY_MS=1500 -> first status event arrives BEFORE total completion)
     idem_key = f"fs-{uuid.uuid4().hex}"

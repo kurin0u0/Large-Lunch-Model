@@ -173,8 +173,13 @@ run_mysql_meta_query() {
   fi
 }
 
-# Capture non-PII verification manifest (Flyway version, catalog revision, core table row counts)
-META_ROW="$(run_mysql_meta_query "SELECT (SELECT COALESCE(MAX(version),'NONE') FROM flyway_schema_history WHERE success=1), (SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE='BASE TABLE'), (SELECT COALESCE(active_release_id,'NONE') FROM catalog_state WHERE state_id=1), (SELECT COALESCE(catalog_revision,0) FROM catalog_state WHERE state_id=1), (SELECT COUNT(*) FROM catalog_venue), (SELECT COUNT(*) FROM catalog_offer), (SELECT COUNT(*) FROM source_policy), (SELECT COUNT(*) FROM users), (SELECT COUNT(*) FROM auth_session), (SELECT COUNT(*) FROM ai_request);" 2>/dev/null || true)"
+# Capture non-PII verification manifest:
+#   - Stable fields (exact-checked on restore): Flyway version (ordered by installed_rank, never string MAX(version)),
+#     base table count (DDL blocked by db-ops.lock), catalog_state revision/release, and published catalog/policy counts.
+#   - Observed fields (informational only; NOT exact-checked on restore because live writes to users/auth_session/ai_request
+#     can occur between this metadata query and mysqldump --single-transaction).
+FLYWAY_VERSION_SQL="SELECT COALESCE((SELECT version FROM flyway_schema_history WHERE success = 1 AND version IS NOT NULL ORDER BY installed_rank DESC LIMIT 1), 'NONE')"
+META_ROW="$(run_mysql_meta_query "SELECT (${FLYWAY_VERSION_SQL}), (SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE='BASE TABLE'), (SELECT COALESCE(active_release_id,'NONE') FROM catalog_state WHERE state_id=1), (SELECT COALESCE(catalog_revision,0) FROM catalog_state WHERE state_id=1), (SELECT COUNT(*) FROM catalog_venue), (SELECT COUNT(*) FROM catalog_offer), (SELECT COUNT(*) FROM source_policy), (SELECT COUNT(*) FROM users), (SELECT COUNT(*) FROM auth_session), (SELECT COUNT(*) FROM ai_request);" 2>/dev/null || true)"
 
 if [[ "$BACKUP_CRYPTO" == "age" ]]; then
   run_mysqldump | gzip -9 | age -R "$BACKUP_PUBLIC_KEY" -o "$PART"
@@ -195,7 +200,7 @@ printf '%s  %s\n' "$HASH" "$BASE" > "$SHA_PART"
 if [[ -n "$META_ROW" ]]; then
   read -r m_fw m_tables m_rel m_rev m_venues m_offers m_policies m_users m_sessions m_aireqs <<< "$META_ROW"
   cat > "$META_PART" <<EOF
-{"archive":"${BASE}","sha256":"${HASH}","flyway_version":"${m_fw}","tables":${m_tables},"active_release_id":"${m_rel}","catalog_revision":${m_rev},"counts":{"catalog_venue":${m_venues},"catalog_offer":${m_offers},"source_policy":${m_policies},"users":${m_users},"auth_session":${m_sessions},"ai_request":${m_aireqs}}}
+{"archive":"${BASE}","sha256":"${HASH}","flyway_version":"${m_fw}","tables":${m_tables},"active_release_id":"${m_rel}","catalog_revision":${m_rev},"stable_counts":{"catalog_venue":${m_venues},"catalog_offer":${m_offers},"source_policy":${m_policies}},"observed_counts":{"users":${m_users},"auth_session":${m_sessions},"ai_request":${m_aireqs}}}
 EOF
 fi
 

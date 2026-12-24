@@ -136,7 +136,7 @@ mysql_q() {
 FAILED_MIGRATIONS="$(mysql_q "SELECT COUNT(*) FROM flyway_schema_history WHERE success = 0;")"
 [[ "$FAILED_MIGRATIONS" == "0" ]] || { echo "ERROR: Failed Flyway migrations in restored DB: $FAILED_MIGRATIONS" >&2; exit 1; }
 
-FLYWAY_VER="$(mysql_q "SELECT version FROM flyway_schema_history WHERE success = 1 ORDER BY installed_rank DESC LIMIT 1;")"
+FLYWAY_VER="$(mysql_q "SELECT COALESCE((SELECT version FROM flyway_schema_history WHERE success = 1 AND version IS NOT NULL ORDER BY installed_rank DESC LIMIT 1), 'NONE');")"
 if ! [[ "$FLYWAY_VER" =~ ^[0-9]+$ ]] || (( FLYWAY_VER < EXPECTED_FLYWAY_VERSION )); then
   echo "ERROR: Expected Flyway version >= ${EXPECTED_FLYWAY_VERSION}, found '${FLYWAY_VER}'" >&2
   exit 1
@@ -161,23 +161,24 @@ SESSIONS="$(mysql_q "SELECT COUNT(*) FROM auth_session;")"
 AI_REQS="$(mysql_q "SELECT COUNT(*) FROM ai_request;")"
 
 # Compare pre-replay restored state against companion .meta.json manifest when present.
+# Only snapshot-stable fields (Flyway version, table count, catalog state, published catalog/policy counts)
+# are exact-checked; volatile transactional tables (users, auth_session, ai_request) are recorded in
+# observed_counts for visibility only because live writes can occur between the pre-dump query and mysqldump.
 META_VERIFIED=false
 if [[ -r "${BACKUP_FILE}.meta.json" ]]; then
-  python3 - "${BACKUP_FILE}.meta.json" "$FLYWAY_VER" "$TABLE_COUNT" "$ACTIVE_REL" "$CATALOG_REV" "$VENUES" "$OFFERS" "$POLICIES" "$USERS" "$SESSIONS" "$AI_REQS" <<'INNER_PY'
+  python3 - "${BACKUP_FILE}.meta.json" "$FLYWAY_VER" "$TABLE_COUNT" "$ACTIVE_REL" "$CATALOG_REV" "$VENUES" "$OFFERS" "$POLICIES" <<'INNER_PY'
 import json, sys
-meta_path, fw, tables, rel, rev, venues, offers, policies, users, sessions, aireqs = sys.argv[1:]
+meta_path, fw, tables, rel, rev, venues, offers, policies = sys.argv[1:]
 meta = json.loads(open(meta_path, encoding="utf-8").read())
+stable = meta.get("stable_counts") or meta.get("counts") or {}
 expected = {
     "flyway_version": str(meta["flyway_version"]),
     "tables": int(meta["tables"]),
     "active_release_id": str(meta["active_release_id"]),
     "catalog_revision": int(meta["catalog_revision"]),
-    "catalog_venue": int(meta["counts"]["catalog_venue"]),
-    "catalog_offer": int(meta["counts"]["catalog_offer"]),
-    "source_policy": int(meta["counts"]["source_policy"]),
-    "users": int(meta["counts"]["users"]),
-    "auth_session": int(meta["counts"]["auth_session"]),
-    "ai_request": int(meta["counts"]["ai_request"]),
+    "catalog_venue": int(stable["catalog_venue"]),
+    "catalog_offer": int(stable["catalog_offer"]),
+    "source_policy": int(stable["source_policy"]),
 }
 actual = {
     "flyway_version": fw,
@@ -187,13 +188,10 @@ actual = {
     "catalog_venue": int(venues),
     "catalog_offer": int(offers),
     "source_policy": int(policies),
-    "users": int(users),
-    "auth_session": int(sessions),
-    "ai_request": int(aireqs),
 }
 mismatches = {k: (expected[k], actual[k]) for k in expected if expected[k] != actual[k]}
 if mismatches:
-    print(f"ERROR: Restored DB state does not match backup manifest: {mismatches}", file=sys.stderr)
+    print(f"ERROR: Restored DB state does not match backup manifest stable fields: {mismatches}", file=sys.stderr)
     sys.exit(1)
 INNER_PY
   META_VERIFIED=true

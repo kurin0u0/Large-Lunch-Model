@@ -251,9 +251,12 @@ install_configs_from "$CANDIDATE_DIR"
 "${stack[@]}" pull api ai web
 "${stack[@]}" up -d --wait --wait-timeout 180 mysql redis
 
+# Canonical Flyway version query (ordered by installed_rank, never string MAX(version)).
+FLYWAY_VERSION_SQL="SELECT COALESCE((SELECT version FROM flyway_schema_history WHERE success = 1 AND version IS NOT NULL ORDER BY installed_rank DESC LIMIT 1), 'NONE');"
+
 # Record pre-migration Flyway version (non-fatal on fresh empty DB).
-pre_flyway="$("${stack[@]}" exec -T mysql sh -ec \
-  'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h 127.0.0.1 -uroot -N -B "$MYSQL_DATABASE" -e "SELECT COALESCE(MAX(version), \"NONE\") FROM flyway_schema_history WHERE success = 1;"' 2>/dev/null || echo "NONE")"
+pre_flyway="$(FW_SQL="$FLYWAY_VERSION_SQL" "${stack[@]}" exec -T -e FW_SQL mysql sh -ec \
+  'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h 127.0.0.1 -uroot -N -B "$MYSQL_DATABASE" -e "$FW_SQL"' 2>/dev/null || echo "NONE")"
 echo "Pre-migration Flyway version: ${pre_flyway}"
 
 # Encrypted, checksum-verified pre-deploy backup (zero plaintext on disk; unified retention with scheduled backups).
@@ -285,9 +288,72 @@ if [[ "$failed_mig" != "0" ]]; then
   echo "ERROR: Flyway reports $failed_mig failed migration(s). Freeze writes and follow partial-migration runbook in docs/staging-deployment/hld-neon.md." >&2
   exit 1
 fi
-post_flyway="$("${stack[@]}" exec -T mysql sh -ec \
-  'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h 127.0.0.1 -uroot -N -B "$MYSQL_DATABASE" -e "SELECT COALESCE(MAX(version), \"NONE\") FROM flyway_schema_history WHERE success = 1;"')"
+post_flyway="$(FW_SQL="$FLYWAY_VERSION_SQL" "${stack[@]}" exec -T -e FW_SQL mysql sh -ec \
+  'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h 127.0.0.1 -uroot -N -B "$MYSQL_DATABASE" -e "$FW_SQL"')"
 echo "Post-migration Flyway version: ${post_flyway} (was: ${pre_flyway})"
+
+# Verify llm_app holds every required per-table privilege from deploy/db-app-grants.json before rolling out new images.
+verify_app_table_grants() {
+  local grants_file="$SCRIPT_DIR/db-app-grants.json"
+  [[ -r "$grants_file" ]] || { echo "ERROR: Missing readable grants manifest: $grants_file" >&2; exit 3; }
+
+  local app_user app_pass check_sql priv_rows
+  app_user="$(read_env_val "$LUNCH_ENV_DIR/api.env" DB_APP_USER)"
+  app_pass="$(read_env_val "$LUNCH_ENV_DIR/api.env" DB_APP_PASSWORD)"
+  [[ "$api_db" =~ ^[A-Za-z_][A-Za-z0-9_]{0,31}$ ]] || { echo "ERROR: Invalid DB_NAME: $api_db" >&2; exit 3; }
+  [[ "$app_user" =~ ^[A-Za-z_][A-Za-z0-9_]{0,31}$ ]] || { echo "ERROR: Invalid DB_APP_USER: $app_user" >&2; exit 3; }
+  [[ -n "$app_pass" ]] || { echo "ERROR: Empty DB_APP_PASSWORD in api.env" >&2; exit 3; }
+
+  check_sql="SELECT TABLE_NAME, PRIVILEGE_TYPE FROM information_schema.TABLE_PRIVILEGES WHERE TABLE_SCHEMA = '${api_db}';"
+  priv_rows="$(CHECK_USER="$app_user" CHECK_PASS="$app_pass" CHECK_SQL="$check_sql" \
+    "${stack[@]}" exec -T -e CHECK_USER -e CHECK_PASS -e CHECK_SQL mysql sh -ec \
+    'MYSQL_PWD="$CHECK_PASS" exec mysql --ssl-mode=REQUIRED -h 127.0.0.1 -u "$CHECK_USER" -N -B -e "$CHECK_SQL"')"
+
+  PRIV_ROWS="$priv_rows" python3 - "$grants_file" "$app_user" "$api_db" <<'INNER_PY'
+import json, os, sys
+
+grants_file, app_user, db_name = sys.argv[1:4]
+doc = json.loads(open(grants_file, encoding="utf-8").read())
+expected = {tbl: set(privs) for tbl, privs in doc["grants"].items()}
+
+actual: dict[str, set[str]] = {}
+for line in os.environ.get("PRIV_ROWS", "").splitlines():
+    parts = line.strip().split("\t")
+    if len(parts) == 2:
+        tbl, priv = parts[0].strip(), parts[1].strip().upper()
+        actual.setdefault(tbl, set()).add(priv)
+
+missing = {}
+for tbl, req_privs in sorted(expected.items()):
+    have = actual.get(tbl, set())
+    diff = sorted(req_privs - have)
+    if diff:
+        missing[tbl] = diff
+
+if missing:
+    print(
+        f"ERROR: DB user '{app_user}' is missing required per-table grants on '{db_name}' before rollout:",
+        file=sys.stderr,
+    )
+    for tbl, privs in missing.items():
+        print(f"  - {tbl}: missing {', '.join(privs)}", file=sys.stderr)
+    print(
+        "Aborting before rollout. After Owner approval (workflow 7.2), run: deploy/init-db-users.sh --phase post-migrate",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+if "flyway_schema_history" in actual:
+    print(
+        f"ERROR: DB user '{app_user}' unexpectedly holds privileges on flyway_schema_history: {sorted(actual['flyway_schema_history'])}",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+print(f"OK: Verified {len(expected)} per-table grants for '{app_user}' on '{db_name}' against {grants_file}.")
+INNER_PY
+}
+verify_app_table_grants
 
 verify_tunnel_ready() {
   local cid status restarts_before restarts_after

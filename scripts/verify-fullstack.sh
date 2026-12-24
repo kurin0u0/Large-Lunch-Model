@@ -105,6 +105,15 @@ for _ in 1 2; do
     bash deploy/init-db-users.sh --phase post-migrate
 done
 
+# Verify --phase pre-migrate refuses to run on an already-migrated DB and leaves llm_app privileges intact.
+if LUNCH_ENV_DIR="$TMP_DIR/env" \
+   LUNCH_COMPOSE_PROJECT="$LLM_FULLSTACK_PROJECT" \
+   LUNCH_COMPOSE_FILE="$PWD/compose.yaml" \
+     bash deploy/init-db-users.sh --phase pre-migrate >/dev/null 2>&1; then
+  echo "ERROR: init-db-users.sh --phase pre-migrate must refuse to run on an already-migrated database!" >&2
+  exit 1
+fi
+
 echo "=== 7. Start ai, api, web (read-only rootfs, cap_drop ALL) and load synthetic demo.sql ==="
 "${stack[@]}" up -d --wait --wait-timeout 180 ai api web
 "${stack[@]}" exec -T mysql sh -ec \

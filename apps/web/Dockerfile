@@ -39,6 +39,8 @@ RUN pnpm build && pnpm check:dist && \
 
 FROM nginxinc/nginx-unprivileged:1.30.6-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03 AS runtime
 
+ENV TZ=UTC
+
 COPY --from=build --chown=101:101 /build/dist /usr/share/nginx/html
 COPY --chown=101:101 deploy/security-headers.conf /etc/nginx/snippets/llm-security-headers.conf
 COPY --from=build --chown=101:101 /build/llm-cors-origins.conf /etc/nginx/snippets/llm-cors-origins.conf

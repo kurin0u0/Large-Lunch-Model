@@ -8,6 +8,8 @@ Verifies invariants that `docker compose config --quiet` alone cannot prove:
   4. Redis entrypoint does not pass --requirepass on CLI argv.
   5. All deploy/profiles/host-*.env memory profiles keep REDIS_MAXMEMORY >= 32 MiB below REDIS_MEM_LIMIT.
   6. deploy/nginx.conf and deploy/nginx.local.conf differ ONLY in the expected edge-forwarding lines.
+  7. Every table created by Flyway migrations is covered in deploy/db-app-grants.json (granted or excluded with reason).
+  8. Flyway version queries across backup/restore/deploy/CI use ORDER BY installed_rank DESC LIMIT 1 (never MAX(version)).
 """
 
 from __future__ import annotations
@@ -164,11 +166,116 @@ def check_nginx_parity() -> list[str]:
     return []
 
 
+def check_db_app_grants() -> list[str]:
+    errors: list[str] = []
+    mig_dir = ROOT / "services/business-api/src/main/resources/db/migration"
+    sql_files = sorted(
+        mig_dir.glob("V*__*.sql"),
+        key=lambda p: int(re.match(r"V(\d+)__", p.name).group(1)),
+    )
+    if not sql_files:
+        return [f"no Flyway migration files found under {mig_dir}"]
+
+    mig_tables: set[str] = set()
+    for p in sql_files:
+        text = p.read_text(encoding="utf-8")
+        text = re.sub(r"--[^\n]*", "", text)
+        text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+        for m in re.finditer(
+            r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:`?[A-Za-z0-9_]+`?\.)?`?([A-Za-z0-9_]+)`?",
+            text,
+            re.I,
+        ):
+            mig_tables.add(m.group(1))
+        for m in re.finditer(
+            r"DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:`?[A-Za-z0-9_]+`?\.)?`?([A-Za-z0-9_]+)`?",
+            text,
+            re.I,
+        ):
+            mig_tables.discard(m.group(1))
+
+    grants_path = ROOT / "deploy/db-app-grants.json"
+    if not grants_path.is_file():
+        return [f"missing single-source-of-truth grants manifest: {grants_path.relative_to(ROOT)}"]
+
+    doc = json.loads(grants_path.read_text(encoding="utf-8"))
+    grants = doc.get("grants")
+    excluded = doc.get("excluded")
+    if not isinstance(grants, dict) or not grants:
+        return ["deploy/db-app-grants.json: 'grants' must be a non-empty object"]
+    if not isinstance(excluded, dict):
+        return ["deploy/db-app-grants.json: 'excluded' must be an object"]
+
+    allowed_privs = {"SELECT", "INSERT", "UPDATE", "DELETE"}
+    ident_re = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+    for tbl, privs in grants.items():
+        if not ident_re.match(tbl):
+            errors.append(f"invalid table identifier in grants: {tbl!r}")
+        if tbl == "flyway_schema_history":
+            errors.append("flyway_schema_history must never appear in llm_app grants")
+        if not isinstance(privs, list) or not privs or not set(privs).issubset(allowed_privs):
+            errors.append(f"table {tbl} has invalid privileges: {privs!r}")
+
+    for audit_tbl in ("security_audit", "catalog_audit", "ai_reconciliation"):
+        privs = set(grants.get(audit_tbl, []))
+        if privs & {"UPDATE", "DELETE"}:
+            errors.append(f"append-only audit table {audit_tbl} must not grant UPDATE/DELETE: {sorted(privs)}")
+
+    for tbl, reason in excluded.items():
+        if not ident_re.match(tbl):
+            errors.append(f"invalid table identifier in excluded: {tbl!r}")
+        if not isinstance(reason, str) or not reason.strip():
+            errors.append(f"excluded table {tbl} must specify a non-empty reason")
+
+    overlap = sorted(set(grants) & set(excluded))
+    if overlap:
+        errors.append(f"tables appear in both grants and excluded: {overlap}")
+
+    covered = set(grants) | set(excluded)
+    uncovered = sorted(mig_tables - covered)
+    if uncovered:
+        errors.append(
+            "migration tables missing from deploy/db-app-grants.json (add to 'grants' or 'excluded' with reason): "
+            + ", ".join(uncovered)
+        )
+
+    stale = sorted(covered - mig_tables)
+    if stale:
+        errors.append(
+            "deploy/db-app-grants.json lists tables not present in Flyway migrations: " + ", ".join(stale)
+        )
+
+    return errors
+
+
+def check_flyway_version_queries() -> list[str]:
+    errors: list[str] = []
+    canonical_snippet = "FROM flyway_schema_history WHERE success = 1 AND version IS NOT NULL ORDER BY installed_rank DESC LIMIT 1"
+    targets = [
+        "scripts/backup/backup-mysql.sh",
+        "scripts/backup/restore-drill.sh",
+        "deploy/staging.sh",
+        ".github/workflows/ci.yml",
+    ]
+    for rel in targets:
+        text = (ROOT / rel).read_text(encoding="utf-8")
+        non_comment = "\n".join(
+            ln for ln in text.splitlines() if not ln.lstrip().startswith("#")
+        )
+        if re.search(r"MAX\s*\(\s*version\s*\)", non_comment, re.I):
+            errors.append(f"{rel} must not use string MAX(version) on flyway_schema_history")
+        if canonical_snippet not in non_comment:
+            errors.append(f"{rel} is missing the canonical Flyway version query ({canonical_snippet})")
+    return errors
+
+
 def main() -> int:
     checks = {
         "compose.staging.yaml": check_compose_staging(),
         "memory profiles": check_memory_profiles(),
         "nginx staging/local parity": check_nginx_parity(),
+        "db-app-grants.json vs migrations": check_db_app_grants(),
+        "flyway version query consistency": check_flyway_version_queries(),
     }
     failed = False
     for name, errs in checks.items():

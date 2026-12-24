@@ -290,6 +290,61 @@ jobs:
 
           echo "MySQL 8.4 Flyway migration verification passed."
 
+      - name: Verify Flyway version query against latest migration
+        env:
+          MYSQL_PWD: ci_root_password
+        run: |
+          set -euo pipefail
+
+          mysql_exec() {
+            mysql --protocol=TCP -h 127.0.0.1 -P 3306 -u root --default-character-set=utf8mb4 large_lunch_ci "$@"
+          }
+
+          MIGRATION_DIR="services/business-api/src/main/resources/db/migration"
+          mapfile -t MIGRATION_FILES < <(find "$MIGRATION_DIR" -maxdepth 1 -type f -name 'V*__*.sql' | sort -V)
+          test "${#MIGRATION_FILES[@]}" -gt 0
+
+          mysql_exec <<'SQL'
+          CREATE TABLE IF NOT EXISTS flyway_schema_history (
+            installed_rank INT NOT NULL,
+            version VARCHAR(50) NULL,
+            description VARCHAR(200) NOT NULL,
+            type VARCHAR(20) NOT NULL,
+            script VARCHAR(1000) NOT NULL,
+            checksum INT NULL,
+            installed_by VARCHAR(100) NOT NULL,
+            installed_on TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            execution_time INT NOT NULL,
+            success TINYINT(1) NOT NULL,
+            PRIMARY KEY (installed_rank)
+          ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+          TRUNCATE TABLE flyway_schema_history;
+          SQL
+
+          rank=0
+          max_ver=0
+          for sql_file in "${MIGRATION_FILES[@]}"; do
+            base="$(basename "$sql_file")"
+            ver="${base#V}"
+            ver="${ver%%__*}"
+            rank=$((rank + 1))
+            if (( ver > max_ver )); then
+              max_ver="$ver"
+            fi
+            mysql_exec -e "INSERT INTO flyway_schema_history (installed_rank, version, description, type, script, installed_by, execution_time, success) VALUES (${rank}, '${ver}', '${base}', 'SQL', '${base}', 'ci', 1, 1);"
+          done
+
+          # Also insert a repeatable (NULL version) row to verify version IS NOT NULL filtering.
+          rank=$((rank + 1))
+          mysql_exec -e "INSERT INTO flyway_schema_history (installed_rank, version, description, type, script, installed_by, execution_time, success) VALUES (${rank}, NULL, 'repeatable', 'SQL', 'R__ci.sql', 'ci', 1, 1);"
+
+          actual_ver="$(mysql_exec -N -B -e "SELECT COALESCE((SELECT version FROM flyway_schema_history WHERE success = 1 AND version IS NOT NULL ORDER BY installed_rank DESC LIMIT 1), 'NONE');")"
+          echo "Queried Flyway version: ${actual_ver} (expected max migration version: ${max_ver})"
+          test "$actual_ver" = "$max_ver"
+
+      - name: Verify db-app-grants.json coverage and staging config invariants
+        run: python3 scripts/ops/check-staging-config.py
+
   ai-service:
     name: ai-service
     runs-on: ubuntu-latest

@@ -16,9 +16,10 @@ while [[ $# -gt 0 ]]; do
     -h|--help)
       cat <<'EOF'
 Usage: deploy/init-db-users.sh [--phase auto|pre-migrate|post-migrate]
-  auto          Create/update accounts; apply per-table app/monitor grants if Flyway tables exist (default)
-  pre-migrate   Create DB, migrator/backup accounts, and zero-grant app/monitor shells before Flyway runs
-  post-migrate  Require Flyway tables to exist, apply per-table minimal grants, and run full negative verification
+  auto          Create/update accounts; apply per-table app/monitor grants from deploy/db-app-grants.json if migrated (default)
+  pre-migrate   Fresh DB ONLY: create DB, migrator/backup accounts, and zero-grant app/monitor shells before Flyway runs
+                (refuses to run if Flyway/business tables already exist so live llm_app privileges are never revoked)
+  post-migrate  Require Flyway + all tables in deploy/db-app-grants.json to exist, apply per-table grants, and verify boundaries
 EOF
       exit 0
       ;;
@@ -30,6 +31,10 @@ case "$PHASE" in
   auto|pre-migrate|post-migrate) ;;
   *) echo "Invalid --phase '$PHASE' (use auto, pre-migrate, or post-migrate)" >&2; exit 2 ;;
 esac
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+GRANTS_FILE="${DB_APP_GRANTS_FILE:-$SCRIPT_DIR/db-app-grants.json}"
+[[ -r "$GRANTS_FILE" ]] || { echo "ERROR: Missing readable grants manifest: $GRANTS_FILE" >&2; exit 2; }
 
 LUNCH_ROOT="${LUNCH_ROOT:-/opt/large-lunch}"
 LUNCH_ENV_DIR="${LUNCH_ENV_DIR:-$LUNCH_ROOT/env}"
@@ -153,12 +158,91 @@ mysql_root() {
     'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot --default-character-set=utf8mb4 "$@"' _ "$@"
 }
 
-# Build base SQL (DB creation, tightened migrator, zero-grant app shell, optional backup/monitor shells)
-echo "Configuring least-privilege MySQL accounts ($MIG_USER, $APP_USER) on schema $DB_NAME (grant pattern: $DB_GRANT_PATTERN)..."
+# Ensure target schema exists first, then inspect existing tables BEFORE revoking any privileges.
+mysql_root -e "CREATE DATABASE IF NOT EXISTS \`${DB_NAME}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;"
+
+EXISTING_TABLES="$(mysql_root -N -B -e "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = '${DB_NAME}' AND TABLE_TYPE = 'BASE TABLE';")"
+
+# Decide phase safety & generate per-table GRANT SQL from the single-source-of-truth manifest (deploy/db-app-grants.json).
+# Refuses --phase pre-migrate on an already-migrated schema BEFORE touching/revoking live llm_app privileges.
+PLAN_OUT="$(EXISTING_TABLES="$EXISTING_TABLES" python3 - "$GRANTS_FILE" "$PHASE" "$DB_NAME" "$APP_USER" <<'INNER_PY'
+import json, os, re, sys
+
+grants_file, phase, db_name, app_user = sys.argv[1:5]
+existing = {line.strip() for line in os.environ.get("EXISTING_TABLES", "").splitlines() if line.strip()}
+doc = json.loads(open(grants_file, encoding="utf-8").read())
+grants = doc.get("grants")
+if not isinstance(grants, dict) or not grants:
+    print(f"ERROR: Invalid or empty grants manifest: {grants_file}", file=sys.stderr)
+    sys.exit(2)
+
+allowed_privs = {"SELECT", "INSERT", "UPDATE", "DELETE"}
+ident_re = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+for tbl, privs in grants.items():
+    if tbl == "flyway_schema_history" or not ident_re.match(tbl):
+        print(f"ERROR: Invalid or forbidden table in grants manifest: {tbl}", file=sys.stderr)
+        sys.exit(2)
+    if not isinstance(privs, list) or not privs or not set(privs).issubset(allowed_privs):
+        print(f"ERROR: Invalid privileges for table {tbl}: {privs}", file=sys.stderr)
+        sys.exit(2)
+
+has_flyway = "flyway_schema_history" in existing
+present_granted = sorted(t for t in grants if t in existing)
+missing_granted = sorted(t for t in grants if t not in existing)
+
+if phase == "pre-migrate":
+    if has_flyway or present_granted:
+        print(
+            f"ERROR: Refusing --phase pre-migrate on already-initialized database '{db_name}' "
+            f"(flyway_schema_history={'present' if has_flyway else 'absent'}, "
+            f"granted_tables={len(present_granted)}/{len(grants)}). "
+            f"No privileges were revoked. Use --phase post-migrate (or --phase auto) instead.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    apply_grants = False
+elif phase == "post-migrate":
+    if not has_flyway or missing_granted:
+        print(
+            f"ERROR: --phase post-migrate requires Flyway migrations to be applied first "
+            f"(flyway_schema_history={'present' if has_flyway else 'absent'}, "
+            f"missing_tables={missing_granted}). No privileges were revoked.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    apply_grants = True
+else:  # auto
+    if has_flyway and not missing_granted:
+        apply_grants = True
+    elif not has_flyway and not present_granted:
+        apply_grants = False
+    else:
+        print(
+            f"ERROR: --phase auto detected a partially migrated schema '{db_name}' "
+            f"(flyway_schema_history={'present' if has_flyway else 'absent'}, "
+            f"missing_tables={missing_granted}). Refusing to revoke privileges until migration completes.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+print("APPLY_TABLE_GRANTS=" + ("true" if apply_grants else "false"))
+if apply_grants:
+    for tbl, privs in grants.items():
+        priv_csv = ", ".join(privs)
+        print(f"GRANT {priv_csv} ON `{db_name}`.`{tbl}` TO '{app_user}'@'%';")
+INNER_PY
+)"
+
+APPLY_TABLE_GRANTS="$(printf '%s
+' "$PLAN_OUT" | head -n 1 | sed 's/^APPLY_TABLE_GRANTS=//')"
+APP_GRANT_SQL="$(printf '%s
+' "$PLAN_OUT" | tail -n +2)"
+
+# Apply account setup, REVOKE, and (when post-migrate/auto-ready) per-table GRANTs in ONE SQL batch
+# so llm_app never experiences a zero-grant window between FLUSH PRIVILEGES calls.
+echo "Configuring least-privilege MySQL accounts ($MIG_USER, $APP_USER) on schema $DB_NAME (grant pattern: $DB_GRANT_PATTERN; phase=$PHASE; table_grants=$APPLY_TABLE_GRANTS)..."
 {
   cat <<SQL
-CREATE DATABASE IF NOT EXISTS \`${DB_NAME}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;
-
 CREATE USER IF NOT EXISTS '${MIG_USER}'@'%' IDENTIFIED BY '${MIG_PASS_ESC}' REQUIRE SSL;
 ALTER USER '${MIG_USER}'@'%' IDENTIFIED BY '${MIG_PASS_ESC}' REQUIRE SSL;
 REVOKE ALL PRIVILEGES, GRANT OPTION FROM '${MIG_USER}'@'%';
@@ -169,6 +253,11 @@ CREATE USER IF NOT EXISTS '${APP_USER}'@'%' IDENTIFIED BY '${APP_PASS_ESC}' REQU
 ALTER USER '${APP_USER}'@'%' IDENTIFIED BY '${APP_PASS_ESC}' REQUIRE SSL;
 REVOKE ALL PRIVILEGES, GRANT OPTION FROM '${APP_USER}'@'%';
 SQL
+
+  if [[ "$APPLY_TABLE_GRANTS" == "true" ]]; then
+    printf '%s
+' "$APP_GRANT_SQL"
+  fi
 
   if [[ -n "$BACKUP_USER" ]]; then
     BACKUP_PASS_ESC="$(sql_escape "$BACKUP_PASS")"
@@ -188,49 +277,16 @@ CREATE USER IF NOT EXISTS '${MON_USER}'@'%' IDENTIFIED BY '${MON_PASS_ESC}' REQU
 ALTER USER '${MON_USER}'@'%' IDENTIFIED BY '${MON_PASS_ESC}' REQUIRE SSL;
 REVOKE ALL PRIVILEGES, GRANT OPTION FROM '${MON_USER}'@'%';
 SQL
+    if [[ "$APPLY_TABLE_GRANTS" == "true" ]]; then
+      echo "GRANT SELECT ON \`${DB_NAME}\`.\`ai_request\` TO '${MON_USER}'@'%';"
+    fi
   fi
 
   echo "FLUSH PRIVILEGES;"
 } | mysql_root
 
-# Check whether Flyway tables already exist in DB_NAME
-SCHEMA_READY="$(mysql_root -N -B -e "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = '${DB_NAME}' AND TABLE_NAME IN ('flyway_schema_history','users','catalog_state','ai_request','security_audit','catalog_audit','ai_reconciliation');")"
-
-APPLY_TABLE_GRANTS=false
-if [[ "$PHASE" == "post-migrate" ]]; then
-  if [[ "$SCHEMA_READY" != "7" ]]; then
-    echo "ERROR: --phase post-migrate requires Flyway migrations (V1-V12) to be applied first (found $SCHEMA_READY/7 core tables)." >&2
-    exit 1
-  fi
-  APPLY_TABLE_GRANTS=true
-elif [[ "$PHASE" == "auto" && "$SCHEMA_READY" == "7" ]]; then
-  APPLY_TABLE_GRANTS=true
-fi
-
 if [[ "$APPLY_TABLE_GRANTS" == "true" ]]; then
-  echo "Applying post-migration per-table minimal privileges for $APP_USER (excluding flyway_schema_history; append-only audits)..."
-  {
-    # Tables requiring SELECT, INSERT, UPDATE, DELETE (retention cleanup / session expiry)
-    for tbl in auth_session conversation ai_request; do
-      echo "GRANT SELECT, INSERT, UPDATE, DELETE ON \`${DB_NAME}\`.\`${tbl}\` TO '${APP_USER}'@'%';"
-    done
-    # Tables requiring SELECT, INSERT, UPDATE (no DELETE)
-    for tbl in users catalog_release facet_verification facet_reverification_queue; do
-      echo "GRANT SELECT, INSERT, UPDATE ON \`${DB_NAME}\`.\`${tbl}\` TO '${APP_USER}'@'%';"
-    done
-    # Singleton / gate / policy tables requiring SELECT, UPDATE (supports FOR UPDATE / FOR UPDATE SKIP LOCKED)
-    for tbl in catalog_state source_policy admission_gate ai_cleanup_gate; do
-      echo "GRANT SELECT, UPDATE ON \`${DB_NAME}\`.\`${tbl}\` TO '${APP_USER}'@'%';"
-    done
-    # Append-only audit logs and immutable release records (SELECT, INSERT only - NO UPDATE, NO DELETE)
-    for tbl in user_role security_audit catalog_audit ai_reconciliation catalog_chunk catalog_venue catalog_offer; do
-      echo "GRANT SELECT, INSERT ON \`${DB_NAME}\`.\`${tbl}\` TO '${APP_USER}'@'%';"
-    done
-    if [[ -n "$MON_USER" ]]; then
-      echo "GRANT SELECT ON \`${DB_NAME}\`.\`ai_request\` TO '${MON_USER}'@'%';"
-    fi
-    echo "FLUSH PRIVILEGES;"
-  } | mysql_root
+  echo "Applied per-table minimal privileges for $APP_USER from $GRANTS_FILE (excluding flyway_schema_history; append-only audits)."
 else
   echo "Pre-migration phase: $APP_USER created with REQUIRE SSL and 0 table grants."
   echo "Run Flyway migration as $MIG_USER, then run: deploy/init-db-users.sh --phase post-migrate"
