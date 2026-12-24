@@ -10,7 +10,7 @@
 | AC-6 | 节点按规则 4 带齐九项：Spec、AC、TDD、HLD、LLD、ADR、API doc、CHANGELOG、README | 查看 `docs/collaboration-workflow/`、`docs/adr/0021`–`0023`、`CHANGELOG.md`、`README.md` | 通过；API doc 写明本节点无此项 |
 | AC-7 | 命名规则：分支、PR 标题和每条 commit 以 `-opus` 结尾；新文档带后缀（审阅原文用审阅方的 `-neon`）；模板、脚本、图片不带 | `git log --format=%s origin/main..HEAD`、文件列表 | 通过 |
 | AC-8 | 没有改动后端、前端、迁移、OpenAPI 和 CI workflow | `git diff --stat origin/main` 只有文档、模板、图片和 `tools/docs/` | 通过 |
-| AC-9 | Owner 确认流程文档第 11 节的补充规则 | Owner 在 PR 上回复 | 第 2 条（节点按需求算）已于 2026-12-21 确认，其余待 Owner |
+| AC-9 | Owner 确认流程文档第 11 节的补充规则 | Owner 回复 | 通过。第 2 条（节点按需求算）2026-12-21 确认；10 条全部 2026-12-25 确认 |
 | AC-10 | 审阅方一给出“审阅结论：批准”，所有意见都处理完 | PR #8 的审阅评论；[审阅处理记录](review-resolution-opus.md) | 通过。第一轮需修改（CR），15 条全部处理；第二轮复查 `e9fde45`，结论批准，另有 3 条不阻塞的 P3 建议，记在审阅处理记录的“复查”一节 |
 
-本节点不上线部署，按[规则 4](../00-workflow/agent-workflow.md#规则-4开发节点按需求算)，合进 `main`、Owner 确认验收、九项齐全就算完成。
+本节点不上线部署，按[规则 4](../00-workflow/agent-workflow.md#规则-4开发节点按需求算)，合进 `main`、Owner 确认验收、九项齐全就算完成。PR #8 于 2026-12-21 合进 `main`，Owner 于 2026-12-25 确认，本节点完成。
