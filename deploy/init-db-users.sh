@@ -18,12 +18,14 @@ set -euo pipefail
 umask 077
 
 PHASE="auto"
+CI_TEST_MODE=false
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --phase) PHASE="$2"; shift 2 ;;
+    --ci-test-mode) CI_TEST_MODE=true; shift ;;
     -h|--help)
       cat <<'EOF'
-Usage: deploy/init-db-users.sh [--phase auto|pre-migrate|post-migrate]
+Usage: deploy/init-db-users.sh [--phase auto|pre-migrate|post-migrate] [--ci-test-mode]
   auto          Create/update accounts; reconcile per-table app/monitor grants from deploy/db-app-grants.json if migrated (default)
   pre-migrate   Fresh DB ONLY (0 base tables): create DB, migrator/backup accounts, and zero-grant app/monitor shells before Flyway runs
                 (exits 10 and refuses to run if ANY base table already exists so live llm_app privileges are never touched)
@@ -41,11 +43,23 @@ case "$PHASE" in
   *) echo "Invalid --phase '$PHASE' (use auto, pre-migrate, or post-migrate)" >&2; exit 2 ;;
 esac
 
+# Reject any test-only environment variables unless --ci-test-mode is explicitly passed (astra-R4-P1-3).
+while IFS= read -r _var; do
+  case "$_var" in
+    INIT_DB_DIRECT_MYSQL_*|INIT_DB_TEST_*)
+      if [[ -n "${!_var:-}" && "$CI_TEST_MODE" != "true" ]]; then
+        echo "ERROR: Test-only environment variable '${_var}' requires explicit --ci-test-mode flag." >&2
+        exit 2
+      fi
+      ;;
+  esac
+done < <(compgen -e)
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 GRANTS_FILE="${DB_APP_GRANTS_FILE:-$SCRIPT_DIR/db-app-grants.json}"
 VERIFY_GRANTS_PY="${VERIFY_DB_GRANTS_PY:-$SCRIPT_DIR/verify_db_grants.py}"
-FLYWAY_SQL_FILE="${FLYWAY_VERSION_SQL_FILE:-$SCRIPT_DIR/sql/flyway-latest-version.sql}"
+FLYWAY_SQL_FILE="$SCRIPT_DIR/sql/flyway-latest-version.sql"
 ENV_FILE_TOOL="${ENV_FILE_TOOL:-$REPO_ROOT/scripts/ops/env_file.py}"
 RELEASE_MANAGER="$SCRIPT_DIR/release_manager.py"
 
@@ -359,7 +373,7 @@ else:  # auto
         errs = migration_readiness_errors()
         if errs:
             print(
-                f"ERROR: --phase auto detected a non-empty schema '{db_name}' (base_tables={len(existing)}) without clean migration state: "
+                f"ERROR: REFUSED_AUTO_UNMIGRATED_NONEMPTY: --phase auto detected a non-empty schema '{db_name}' (base_tables={len(existing)}) without clean migration state: "
                 + "; ".join(errs)
                 + ". Refusing to modify privileges until migration completes cleanly.",
                 file=sys.stderr,

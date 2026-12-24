@@ -15,11 +15,12 @@ umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-FLYWAY_SQL_FILE="${FLYWAY_VERSION_SQL_FILE:-$REPO_ROOT/deploy/sql/flyway-latest-version.sql}"
+FLYWAY_SQL_FILE="$REPO_ROOT/deploy/sql/flyway-latest-version.sql"
 
 BACKUP_FILE=""
 PRIVATE_KEY=""
 DB_NAME="large_lunch_restore_drill"
+EXPECTED_SOURCE_DB=""
 REPLAY_SQL=""
 REPLAY_VERIFY_SQL=""
 EXPECTED_FLYWAY_VERSION="12"
@@ -29,6 +30,7 @@ ALLOW_LEGACY_NO_META=false
 ALLOW_LEGACY_MANIFEST=false
 REQUIRE_CONSISTENT_SNAPSHOT=false
 VERIFY_EXISTING_DB=false
+CI_TEST_MODE=false
 DIRECT_META_FILE=""
 MYSQL_IMAGE="mysql:8.4.13@sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac"
 
@@ -39,6 +41,7 @@ Usage: scripts/backup/restore-drill.sh --backup <file.sql.gz.cms|.age> --private
   --backup <path>                   Encrypted backup file (.sql.gz.cms or .sql.gz.age); matching .sha256 and .meta.json are REQUIRED
   --private-key <path>              Private decryption key (OpenSSL PEM key or age identity file)
   --db-name <name>                  Target schema name inside isolated drill container or direct DB (default: large_lunch_restore_drill)
+  --expected-source-db <name>       Expected manifest source database name in isolated restore mode
   --replay-sql <path>               Optional SQL script replaying post-backup deletions/revocations (REQUIRES --replay-verify-sql)
   --replay-verify-sql <path>        SQL assertion returning 'OK' to verify post-replay state (paired with --replay-sql)
   --expected-flyway-version <ver>   Minimum expected Flyway version (default: 12)
@@ -47,7 +50,8 @@ Usage: scripts/backup/restore-drill.sh --backup <file.sql.gz.cms|.age> --private
   --require-consistent-snapshot     Fail if manifest reports catalog_snapshot_consistent=false
   --allow-legacy-manifest           Allow restoring a legacy v1 (unversioned) .meta.json manifest (degraded verification)
   --allow-legacy-no-meta            Allow restoring a legacy pre-manifest backup without .meta.json (degraded verification)
-  --verify-existing-db              CI/test-only: run read-only integrity SQL (and optional --meta-file check) on an existing DB (requires RESTORE_DRILL_DIRECT_MYSQL_HOST; disallows --replay-sql/--replay-verify-sql)
+  --verify-existing-db              CI/test-only: run read-only integrity SQL (and optional --meta-file check) on an existing DB (requires --ci-test-mode and RESTORE_DRILL_DIRECT_MYSQL_HOST; disallows --replay-sql/--replay-verify-sql)
+  --ci-test-mode                    CI/test-only: explicitly authorize RESTORE_DRILL_DIRECT_MYSQL_* and --verify-existing-db
   --meta-file <path>                Manifest path to verify in --verify-existing-db mode
   --image <ref>                     Pinned MySQL 8.4 image (default: pinned mysql:8.4.13 digest)
 EOF
@@ -58,6 +62,7 @@ while [[ $# -gt 0 ]]; do
     --backup) BACKUP_FILE="$2"; shift 2 ;;
     --private-key) PRIVATE_KEY="$2"; shift 2 ;;
     --db-name) DB_NAME="$2"; shift 2 ;;
+    --expected-source-db) EXPECTED_SOURCE_DB="$2"; shift 2 ;;
     --replay-sql) REPLAY_SQL="$2"; shift 2 ;;
     --replay-verify-sql) REPLAY_VERIFY_SQL="$2"; shift 2 ;;
     --expected-flyway-version) EXPECTED_FLYWAY_VERSION="$2"; shift 2 ;;
@@ -67,6 +72,7 @@ while [[ $# -gt 0 ]]; do
     --allow-legacy-manifest) ALLOW_LEGACY_MANIFEST=true; shift ;;
     --allow-legacy-no-meta) ALLOW_LEGACY_NO_META=true; shift ;;
     --verify-existing-db) VERIFY_EXISTING_DB=true; shift ;;
+    --ci-test-mode) CI_TEST_MODE=true; shift ;;
     --meta-file) DIRECT_META_FILE="$2"; shift 2 ;;
     --image) MYSQL_IMAGE="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -78,7 +84,27 @@ done
 FLYWAY_VERSION_SQL="$(tr -d '\n' < "$FLYWAY_SQL_FILE")"
 [[ -n "$FLYWAY_VERSION_SQL" ]] || { echo "ERROR: Empty Flyway SQL file: $FLYWAY_SQL_FILE" >&2; exit 2; }
 
+# Reject any test-only environment variables or --verify-existing-db unless --ci-test-mode is explicitly passed (astra-R4-P1-3).
+while IFS= read -r _var; do
+  case "$_var" in
+    RESTORE_DRILL_DIRECT_MYSQL_*)
+      if [[ -n "${!_var:-}" && "$CI_TEST_MODE" != "true" ]]; then
+        echo "ERROR: Test-only environment variable '${_var}' requires explicit --ci-test-mode flag." >&2
+        exit 2
+      fi
+      ;;
+  esac
+done < <(compgen -e)
+if [[ "$VERIFY_EXISTING_DB" == "true" && "$CI_TEST_MODE" != "true" ]]; then
+  echo "ERROR: --verify-existing-db is CI/test-only and requires explicit --ci-test-mode flag." >&2
+  exit 2
+fi
+
 [[ "$DB_NAME" =~ ^[A-Za-z_][A-Za-z0-9_]{0,31}$ ]] || { echo "ERROR: Invalid db-name: $DB_NAME" >&2; exit 2; }
+if [[ -n "$EXPECTED_SOURCE_DB" && ! "$EXPECTED_SOURCE_DB" =~ ^[A-Za-z_][A-Za-z0-9_]{0,31}$ ]]; then
+  echo "ERROR: Invalid --expected-source-db: $EXPECTED_SOURCE_DB" >&2
+  exit 2
+fi
 [[ "$EXPECTED_FLYWAY_VERSION" =~ ^[0-9]+$ ]] || { echo "ERROR: Invalid --expected-flyway-version: $EXPECTED_FLYWAY_VERSION" >&2; exit 2; }
 [[ "$MIN_TABLES" =~ ^[0-9]+$ ]] || { echo "ERROR: Invalid --min-tables: $MIN_TABLES" >&2; exit 2; }
 
@@ -131,14 +157,12 @@ if [[ "$DIRECT_MYSQL_MODE" == "true" ]]; then
   if [[ -n "$DIRECT_META_FILE" ]]; then
     [[ -r "$DIRECT_META_FILE" ]] || { echo "ERROR: Unreadable --meta-file: $DIRECT_META_FILE" >&2; exit 2; }
     META_FILE="$DIRECT_META_FILE"
-    meta_ids="$(python3 - "$META_FILE" <<'INNER_PY'
-import json, sys
-m = json.loads(open(sys.argv[1], encoding="utf-8").read())
-print(f"{m.get('archive', '')}\t{m.get('sha256', '')}")
-INNER_PY
-)"
-    IFS=$'\t' read -r BACKUP_BASENAME ACTUAL_SHA <<< "$meta_ids"
+    BACKUP_BASENAME="direct-db:${DB_NAME}"
   else
+    if [[ "$REQUIRE_CONSISTENT_SNAPSHOT" == "true" ]]; then
+      echo "ERROR: --require-consistent-snapshot requires --meta-file in --verify-existing-db mode (cannot prove snapshot consistency without manifest)." >&2
+      exit 2
+    fi
     BACKUP_BASENAME="direct-db:${DB_NAME}"
   fi
 else
@@ -152,9 +176,15 @@ else
   }
 
   META_FILE="${BACKUP_FILE}.meta.json"
-  if [[ ! -r "$META_FILE" && "$ALLOW_LEGACY_NO_META" != "true" ]]; then
-    echo "ERROR: Missing required backup manifest: ${META_FILE} (pass --allow-legacy-no-meta only for legacy archives)." >&2
-    exit 1
+  if [[ ! -r "$META_FILE" ]]; then
+    if [[ "$REQUIRE_CONSISTENT_SNAPSHOT" == "true" ]]; then
+      echo "ERROR: --require-consistent-snapshot cannot be satisfied without a readable manifest (${META_FILE})." >&2
+      exit 1
+    fi
+    if [[ "$ALLOW_LEGACY_NO_META" != "true" ]]; then
+      echo "ERROR: Missing required backup manifest: ${META_FILE} (pass --allow-legacy-no-meta only for legacy archives)." >&2
+      exit 1
+    fi
   fi
 
   BACKUP_BASENAME="$(basename "$BACKUP_FILE")"
@@ -350,24 +380,30 @@ INNER_PY
 META_VERIFIED=false
 CATALOG_SNAPSHOT_CONSISTENT=false
 MANIFEST_VERSION_JSON="null"
-VERIFICATION_LEVEL="degraded_legacy_manifest"
-if [[ "$DIRECT_MYSQL_MODE" == "true" && -z "$META_FILE" ]]; then
-  VERIFICATION_LEVEL="direct_db_integrity_only"
+VERIFICATION_LEVEL="degraded_no_meta"
+if [[ "$DIRECT_MYSQL_MODE" == "true" ]]; then
+  VERIFICATION_LEVEL="db_only_no_meta"
 fi
 
 if [[ -n "$META_FILE" && -r "$META_FILE" ]]; then
   verify_result="$(ACTIVE_REL_ROW="$ACTIVE_REL_ROW" ACTIVE_REL_IS_NULL="$ACTIVE_REL_IS_NULL" ACTIVE_REL="$ACTIVE_REL" \
-    python3 - "$META_FILE" "$ACTUAL_SHA" "$BACKUP_BASENAME" "$FLYWAY_VER" "$TABLE_COUNT" "$CATALOG_REV" "$VENUES" "$OFFERS" "$POLICIES" "$POLICY_DIGEST" "$REQUIRE_CONSISTENT_SNAPSHOT" "$ALLOW_LEGACY_MANIFEST" <<'INNER_PY'
+    python3 - "$META_FILE" "$ACTUAL_SHA" "$BACKUP_BASENAME" "$FLYWAY_VER" "$TABLE_COUNT" "$CATALOG_REV" "$VENUES" "$OFFERS" "$POLICIES" "$POLICY_DIGEST" "$REQUIRE_CONSISTENT_SNAPSHOT" "$ALLOW_LEGACY_MANIFEST" "$DIRECT_MYSQL_MODE" "$DB_NAME" "$EXPECTED_SOURCE_DB" <<'INNER_PY'
 import json, os, re, sys
 
 (
     meta_path, actual_sha, base_name, fw, tables, rev,
     venues, offers, policies, policy_digest, req_consistent_str, allow_legacy_str,
-) = sys.argv[1:13]
+    direct_mode_str, target_db_name, expected_source_db,
+) = sys.argv[1:16]
 req_consistent = req_consistent_str == "true"
 allow_legacy = allow_legacy_str == "true"
+direct_mode = direct_mode_str == "true"
 active_is_null = os.environ["ACTIVE_REL_IS_NULL"] == "1"
 actual_active_rel = None if active_is_null else os.environ["ACTIVE_REL"]
+
+ARCHIVE_RE = re.compile(r"^[A-Za-z0-9._-]+\.sql\.gz\.(age|cms)$")
+SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+DB_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,31}$")
 
 def is_strict_int(v) -> bool:
     return isinstance(v, int) and not isinstance(v, bool)
@@ -376,10 +412,19 @@ meta = json.loads(open(meta_path, encoding="utf-8").read())
 if not isinstance(meta, dict):
     sys.exit("ERROR: Manifest root must be a JSON object")
 
-if meta.get("archive") != base_name:
-    sys.exit(f"ERROR: Manifest archive mismatch: {meta.get('archive')} != {base_name}")
-if str(meta.get("sha256", "")).lower() != actual_sha.lower():
-    sys.exit("ERROR: Manifest sha256 mismatch")
+# Always validate archive and sha256 types & strict formats even in direct mode (astra-R4-P2-9).
+meta_archive = meta.get("archive")
+if not isinstance(meta_archive, str) or not ARCHIVE_RE.match(meta_archive):
+    sys.exit(f"ERROR: Manifest archive must be a valid encrypted backup filename (got {meta_archive!r})")
+meta_sha = meta.get("sha256")
+if not isinstance(meta_sha, str) or not SHA256_RE.match(meta_sha):
+    sys.exit(f"ERROR: Manifest sha256 must be a 64-char hex digest (got {meta_sha!r})")
+
+if not direct_mode:
+    if meta_archive != base_name:
+        sys.exit(f"ERROR: Manifest archive mismatch: {meta_archive} != {base_name}")
+    if meta_sha.lower() != actual_sha.lower():
+        sys.exit("ERROR: Manifest sha256 mismatch")
 
 if meta.get("empty_db_mode") is True:
     sys.exit("ERROR: Backup manifest indicates empty_db_mode=true; cannot verify migrated database restore.")
@@ -393,6 +438,17 @@ elif is_strict_int(mver) and mver == 2:
     manifest_ver = 2
 else:
     sys.exit(f"ERROR: Unsupported manifest_version: {mver!r} (expected 2).")
+
+# Validate manifest database type, format, and expected identity (astra-R4-P2-10).
+if manifest_ver == 2 or "database" in meta:
+    meta_db = meta.get("database")
+    if not isinstance(meta_db, str) or not DB_IDENT_RE.match(meta_db):
+        sys.exit(f"ERROR: Manifest database must be a valid MySQL schema identifier string (got {meta_db!r})")
+    if direct_mode:
+        if meta_db != target_db_name:
+            sys.exit(f"ERROR: Manifest database mismatch in direct mode (manifest={meta_db!r}, target={target_db_name!r})")
+    if expected_source_db and meta_db != expected_source_db:
+        sys.exit(f"ERROR: Manifest database mismatch against --expected-source-db (manifest={meta_db!r}, expected={expected_source_db!r})")
 
 if manifest_ver == 2:
     required_v2 = (
@@ -464,7 +520,10 @@ else:
 if not consistent:
     if req_consistent:
         sys.exit("ERROR: Manifest reports catalog_snapshot_consistent=false and --require-consistent-snapshot was set.")
-    level = "degraded_legacy_manifest" if manifest_ver == 1 else "degraded_inconsistent_snapshot"
+    if direct_mode:
+        level = "db_only_legacy_manifest" if manifest_ver == 1 else "db_only_inconsistent_snapshot"
+    else:
+        level = "degraded_legacy_manifest" if manifest_ver == 1 else "degraded_inconsistent_snapshot"
     print(f"false\t{manifest_ver}\t{level}")
     sys.exit(0)
 
@@ -530,7 +589,10 @@ if mismatches:
     print(f"ERROR: Restored DB state does not match backup manifest: {mismatches}", file=sys.stderr)
     sys.exit(1)
 
-level = "full" if manifest_ver == 2 else "degraded_legacy_manifest"
+if direct_mode:
+    level = "db_only" if manifest_ver == 2 else "db_only_legacy_manifest"
+else:
+    level = "full" if manifest_ver == 2 else "degraded_legacy_manifest"
 print(f"true\t{manifest_ver}\t{level}")
 INNER_PY
 )"
@@ -561,6 +623,15 @@ fi
 
 REVOKED_SESSIONS="$(mysql_q "SELECT COUNT(*) FROM auth_session WHERE revoked_at IS NOT NULL;")"
 ACTIVE_SESSIONS="$(mysql_q "SELECT COUNT(*) FROM auth_session WHERE revoked_at IS NULL;")"
+
+if [[ "$REQUIRE_CONSISTENT_SNAPSHOT" == "true" && "$CATALOG_SNAPSHOT_CONSISTENT" != "true" ]]; then
+  echo "ERROR: --require-consistent-snapshot was set, but catalog_snapshot_consistent is '${CATALOG_SNAPSHOT_CONSISTENT}'." >&2
+  exit 1
+fi
+if [[ "$DIRECT_MYSQL_MODE" == "true" && "$VERIFICATION_LEVEL" == "full" ]]; then
+  echo "ERROR: Direct DB verification mode must never emit verification_level='full'." >&2
+  exit 1
+fi
 
 END_TS="$(date +%s)"
 RTO_SECONDS=$(( END_TS - START_TS ))

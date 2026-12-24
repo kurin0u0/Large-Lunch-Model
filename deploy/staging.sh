@@ -25,15 +25,22 @@ umask 077
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 ENV_FILE_TOOL="$REPO_ROOT/scripts/ops/env_file.py"
+BACKUP_CONFIG_SH="$REPO_ROOT/scripts/ops/backup_config.sh"
+VERIFY_BACKUP_PY="$REPO_ROOT/scripts/backup/verify_backup_artifact.py"
 FLYWAY_SQL_FILE="$SCRIPT_DIR/sql/flyway-latest-version.sql"
 VERIFY_GRANTS_PY="$SCRIPT_DIR/verify_db_grants.py"
 RELEASE_MANAGER="$SCRIPT_DIR/release_manager.py"
 STAGING_RUNTIME="$SCRIPT_DIR/staging_runtime.sh"
 cd "$SCRIPT_DIR"
 
-for req_helper in "$ENV_FILE_TOOL" "$FLYWAY_SQL_FILE" "$VERIFY_GRANTS_PY" "$RELEASE_MANAGER" "$STAGING_RUNTIME"; do
+for req_helper in "$ENV_FILE_TOOL" "$BACKUP_CONFIG_SH" "$VERIFY_BACKUP_PY" "$FLYWAY_SQL_FILE" "$VERIFY_GRANTS_PY" "$RELEASE_MANAGER" "$STAGING_RUNTIME"; do
   [[ -r "$req_helper" ]] || { echo "ERROR: Missing required deployment helper: $req_helper" >&2; exit 2; }
 done
+
+# Reject any test-only environment variables before ANY Docker or backup operation (astra-R4-P1-3).
+# shellcheck source=deploy/staging_runtime.sh
+source "$STAGING_RUNTIME"
+reject_staging_test_env_vars || exit 2
 
 validate_image_refs() {
   : "${API_IMAGE:?}" "${AI_IMAGE:?}" "${WEB_IMAGE:?}"
@@ -273,8 +280,6 @@ PREV_RELEASE_DIR="$(python3 "$RELEASE_MANAGER" preflight --staging-dir "$root/st
 # Stage candidate release in an immutable release directory BEFORE touching anything in $CURRENT_LINK.
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 CANDIDATE_DIR="$(mktemp -d "$RELEASES_DIR/rel-${STAMP}.XXXXXXXX")"
-# shellcheck source=deploy/staging_runtime.sh
-source "$STAGING_RUNTIME"
 DEPLOY_LOG_FILE="$root/logs/deploy-rollback.log"
 PROMOTED=false
 ROLLOUT_STARTED=false
@@ -328,6 +333,15 @@ pre_flyway="$(FW_SQL="${FLYWAY_VERSION_SQL};" TARGET_DB="$mysql_db" "${cand_stac
 echo "Pre-migration Flyway version: ${pre_flyway}"
 
 # Encrypted, checksum-verified pre-deploy backup targeting verified DB_NAME (never touches scheduled backup status).
+# Generates a unique per-run ID and independently verifies latest-pre-success.json, archive, .sha256, and .meta.json
+# before allowing Flyway migration to proceed (astra-R4-P1-3).
+PRE_BACKUP_RUN_ID="$(python3 -c 'import secrets; print("pre-" + secrets.token_hex(16))')"
+PRE_BACKUP_DIR="$(
+  # shellcheck source=scripts/ops/backup_config.sh
+  source "$BACKUP_CONFIG_SH"
+  resolve_backup_config "$ENV_FILE_TOOL" "$root" "$LUNCH_ENV_DIR"
+  printf '%s\n' "$BACKUP_DIR"
+)"
 LUNCH_ROOT="$root" \
 LUNCH_ENV_DIR="$LUNCH_ENV_DIR" \
 LUNCH_COMPOSE_PROJECT="$COMPOSE_PROJECT" \
@@ -336,7 +350,13 @@ LUNCH_DB_OPS_LOCK="$DB_OPS_LOCK_FILE" \
 EXPECTED_BACKUP_DB_NAME="$mysql_db" \
 BACKUP_PREFIX="pre" \
 BACKUP_SKIP_R2="${PRE_DEPLOY_SKIP_R2:-true}" \
-  bash "$REPO_ROOT/scripts/backup/backup-mysql.sh"
+  bash "$REPO_ROOT/scripts/backup/backup-mysql.sh" --run-id "$PRE_BACKUP_RUN_ID"
+
+python3 "$VERIFY_BACKUP_PY" \
+  --backup-dir "$PRE_BACKUP_DIR" \
+  --status-file "$PRE_BACKUP_DIR/latest-pre-success.json" \
+  --expected-run-id "$PRE_BACKUP_RUN_ID" \
+  --expected-db "$mysql_db"
 
 # Run one-shot Flyway migration under shared DB ops lock so scheduled backups cannot collide with DDL.
 # Verify post-connect SELECT DATABASE() via migration credentials before running Flyway.

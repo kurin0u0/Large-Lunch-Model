@@ -18,10 +18,46 @@
 set -euo pipefail
 umask 077
 
+CI_TEST_MODE=false
+BACKUP_RUN_ID="${BACKUP_RUN_ID:-}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --ci-test-mode) CI_TEST_MODE=true; shift ;;
+    --run-id) BACKUP_RUN_ID="$2"; shift 2 ;;
+    -h|--help)
+      cat <<'EOF'
+Usage: scripts/backup/backup-mysql.sh [--run-id <id>] [--ci-test-mode]
+  --run-id <id>     Optional run identifier recorded in latest-*-success.json and .meta.json
+  --ci-test-mode    CI/test-only: explicitly authorize BACKUP_TEST_* and BACKUP_DIRECT_MYSQL_* switches
+EOF
+      exit 0
+      ;;
+    *) echo "ERROR: Unknown option: $1" >&2; exit 2 ;;
+  esac
+done
+
+# Reject any test-only environment variables unless --ci-test-mode is explicitly passed (astra-R4-P1-3).
+while IFS= read -r _var; do
+  case "$_var" in
+    BACKUP_TEST_*|BACKUP_DIRECT_MYSQL_*)
+      if [[ -n "${!_var:-}" && "$CI_TEST_MODE" != "true" ]]; then
+        echo "ERROR: Test-only environment variable '${_var}' requires explicit --ci-test-mode flag." >&2
+        exit 2
+      fi
+      ;;
+  esac
+done < <(compgen -e)
+
+if [[ -n "$BACKUP_RUN_ID" && ! "$BACKUP_RUN_ID" =~ ^[A-Za-z0-9._-]{8,128}$ ]]; then
+  echo "ERROR: Invalid --run-id format." >&2
+  exit 2
+fi
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 ENV_FILE_TOOL="${ENV_FILE_TOOL:-$REPO_ROOT/scripts/ops/env_file.py}"
-FLYWAY_SQL_FILE="${FLYWAY_VERSION_SQL_FILE:-$REPO_ROOT/deploy/sql/flyway-latest-version.sql}"
+BACKUP_CONFIG_SH="$REPO_ROOT/scripts/ops/backup_config.sh"
+FLYWAY_SQL_FILE="$REPO_ROOT/deploy/sql/flyway-latest-version.sql"
 RELEASE_MANAGER="$REPO_ROOT/deploy/release_manager.py"
 
 # Initialize ONLY state needed by the early EXIT trap before loading backup.env.
@@ -50,9 +86,9 @@ write_status_file() {
   target_dir="$(dirname "$target")"
   mkdir -p "$target_dir"
   tmp="$(mktemp "$target_dir/.status.XXXXXXXX")"
-  python3 - "$tmp" "$status" "$EPOCH" "$BACKUP_PREFIX" "$archive_base" "$r2_cfg" "$r2_flag" "$stage_val" <<'INNER_PY'
+  python3 - "$tmp" "$status" "$EPOCH" "$BACKUP_PREFIX" "$archive_base" "$r2_cfg" "$r2_flag" "$stage_val" "$BACKUP_RUN_ID" <<'INNER_PY'
 import datetime, json, sys
-out_path, status, epoch, prefix, archive_base, r2_cfg, r2_flag, stage_val = sys.argv[1:9]
+out_path, status, epoch, prefix, archive_base, r2_cfg, r2_flag, stage_val, run_id = sys.argv[1:10]
 payload = {
     "status": status,
     "ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -63,6 +99,8 @@ payload = {
     "r2_uploaded": r2_flag == "true",
     "stage": stage_val,
 }
+if run_id:
+    payload["run_id"] = run_id
 with open(out_path, "w", encoding="utf-8") as fh:
     json.dump(payload, fh, separators=(",", ":"))
     fh.write("\n")
@@ -74,6 +112,7 @@ INNER_PY
 record_status() {
   local status="$1" archive_base="$2"
   local status_dir="${BACKUP_DIR:-$LUNCH_ROOT/backups}"
+  [[ "$status_dir" == /* ]] || status_dir="$LUNCH_ROOT/backups"
   if [[ "$BACKUP_PREFIX" == "mysql" ]]; then
     write_status_file "$status_dir/latest-scheduled-status.json" "$status" "$archive_base" "$R2_CONFIGURED" "$R2_UPLOADED" "$STAGE"
     write_status_file "$status_dir/latest-status.json" "$status" "$archive_base" "$R2_CONFIGURED" "$R2_UPLOADED" "$STAGE"
@@ -95,6 +134,7 @@ cleanup() {
     exec 7>&- 2>/dev/null || true
   fi
   local status_dir="${BACKUP_DIR:-$LUNCH_ROOT/backups}"
+  [[ "$status_dir" == /* ]] || status_dir="$LUNCH_ROOT/backups"
   if [[ "$SUCCESS" != "true" && -n "$status_dir" && "$BACKUP_PREFIX" =~ ^[a-z0-9-]+$ ]]; then
     if mkdir -p "$status_dir" 2>/dev/null; then
       local archive_base="none"
@@ -110,6 +150,9 @@ trap cleanup EXIT
 [[ -r "$ENV_FILE_TOOL" ]] || { echo "ERROR: Missing readable env parser: $ENV_FILE_TOOL" >&2; exit 2; }
 [[ -r "$FLYWAY_SQL_FILE" ]] || { echo "ERROR: Missing readable Flyway SQL file: $FLYWAY_SQL_FILE" >&2; exit 2; }
 [[ -r "$RELEASE_MANAGER" ]] || { echo "ERROR: Missing readable release manager: $RELEASE_MANAGER" >&2; exit 2; }
+[[ -r "$BACKUP_CONFIG_SH" ]] || { echo "ERROR: Missing readable backup config helper: $BACKUP_CONFIG_SH" >&2; exit 2; }
+# shellcheck source=scripts/ops/backup_config.sh
+source "$BACKUP_CONFIG_SH"
 
 stat_mode() {
   stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"
@@ -152,37 +195,11 @@ read_env_val() {
   python3 "$ENV_FILE_TOOL" get "$file" "$key"
 }
 
-# Safe allowlist parser for backup.env (strict env_file.py syntax + allowlist; process env takes precedence over file).
-BACKUP_ENV_ALLOWLIST="BACKUP_CRYPTO,BACKUP_PUBLIC_KEY,BACKUP_DIR,LOCAL_RETENTION_DAYS,R2_REMOTE,R2_RETENTION_DAYS"
-load_backup_env() {
-  local file="$1"
-  check_env_perms "$file"
-  local dump line key val
-  dump="$(python3 "$ENV_FILE_TOOL" dump-allowlist --allow-keys "$BACKUP_ENV_ALLOWLIST" "$file")"
-  while IFS= read -r line || [[ -n "$line" ]]; do
-    [[ -z "$line" ]] && continue
-    key="${line%%=*}"
-    val="${line#*=}"
-    if [[ -z "${!key:-}" ]]; then
-      export "${key}=${val}"
-    fi
-  done <<< "$dump"
-}
-
 STAGE="load_config"
 [[ "$BACKUP_PREFIX" =~ ^[a-z0-9-]+$ ]] || { echo "ERROR: Invalid BACKUP_PREFIX: $BACKUP_PREFIX" >&2; exit 2; }
 
-if [[ -z "${BACKUP_SKIP_ENV_FILE:-}" && -e "$LUNCH_ENV_DIR/backup.env" ]]; then
-  load_backup_env "$LUNCH_ENV_DIR/backup.env"
-fi
-
-# Apply defaults ONLY AFTER loading backup.env so precedence is strictly: process env > backup.env > defaults.
-BACKUP_DIR="${BACKUP_DIR:-$LUNCH_ROOT/backups}"
-BACKUP_CRYPTO="${BACKUP_CRYPTO:-openssl-cms}"
-BACKUP_PUBLIC_KEY="${BACKUP_PUBLIC_KEY:-}"
-LOCAL_RETENTION_DAYS="${LOCAL_RETENTION_DAYS:-3}"
-R2_REMOTE="${R2_REMOTE:-}"
-R2_RETENTION_DAYS="${R2_RETENTION_DAYS:-7}"
+# Shared precedence (process env > backup.env > defaults) + strict absolute BACKUP_DIR check (astra-R4-P2-7, P2-8).
+resolve_backup_config "$ENV_FILE_TOOL" "$LUNCH_ROOT" "$LUNCH_ENV_DIR"
 BACKUP_SKIP_R2="${BACKUP_SKIP_R2:-false}"
 BACKUP_ALLOW_ROOT_FALLBACK="${BACKUP_ALLOW_ROOT_FALLBACK:-false}"
 BACKUP_ALLOW_EMPTY_DB="${BACKUP_ALLOW_EMPTY_DB:-false}"
@@ -344,9 +361,9 @@ INNER_PY
 
 write_manifest_v2() {
   local out_path="$1" base_name="$2" sha_hex="$3" consistent_flag="$4" pre_snap="$5" post_snap="$6"
-  PRE_SNAP="$pre_snap" POST_SNAP="$post_snap" python3 - "$out_path" "$base_name" "$sha_hex" "$consistent_flag" <<'INNER_PY'
+  PRE_SNAP="$pre_snap" POST_SNAP="$post_snap" python3 - "$out_path" "$base_name" "$sha_hex" "$consistent_flag" "$BACKUP_RUN_ID" <<'INNER_PY'
 import json, os, sys
-out_path, base, sha, consistent_str = sys.argv[1:5]
+out_path, base, sha, consistent_str, run_id = sys.argv[1:6]
 pre = json.loads(os.environ["PRE_SNAP"])
 post = json.loads(os.environ["POST_SNAP"])
 consistent = consistent_str == "true"
@@ -366,6 +383,8 @@ doc = {
     "stable_counts": post["stable_counts"],
     "observed_counts": post["observed_counts"],
 }
+if run_id:
+    doc["run_id"] = run_id
 if not consistent:
     doc["pre_dump_active_release_id"] = pre["active_release_id"]
     doc["pre_dump_catalog_revision"] = pre["catalog_revision"]
@@ -590,9 +609,9 @@ HASH="$(python3 -c 'import hashlib, sys; h = hashlib.sha256(); f = open(sys.argv
 printf '%s  %s\n' "$HASH" "$BASE" > "$SHA_PART"
 
 if [[ "$EFFECTIVE_EMPTY_DB_MODE" == "true" ]]; then
-  python3 - "$META_PART" "$BASE" "$HASH" "$ACTUAL_DB" <<'INNER_PY'
+  python3 - "$META_PART" "$BASE" "$HASH" "$ACTUAL_DB" "$BACKUP_RUN_ID" <<'INNER_PY'
 import json, sys
-out_path, base, sha, db = sys.argv[1:5]
+out_path, base, sha, db, run_id = sys.argv[1:6]
 doc = {
     "manifest_version": 2,
     "archive": base,
@@ -601,6 +620,8 @@ doc = {
     "empty_db_mode": True,
     "catalog_snapshot_consistent": False,
 }
+if run_id:
+    doc["run_id"] = run_id
 with open(out_path, "w", encoding="utf-8") as fh:
     json.dump(doc, fh, separators=(",", ":"))
     fh.write("\n")

@@ -7,8 +7,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 ENV_FILE_TOOL="${ENV_FILE_TOOL:-$REPO_ROOT/scripts/ops/env_file.py}"
+BACKUP_CONFIG_SH="$REPO_ROOT/scripts/ops/backup_config.sh"
 RELEASE_MANAGER="$REPO_ROOT/deploy/release_manager.py"
 [[ -r "$RELEASE_MANAGER" ]] || { echo "ERROR: Missing readable release manager: $RELEASE_MANAGER" >&2; exit 2; }
+[[ -r "$BACKUP_CONFIG_SH" ]] || { echo "ERROR: Missing readable backup config helper: $BACKUP_CONFIG_SH" >&2; exit 2; }
+# shellcheck source=scripts/ops/backup_config.sh
+source "$BACKUP_CONFIG_SH"
 
 LUNCH_ROOT="${LUNCH_ROOT:-/opt/large-lunch}"
 LUNCH_ENV_DIR="${LUNCH_ENV_DIR:-$LUNCH_ROOT/env}"
@@ -19,7 +23,6 @@ else
   COMPOSE_FILE="$LUNCH_COMPOSE_FILE"
 fi
 COMPOSE_EXTRA_FILE="${LUNCH_COMPOSE_EXTRA_FILE:-}"
-BACKUP_DIR="${BACKUP_DIR:-$LUNCH_ROOT/backups}"
 MAX_DISK_USED_PCT="${MAX_DISK_USED_PCT:-80}"
 MAX_BACKUP_AGE_HOURS="${MAX_BACKUP_AGE_HOURS:-26}"
 MAX_DEPLOY_IN_PROGRESS_MINUTES="${MAX_DEPLOY_IN_PROGRESS_MINUTES:-30}"
@@ -145,14 +148,13 @@ fi
 # 4. Verified scheduled encrypted backup freshness, last-run status, filename-bound SHA-256, and R2 upload status
 LATEST_BACKUP_AGE_HOURS=-1
 if [[ "$SKIP_BACKUP_CHECK" != "true" ]]; then
+  # Load BACKUP_DIR and R2_REMOTE with identical precedence (process env > backup.env > defaults) and absolute-path check (astra-R4-P2-7, P2-8).
+  resolve_backup_config "$ENV_FILE_TOOL" "$LUNCH_ROOT" "$LUNCH_ENV_DIR"
   r2_required=false
   if [[ "$REQUIRE_R2_UPLOAD" == "true" ]]; then
     r2_required=true
-  elif [[ -z "$REQUIRE_R2_UPLOAD" && -s "$LUNCH_ENV_DIR/backup.env" ]] && check_env_perms "$LUNCH_ENV_DIR/backup.env"; then
-    r2_cfg_val="$(read_env_val "$LUNCH_ENV_DIR/backup.env" R2_REMOTE 2>/dev/null || true)"
-    if [[ -n "$r2_cfg_val" ]]; then
-      r2_required=true
-    fi
+  elif [[ -z "$REQUIRE_R2_UPLOAD" && -n "${R2_REMOTE:-}" ]]; then
+    r2_required=true
   fi
 
   # Prefer dedicated scheduled backup markers (pre-deploy backups never overwrite these).
