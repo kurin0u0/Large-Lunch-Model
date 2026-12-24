@@ -550,7 +550,7 @@ if [[ -n "$REPLAY_SQL" ]]; then
     < "$REPLAY_SQL"
   REPLAY_APPLIED=true
   verify_out="$(docker exec -i "$CONTAINER" sh -ec \
-    'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot --default-character-set=utf8mb4 "$MYSQL_DATABASE"' \
+    'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot --default-character-set=utf8mb4 -N -B "$MYSQL_DATABASE"' \
     < "$REPLAY_VERIFY_SQL")"
   if [[ "$verify_out" != "OK" && "$verify_out" != "1" ]]; then
     echo "ERROR: Post-replay verification assertion failed (got: '$verify_out')" >&2

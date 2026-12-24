@@ -19,6 +19,7 @@ Verifies invariants that `docker compose config --quiet` alone cannot prove:
   9. Unit tests for deploy/release_manager.py (all 5 failure/promotion/rollback/consecutive-failure scenarios + preflight).
  10. Unit tests for deploy/verify_db_grants.py (exact CURRENT_USER(), column grants, roles, dynamic privilege grantable).
  11. Config precedence regression tests for scripts/backup/backup-mysql.sh (BACKUP_TEST_PRINT_EFFECTIVE_CONFIG=true).
+ 12. Static safety assertions for scripts/backup/restore-drill.sh (REPLAY_VERIFY_SQL mysql command passes -N / --skip-column-names).
 """
 
 from __future__ import annotations
@@ -480,6 +481,35 @@ def check_init_db_users_safety() -> list[str]:
         if not re.search(pattern, non_comment):
             errors.append(
                 f"deploy/init-db-users.sh must pass -r (--raw) when reading {table_name} into {var_name}"
+            )
+    return errors
+
+
+def check_restore_drill_safety(script_path: Path | None = None) -> list[str]:
+    """Static regression assertions for scripts/backup/restore-drill.sh (opus-R6-6)."""
+    errors: list[str] = []
+    p = script_path or (ROOT / "scripts/backup/restore-drill.sh")
+    text = p.read_text(encoding="utf-8")
+    non_comment = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
+    logical_lines = re.sub(r"\\\r?\n[ \t]*", " ", non_comment).splitlines()
+
+    verify_lines = [
+        ln
+        for ln in logical_lines
+        if re.search(r"\bmysql\b", ln) and re.search(r"\bREPLAY_VERIFY_SQL\b", ln)
+    ]
+    if not verify_lines:
+        errors.append(f"{p.name} must contain a mysql command reading REPLAY_VERIFY_SQL")
+        return errors
+
+    skip_col_re = re.compile(r"(?:^|\s)(?:-[Br]*N[Br]*|--skip-column-names)(?=\s|['\"]|$)")
+    for ln in verify_lines:
+        m = re.search(r"\bmysql\b([^<|;]*)", ln)
+        mysql_args = m.group(1) if m else ""
+        if not skip_col_re.search(mysql_args):
+            errors.append(
+                f"{p.name}: mysql command reading REPLAY_VERIFY_SQL must pass -N (or --skip-column-names) "
+                "so column headers do not break post-replay assertions"
             )
     return errors
 
@@ -973,6 +1003,7 @@ def main() -> int:
     checks["db-app-grants.json vs migrations"] = check_db_app_grants(args.live_tables_file)
     checks["flyway version query single-source"] = check_flyway_version_queries()
     checks["init-db-users.sh & staging.sh safety"] = check_init_db_users_safety()
+    checks["restore-drill.sh safety"] = check_restore_drill_safety()
     checks["validate_staging_env & env_file tests"] = check_staging_env_validator_tests()
     checks["verify_db_grants.py unit tests"] = check_verify_db_grants_tests()
     checks["release_manager.py 5-scenario tests"] = check_release_manager_tests()
