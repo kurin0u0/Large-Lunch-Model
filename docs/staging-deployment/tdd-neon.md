@@ -6,7 +6,7 @@
 
 | 层 | 入口 | 覆盖风险 |
 | --- | --- | --- |
-| 静态与结构化契约 | `bash -n`、`py_compile`、`docker compose config`、`scripts/ops/check-staging-config.py`、`tools/docs/check_workflow_docs.py`、`nginx -t` | Shell/Python 语法错误、Compose 误开端口或退回浮动标签、Redis argv 密码或 `maxmemory` 超限、`nginx.conf` 与 `nginx.local.conf` 漂移、文档断链 |
+| 静态与结构化契约 | `bash -n`、`py_compile`、`docker compose config`、`scripts/ops/check-staging-config.py`、`tools/docs/check_workflow_docs.py`、`nginx -t`、CI `mysql-migrations` 版本查询 | Shell/Python 语法错误、Compose 误开端口或退回浮动标签、Redis argv 密码或 `maxmemory` 超限、`nginx.conf` 与 `nginx.local.conf` 漂移、迁移新表漏入 `deploy/db-app-grants.json`、Flyway 版本查询误用 `MAX(version)`、文档断链 |
 | 构建守卫（负向） | `docker build apps/web`（缺 site key）+ 无挂载 `nginx -t` | ADR 0020 生产构建守卫被绕过、独立运行 web 镜像缺 `/healthz` 导致 unhealthy |
 | 安全权限（正负向） | `deploy/init-db-users.sh`（`pre-migrate` / `post-migrate` 幂等重跑） | 非 TLS 连接未被拒、库名 `_` 通配符越权跨 schema、应用账号读写 `flyway_schema_history` 或删改审计表、命令行 argv 暴露密码 |
 | 真后端全栈 E2E（`APP_ENV=local`） | `scripts/verify-fullstack.sh` + `scripts/fullstack-e2e.py` | SPA/CSP 丢失、扩展名路径绕过 404、调用方 `X-Request-Id` 误进公共缓存、停 Redis 时有效会话误拒或注销会话复活、多设备密码重置漏撤、SSE 被代理缓冲或断线未取消、413 `biz_code`/CORS 失配、stderr 或失败输出泄密 |
@@ -23,10 +23,10 @@
 | 大小写或扩展名变体绕过 Nginx 404 屏蔽 | 访问 `/INTERNAL/v1/agents`、`/Actuator/health`、`/swagger-ui.html`、`/Swagger-UI.html`、`/v3/api-docs.yaml`、`/V3/API-DOCS.YAML`、`/v3/api-docs.json`、`/doc.html`、`/mockServiceWorker.js` 全部返回 `404` | `fullstack-e2e.py` `[1/6]` + `staging.sh` smoke |
 | 公开目录 GET 丢失调用方 `X-Request-Id` 或破坏条件缓存 | 不带 ID 时返回弱 `ETag` 与 `304`；带 `X-Request-Id` 时透传并断言 `Cache-Control: private, no-store` 且无公共 `ETag` | `fullstack-e2e.py` `[2/6]` |
 | Redis 宕机破坏有效会话或复活已注销 Token；密码重置仅撤销单设备 | 停 Redis 期间有效会话返回 `200`、已退出会话返回 `401 SESSION_REVOKED`；密码重置后多条独立 family 会话全部立即 `401` | `fullstack-e2e.py` `[3/6]` |
-| 超大 AI 请求两层 413 契约与 CORS 不一致 | 33 KiB 命中 Java（`"32 KiB limit"`）、45 KiB 命中 Nginx（`"Request body too large"`），均断言 `413`、`biz_code=A0100`、`timestamp`、`X-Request-Id` 一致及允许 Origin 的 CORS 头（非法 Origin 无 ACAO） | `fullstack-e2e.py` `[4/6]` |
+| 超大 AI 请求两层 413 契约与 CORS 不一致 | 33 KiB 命中 Java（`"32 KiB limit"`）、45 KiB 命中 Nginx（`"Request body too large"`），均传入调用方 `X-Request-Id` 并断言 `413`、`biz_code=A0100`、UTC `timestamp`、响应头与响应体 `request_id` 等于调用方 ID 及允许 Origin 的 CORS 头（非法 Origin 无 ACAO 且自动生成匹配 `request_id`） | `fullstack-e2e.py` `[4/6]` |
 | Nginx 缓冲 SSE 或断线未取消；空候选误扣额度 | `AI_MOCK_DELAY_MS=1500` 下逐行读取断言首条 `status` 提前到达；终态前主动断开并 GET 校验终态；空候选断言 `items=[]`、`emptyReason=NO_CANDIDATES`、`done.state=COMPLETED` 且零扣费 | `fullstack-e2e.py` `[4/6]` |
 | 访问日志、错误日志或测试失败输出泄露凭证 | 413 请求注入 canary 秘密，扫描 `web` 全部 stdout+stderr 日志零泄露；E2E 不打印原始 `Set-Cookie`；`verify-fullstack.sh` 失败日志先脱敏 | `fullstack-e2e.py` `[5/6]` + `verify-fullstack.sh` |
-| 备份使用 root、缺校验或恢复重放未生效 | 离线生成密钥 → `llm_backup` 加密备份 + `.sha256` + `.meta.json` + `latest-success.json` → `--network none` + `--tmpfs /var/lib/mysql` 恢复 → 断言 V12 / ≥ 53 表 / `.meta.json` 行数全一致 / 选择性重放撤销一条会话且保留另一条会话并撤销 `UBER_EATS` | `verify-fullstack.sh` 步骤 9 |
+| 备份使用 root、缺校验、Flyway 版本错配或在线写入导致 manifest 误报 | 离线生成密钥 → `llm_backup` 加密备份 + `.sha256` + `.meta.json` + `latest-success.json` → `--network none` + `--tmpfs /var/lib/mysql` 恢复 → 统一 `installed_rank DESC` 断言 V12 / ≥ 53 表 / 仅精确比对 `.meta.json` 稳定字段（`observed_counts` 不阻塞恢复）/ 选择性重放撤销一条会话且保留另一条会话并撤销 `UBER_EATS` | `verify-fullstack.sh` 步骤 9 + CI `mysql-migrations` |
 | 备份失败被旧文件掩盖或超时 `PENDING` 漏报 | `llm_monitor` 正常路径 `OK`；`MAX_DISK_USED_PCT=1` 触发 `disk_usage_high`；伪造 `latest-status.json=failed` 触发 `backup_last_run_failed`；SQL 对齐 `PENDING`/`ADMITTED`/`RUNNING` + `<= UTC_TIMESTAMP(6)` | `verify-fullstack.sh` 步骤 10 |
 
 ## 3. 运行结果
@@ -52,7 +52,7 @@ bash -n deploy/*.sh scripts/*.sh scripts/*/*.sh             # 全部 9 个脚本
 python3 -m py_compile scripts/fullstack-e2e.py scripts/ops/check-staging-config.py  # 通过
 docker compose -f deploy/compose.staging.yaml --profile migration --profile tunnel config --no-env-resolution --quiet  # 通过
 docker compose -f compose.yaml -f compose.fullstack.local.yaml config --no-env-resolution --quiet                      # 通过
-python3 scripts/ops/check-staging-config.py                 # compose / memory profiles / nginx parity 全通过
+python3 scripts/ops/check-staging-config.py                 # compose / memory profiles / nginx parity / db-app-grants / flyway query 5 项全通过
 python3 tools/docs/check_workflow_docs.py                   # 链接、流程图、模板全通过
 ```
 

@@ -31,11 +31,11 @@ Maven Enforcer 在 validate 阶段要求 JDK 21。可用 `./mvnw -v` 核对实�
 
 ## 云端 CI
 
-[ci.yml](../../.github/workflows/ci.yml) 在 PR 到 main、push 到 main 或手动运行时触发。六个 job 分别负责仓库卫生（含全部 shell/python 语法）、enrichment、MySQL 迁移、FastAPI 质量与测试、Java 构建及多实例验收（含 `deploy/compose.staging.yaml` 与 `scripts/ops/check-staging-config.py` 结构化校验）、前端质量与构建守卫（含 `apps/web/Dockerfile` 独立及挂载 `deploy/nginx*.conf` 的 `nginx -t` 校验）。云端没有真实 SQLite，依赖本机数据的 invariants 自动跳过；不使用真实菜单、生产凭证或收费 provider。
+[ci.yml](../../.github/workflows/ci.yml) 在 PR 到 main、push 到 main 或手动运行时触发。六个 job 分别负责仓库卫生（含全部 shell/python 语法）、enrichment、MySQL 迁移（含 `flyway_schema_history` 最新版本查询断言与 `scripts/ops/check-staging-config.py` 迁移表授权覆盖校验）、FastAPI 质量与测试、Java 构建及多实例验收（含 `deploy/compose.staging.yaml` 与 `scripts/ops/check-staging-config.py` 结构化校验）、前端质量与构建守卫（含 `apps/web/Dockerfile` 独立及挂载 `deploy/nginx*.conf` 的 `nginx -t` 校验）。云端没有真实 SQLite，依赖本机数据的 invariants 自动跳过；不使用真实菜单、生产凭证或收费 provider。
 
 ## Staging 一次性准备（分两阶段）
 
-[deploy.yml](../../.github/workflows/deploy.yml) 仅支持在 `main` 手动触发，需要受保护的 `staging` environment（限 `main` 且由 Owner 人工审批）。**注意：公开仓库且无 Organization runner group 隔离时，在 Owner 拍板部署执行通道（见 [ADR 0026](../adr/0026-asymmetric-streaming-backup-and-two-phase-rollout-neon.md) 三方案：GitHub 托管 job + 受限 SSH `command=` / 仓库改私有 / JIT runner + 外部 PR 审批）之前，禁止向公开仓库注册自托管 Runner，也不要触发远程发布。**
+[deploy.yml](../../.github/workflows/deploy.yml) 仅支持在 `main` 手动触发，需要受保护的 `staging` environment（限 `main` 且由 Owner 人工审批）。**注意（Owner 2026-12-25 已拍板，见 [ADR 0026](../adr/0026-asymmetric-streaming-backup-and-two-phase-rollout-neon.md)）：公开仓库严禁注册自托管 Runner；第二阶段将把 `deploy` job 改造为「GitHub 托管 job + 受限 SSH 密钥部署」（主机 `authorized_keys` 强制 `command=` 加 `no-port-forwarding` 等限制，私钥存 `staging` environment secret），该通道改造列入第二阶段单，由第二阶段运维负责人 Gemini（`-neon`）落实。**
 
 ### Phase 1：VPS 宿主机准备（零 Cloudflare 依赖）
 
@@ -53,12 +53,13 @@ Maven Enforcer 在 validate 阶段要求 JDK 21。可用 `./mvnw -v` 核对实�
    - 创建专用非 root 部署账号（锁定密码、无 sudo、加入 `docker` 组）、`/opt/large-lunch/{env,staging,backups,keys,logs}` 与 `large-lunch-edge` 网络，并校验属主与 `700`/`600` 权限；
    - 生成互异高熵凭证（含 `backup-db.env`、`monitor-db.env`），校验跨文件一致性；`api.env` 中 Phase 2 字段保持留空以确保 `AuthSettings.java` 与 `deploy/staging.sh` 均 fail closed；
    - 按 `--memory-profile` 从 `deploy/profiles/` 安装 `host.env`，并可选安装每日定时加密备份 cron。
-3. **安装配置文件、启动数据库与 Redis，并执行迁移前账号初始化**：
+3. **安装配置文件、启动数据库与 Redis，并执行迁移前账号初始化（仅限全新空库）**：
    先安装 `deploy/compose.staging.yaml`、`deploy/nginx.conf`、`apps/web/deploy/security-headers.conf` 到 `/opt/large-lunch/staging/`，启动 `mysql` 与 `redis`，执行 `--phase pre-migrate`（创建目标库、`llm_migrator`、`llm_backup` 及零表权限的 `llm_app`/`llm_monitor` 壳账号，转义库名 `_` 通配符且全部强制 `REQUIRE SSL`）：
    ```sh
    API_IMAGE=local/api AI_IMAGE=local/ai WEB_IMAGE=local/web      docker compose -p large-lunch-staging -f /opt/large-lunch/staging/compose.staging.yaml up -d --wait mysql redis
    bash deploy/init-db-users.sh --phase pre-migrate
    ```
+   **注意**：`--phase pre-migrate` 仅用于 Flyway 尚未建表的空库。若目标库已存在 `flyway_schema_history` 或业务表，`init-db-users.sh --phase pre-migrate` 会直接拒绝执行（退出 1）且**不会撤销**线上 `llm_app` 已有权限；在已迁移库上同步权限请直接执行第 5 步 `--phase post-migrate`（或 `--phase auto`）。
 4. **使用已验证 API 镜像执行一次性 Flyway 迁移并核对版本**：
    ```sh
    API_IMAGE=<verified-api-image> AI_IMAGE=placeholder/ai WEB_IMAGE=placeholder/web      docker compose -p large-lunch-staging -f /opt/large-lunch/staging/compose.staging.yaml --profile migration run --rm --no-deps migration
@@ -68,16 +69,21 @@ Maven Enforcer 在 validate 阶段要求 JDK 21。可用 `./mvnw -v` 核对实�
    ```sh
    bash deploy/init-db-users.sh --phase post-migrate
    ```
-   此步骤为 `llm_app` 仅授予 18 张业务表的最小权限（排除 `flyway_schema_history`，审计表仅 `SELECT, INSERT`，仅 3 张表允许 `DELETE`）、为 `llm_monitor` 仅授予 `ai_request` 只读权限，并验证非 TLS 拒绝、错误码 `1142`/`1044` 与跨 schema 拒绝。
+   此步骤以 [deploy/db-app-grants.json](../../deploy/db-app-grants.json) 为单一事实来源，在单次 SQL 批处理中为 `llm_app` 精确授予 18 张业务表的最小权限（排除 `flyway_schema_history` 及 34 张 V1–V4 离线表，审计表仅 `SELECT, INSERT`，仅 3 张表允许 `DELETE`）、为 `llm_monitor` 仅授予 `ai_request` 只读权限，并验证非 TLS 拒绝、错误码 `1142`/`1044` 与跨 schema 拒绝。后续迁移若新增业务表，须同步更新 `deploy/db-app-grants.json`（CI 静态检查强制把关），并在发版前按流程 7.2 经 Owner 批准后重跑 `--phase post-migrate`；否则 `deploy/staging.sh` 会在迁移后、发布前拦截中止。
 6. **演练专用账号加密备份与隔离恢复**：
    运行 `scripts/backup/backup-mysql.sh`（生成密文 + `.sha256` + `.meta.json` + `latest-success.json`），再在离线工作站或隔离环境用离线私钥执行 `scripts/backup/restore-drill.sh`（强制校验 `.sha256`、tmpfs 数据目录、V12、≥ 53 表、`.meta.json` 行数对账与 `--replay-verify-sql` 断言）。
 
-### Phase 2：接入 Cloudflare 与真实 SMTP（触发正式 Staging 上线）
+### Phase 2：受限 SSH 部署通道、Cloudflare 与真实 SMTP（运维负责人：Gemini `-neon`）
 
-`AuthSettings.java`、`deploy/staging.sh` 与前端构建守卫（ADR 0020）在非 local 环境强制校验以下配置，未配置前 `api` 与生产 `web` 会 fail closed 拒绝启动/构建：
+`AuthSettings.java`、`deploy/staging.sh` 与前端构建守卫（ADR 0020）在非 local 环境强制校验以下配置，未配置前 `api` 与生产 `web` 会 fail closed 拒绝启动/构建。第二阶段运维工作由 **Gemini（`-neon`）** 负责，按以下顺序开单推进：
 
-1. 在 GitHub **Repository Variables**（必须为仓库级变量，因 `release` job 未绑定 `staging` environment）设置公开变量 `STAGING_TURNSTILE_SITE_KEY`（live Turnstile site key，不可使用 `^[123]x0+[A-F]{2}$` 测试 key）。
-2. 在预发主机 `/opt/large-lunch/env/` 补齐以下权限为 `600` 的配置：
+1. **实现受限 SSH 部署执行通道（第二阶段单，按 Owner 2026-12-25 拍板的 [ADR 0026](../adr/0026-asymmetric-streaming-backup-and-two-phase-rollout-neon.md)）**：
+   - 将 `.github/workflows/deploy.yml` 的 `deploy` job 改为运行在 GitHub 托管的 `ubuntu-latest` + 受保护 `staging` environment（限 `main` + Owner 人工审批），绝不向公开仓库注册自托管 Runner；
+   - 生成专用部署 SSH 密钥对：私钥存入 `staging` environment secret，公钥写入预发主机部署账号的 `~/.ssh/authorized_keys` 并附加强制命令与转发禁用限制（`command="/opt/large-lunch/bin/run-deploy.sh",no-port-forwarding,no-X11-forwarding,no-agent-forwarding,no-pty`）；
+   - 在预发主机安装受限包装入口 `/opt/large-lunch/bin/run-deploy.sh`，仅接受并校验三个 `ghcr.io/...@sha256:` digest 后触发 `deploy/staging.sh`。
+2. **经 Owner 批准执行预发主机数据库与配置同步（流程 7.2 高危操作）**：在预发主机更新 `host.env`（同步 `REDIS_MAXMEMORY=64mb`）并重跑 `bash deploy/init-db-users.sh --phase post-migrate` 以启用专用 `llm_backup`/`llm_monitor` 账号及按表最小权限。
+3. 在 GitHub **Repository Variables**（必须为仓库级变量，因 `release` job 未绑定 `staging` environment）设置公开变量 `STAGING_TURNSTILE_SITE_KEY`（live Turnstile site key，不可使用 `^[123]x0+[A-F]{2}$` 测试 key）。
+4. 在预发主机 `/opt/large-lunch/env/` 补齐以下权限为 `600` 的配置：
 
 | 文件 | 必填配置 |
 | --- | --- |
@@ -98,7 +104,7 @@ Flyway 独立迁移与非 local 业务连接要求 MySQL TLS（`sslMode=REQUIRED
 
 ## 发布、回退与例行运维
 
-1. 在 Owner 拍板部署执行通道后，于 GitHub Actions 手动触发 **Deploy stack to staging**。`release` job 校验同一 SHA 的 `main` push CI 成功，运行 Maven 与 2×2 后端验收、`linux/amd64` live `web` 构建与 `nginx -t`，推三镜像至 GHCR 并输出 `@sha256:` digest。
-2. 经 `staging` environment 人工审批后，[deploy/staging.sh](../../deploy/staging.sh) 获取宿主排他锁，校验三镜像 digest、全部 `.env` 权限、`REDIS_MAXMEMORY` 余量、跨文件凭证一致性、Phase 2 非空非占位值与旧环境升级守卫，生成 `cors-origins.conf`，拉取镜像并调用 `scripts/backup/backup-mysql.sh`（`BACKUP_PREFIX=pre`）完成加密部署前备份，再在 `db-ops.lock` 下执行一次性 `migration` 并核对 Flyway 版本与零失败。
+1. 在第二阶段完成受限 SSH 部署通道单后，于 GitHub Actions 手动触发 **Deploy stack to staging**。`release` job 校验同一 SHA 的 `main` push CI 成功，运行 Maven 与 2×2 后端验收、`linux/amd64` live `web` 构建与 `nginx -t`，推三镜像至 GHCR 并输出 `@sha256:` digest。
+2. 经 `staging` environment 人工审批后，托管 job 通过受限 SSH 触发 [deploy/staging.sh](../../deploy/staging.sh) 获取宿主排他锁，校验三镜像 digest、全部 `.env` 权限、`REDIS_MAXMEMORY` 余量、跨文件凭证一致性、Phase 2 非空非占位值与旧环境升级守卫，生成 `cors-origins.conf`，拉取镜像并调用 `scripts/backup/backup-mysql.sh`（`BACKUP_PREFIX=pre`）完成加密部署前备份，在 `db-ops.lock` 下执行一次性 `migration`、按 `installed_rank DESC` 核对 Flyway 版本与零失败，并逐表核验 `llm_app` 持有 `deploy/db-app-grants.json` 全部所需权限（缺权即停）。
 3. 滚动更新 `ai`、`api`、`web`，在 `web` 内执行全栈冒烟（含扩展名 404 屏蔽与安全头），并在存在 `tunnel.env` 时启动 `cloudflared` 验证稳定性及可选外部 HTTPS 健康检查；全部通过后原子更新 `last-good` 与 `last-good-config/`。任一步失败且存在历史 `last-good` 时，自动恢复上一版全部 4 份配置与三镜像 digest 并重跑完整冒烟（任务仍标红）。
 4. 在预发主机配置每日 cron（澳洲时间凌晨 03:00）运行 `scripts/backup/backup-mysql.sh`，每 5–15 分钟运行 `scripts/ops/health-monitor.sh`，并按[上线要求](deployment-requirements.md)留存公网端口扫描、真实邮件、live Turnstile、SSE 与 R2 恢复演练证据。

@@ -19,7 +19,7 @@
 }
 ```
 
-使用前替换 `conversationId` 和 token。正文最多 32 KiB（超过 32 KiB 会在 Turnstile 和准入前返回 HTTP 413 `REQUEST_TOO_LARGE`，`biz_code=A0100`，其中 32,769 B–40 KiB 由 Java 拦截、超 40 KiB 由边缘 Nginx 返回同构 JSON 413）；消息最多 2,000 个 Unicode code points，且正文嵌入两层 JSON 后的消息内容最多 4,000 UTF-8 bytes（不包含外层引号），超过消息长度限制会在 Turnstile 和准入前返回 400。首版一次选择一份已知价规格，预算按 AUD 菜品小计计算，配送与平台费用另计。硬条件放入 [filters](catalog-api.md)，Java 不从自由文本推断过敏或忌口要求。换店可传 `excludeRestaurants`。推荐使用当前时间、单人份规则和独立 budget，不接受 `cursor`、`limit`、`portion`、`maxPrice` 或 `openAt`。设置 `task=overview` 需指定 `filters.restaurantId`，action 为 `ai_overview`，走同一套限额，模型不接收私人历史。
+使用前替换 `conversationId` 和 token。正文最多 32 KiB（超过 32 KiB 会在 Turnstile 和准入前返回 HTTP 413 `REQUEST_TOO_LARGE`，`biz_code=A0100`，其中 32,769 B–40 KiB 由 Java 拦截、超 40 KiB 由边缘 Nginx 返回同构 JSON 413；两层均按相同规则回显调用方合法 `X-Request-Id` 至响应头与响应体 `request_id`，但 `timestamp` 存在精度与后缀差异：Java 层使用 `Instant` 输出带小数秒的 UTC `Z` 格式如 `2026-12-25T03:23:18.123456Z`，边缘 Nginx 层在 `TZ=UTC` 下使用 `$time_iso8601` 输出秒级 UTC `+00:00` 格式如 `2026-12-25T03:23:18+00:00`，客户端按标准 ISO-8601 解析即可）；消息最多 2,000 个 Unicode code points，且正文嵌入两层 JSON 后的消息内容最多 4,000 UTF-8 bytes（不包含外层引号），超过消息长度限制会在 Turnstile 和准入前返回 400。首版一次选择一份已知价规格，预算按 AUD 菜品小计计算，配送与平台费用另计。硬条件放入 [filters](catalog-api.md)，Java 不从自由文本推断过敏或忌口要求。换店可传 `excludeRestaurants`。推荐使用当前时间、单人份规则和独立 budget，不接受 `cursor`、`limit`、`portion`、`maxPrice` 或 `openAt`。设置 `task=overview` 需指定 `filters.restaurantId`，action 为 `ai_overview`，走同一套限额，模型不接收私人历史。
 
 | 事件 | 客户端处理 |
 | --- | --- |

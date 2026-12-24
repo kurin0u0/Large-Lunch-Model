@@ -79,6 +79,7 @@ jobs:
           done
 
   deploy:
+    # 第二阶段改为 GitHub 托管 job 通过受限 SSH（authorized_keys command= + staging environment secret）部署，不要给公开仓库注册自托管 Runner（见 ADR 0026，2026-12-25 Owner 拍板）。
     needs: release
     environment: staging
     runs-on: [self-hosted, linux, x64, large-lunch-staging]
