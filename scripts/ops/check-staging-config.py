@@ -393,6 +393,17 @@ def check_init_db_users_safety() -> list[str]:
         errors.append("deploy/init-db-users.sh cleanup trap must only drop CREATED_PROBE_DB")
     if "REFUSED_PRE_MIGRATE_ALREADY_INITIALIZED" not in non_comment:
         errors.append("deploy/init-db-users.sh must emit stable refusal marker when pre-migrate is rejected")
+    for var_name, table_name in (
+        ("CUR_USER_PRIVS", "information_schema.USER_PRIVILEGES"),
+        ("CUR_SCHEMA_PRIVS", "information_schema.SCHEMA_PRIVILEGES"),
+        ("CUR_TABLE_PRIVS", "information_schema.TABLE_PRIVILEGES"),
+        ("CUR_COL_PRIVS", "information_schema.COLUMN_PRIVILEGES"),
+    ):
+        pattern = rf'{var_name}="\$\(mysql_root\s+(?:-[A-Za-z-]+\s+)*(?:-r|--raw)\b[^\n]*-e\s+"[^"\n]*{re.escape(table_name)}'
+        if not re.search(pattern, non_comment):
+            errors.append(
+                f"deploy/init-db-users.sh must pass -r (--raw) when reading {table_name} into {var_name}"
+            )
     return errors
 
 

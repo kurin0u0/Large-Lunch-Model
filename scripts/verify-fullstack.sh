@@ -124,7 +124,7 @@ LUNCH_COMPOSE_FILE="$PWD/compose.yaml" \
 # Verify --phase pre-migrate refuses to run on an already-migrated DB with dedicated exit code 10,
 # explicit refusal reason, and zero changes to llm_app SHOW GRANTS.
 grants_before="$("${stack[@]}" exec -T mysql sh -ec \
-  'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot -N -B -e "SHOW GRANTS FOR '''llm_app'''@'''%''';"' | sort)"
+  'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot -N -B -r -e "SHOW GRANTS FOR '''llm_app'''@'''%''';"' | sort)"
 pre_rc=0
 pre_out="$(LUNCH_ENV_DIR="$TMP_DIR/env" \
   LUNCH_COMPOSE_PROJECT="$LLM_FULLSTACK_PROJECT" \
@@ -135,7 +135,7 @@ if (( pre_rc != 10 )) || ! grep -q "REFUSED_PRE_MIGRATE_ALREADY_INITIALIZED" <<<
   exit 1
 fi
 grants_after="$("${stack[@]}" exec -T mysql sh -ec \
-  'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot -N -B -e "SHOW GRANTS FOR '''llm_app'''@'''%''';"' | sort)"
+  'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot -N -B -r -e "SHOW GRANTS FOR '''llm_app'''@'''%''';"' | sort)"
 [[ "$grants_before" == "$grants_after" ]] || { echo "ERROR: Rejected pre-migrate unexpectedly altered llm_app grants!" >&2; exit 1; }
 
 echo "=== 7. Start ai, api, web (read-only rootfs, cap_drop ALL) and load synthetic demo.sql ==="

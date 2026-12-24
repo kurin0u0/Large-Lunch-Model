@@ -396,7 +396,7 @@ verify_app_table_grants() {
     local sql="$1"
     CHECK_USER="$app_user" CHECK_PASS="$app_pass" CHECK_SQL="$sql" \
       "${cand_stack[@]}" exec -T -e CHECK_USER -e CHECK_PASS -e CHECK_SQL mysql sh -ec \
-      'MYSQL_PWD="$CHECK_PASS" exec mysql --ssl-mode=REQUIRED -h 127.0.0.1 -u "$CHECK_USER" -N -B -e "$CHECK_SQL"'
+      'MYSQL_PWD="$CHECK_PASS" exec mysql --ssl-mode=REQUIRED -h 127.0.0.1 -u "$CHECK_USER" -N -B -r -e "$CHECK_SQL"'
   }
 
   cur_user="$(run_app_sql "SELECT CURRENT_USER();")"

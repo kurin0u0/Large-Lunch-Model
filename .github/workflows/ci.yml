@@ -358,6 +358,127 @@ jobs:
           echo "Queried Flyway version (with higher-rank failed V${failed_ver}): ${after_fail_ver} (expected: ${max_ver})"
           test "$after_fail_ver" = "$max_ver"
 
+      - name: Regression test init-db-users.sh privilege reconciliation and guards against MySQL 8.4
+        env:
+          MYSQL_PWD: ci_root_password
+        run: |
+          set -euo pipefail
+          umask 077
+
+          mysql_root_ci() {
+            mysql --protocol=TCP -h 127.0.0.1 -P 3306 -u root --default-character-set=utf8mb4 "$@"
+          }
+
+          # Remove the synthetic failed Flyway row inserted by the previous step so post-migrate readiness passes.
+          mysql_root_ci large_lunch_ci -e "DELETE FROM flyway_schema_history WHERE success = 0;"
+
+          ENV_DIR="$(mktemp -d)"
+          chmod 700 "$ENV_DIR"
+          cleanup() {
+            rm -rf "$ENV_DIR"
+            mysql_root_ci -e "DROP DATABASE IF EXISTS largexlunch_ci;" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          MIG_PW="$(openssl rand -hex 24)"
+          APP_PW="$(openssl rand -hex 24)"
+          BAK_PW="$(openssl rand -hex 24)"
+          MON_PW="$(openssl rand -hex 24)"
+
+          cat > "$ENV_DIR/mysql.env" <<EOF
+          MYSQL_DATABASE=large_lunch_ci
+          MYSQL_ROOT_PASSWORD=${MYSQL_PWD}
+          EOF
+          cat > "$ENV_DIR/migration.env" <<EOF
+          DB_NAME=large_lunch_ci
+          DB_MIGRATION_USER=llm_migrator
+          DB_MIGRATION_PASSWORD=${MIG_PW}
+          EOF
+          cat > "$ENV_DIR/api.env" <<EOF
+          DB_NAME=large_lunch_ci
+          DB_APP_USER=llm_app
+          DB_APP_PASSWORD=${APP_PW}
+          EOF
+          cat > "$ENV_DIR/backup-db.env" <<EOF
+          DB_NAME=large_lunch_ci
+          DB_BACKUP_USER=llm_backup
+          DB_BACKUP_PASSWORD=${BAK_PW}
+          EOF
+          cat > "$ENV_DIR/monitor-db.env" <<EOF
+          DB_NAME=large_lunch_ci
+          DB_MONITOR_USER=llm_monitor
+          DB_MONITOR_PASSWORD=${MON_PW}
+          EOF
+          chmod 600 "$ENV_DIR"/*.env
+
+          run_init_direct() {
+            LUNCH_ENV_DIR="$ENV_DIR" \
+            INIT_DB_DIRECT_MYSQL_HOST=127.0.0.1 \
+            INIT_DB_DIRECT_MYSQL_PORT=3306 \
+              bash deploy/init-db-users.sh "$@"
+          }
+
+          dump_all_grants() {
+            local u
+            for u in llm_migrator llm_app llm_backup llm_monitor; do
+              printf '=== %s ===\n' "$u"
+              mysql_root_ci -N -B -r -e "SHOW GRANTS FOR '${u}'@'%';" | sort
+            done
+          }
+
+          # (a) Pre-create the first wildcard probe candidate DB (first '_' -> 'x') with sentinel data.
+          mysql_root_ci -e "DROP DATABASE IF EXISTS largexlunch_ci; CREATE DATABASE largexlunch_ci; CREATE TABLE largexlunch_ci.sentinel_keep (id INT PRIMARY KEY, marker VARCHAR(32) NOT NULL); INSERT INTO largexlunch_ci.sentinel_keep VALUES (42, 'keep-me');"
+
+          # (b) Run --phase post-migrate twice; both must exit 0 and SHOW GRANTS for all 4 accounts must be identical across the second run.
+          run_init_direct --phase post-migrate
+          grants_after_first="$(dump_all_grants)"
+          run_init_direct --phase post-migrate
+          grants_after_second="$(dump_all_grants)"
+          if [[ "$grants_after_first" != "$grants_after_second" ]]; then
+            echo "ERROR: SHOW GRANTS changed across idempotent second --phase post-migrate run!" >&2
+            diff -u <(printf '%s\n' "$grants_after_first") <(printf '%s\n' "$grants_after_second") >&2 || true
+            exit 1
+          fi
+
+          # (c) Add an excess grant on security_audit (SELECT) to llm_app, re-run post-migrate, and verify it is revoked.
+          mysql_root_ci -e "GRANT SELECT ON large_lunch_ci.security_audit TO 'llm_app'@'%';"
+          run_init_direct --phase post-migrate
+          excess_cnt="$(mysql_root_ci -N -B -r -e "SELECT COUNT(*) FROM information_schema.TABLE_PRIVILEGES WHERE GRANTEE = '''llm_app''@''%''' AND TABLE_SCHEMA = 'large_lunch_ci' AND TABLE_NAME = 'security_audit' AND PRIVILEGE_TYPE = 'SELECT';")"
+          if [[ "$excess_cnt" != "0" ]]; then
+            echo "ERROR: Excess SELECT grant on large_lunch_ci.security_audit was not revoked (count=$excess_cnt)!" >&2
+            exit 1
+          fi
+          grants_after_revoke="$(dump_all_grants)"
+          if [[ "$grants_after_revoke" != "$grants_after_second" ]]; then
+            echo "ERROR: Grants after excess-grant revocation did not return to canonical state!" >&2
+            diff -u <(printf '%s\n' "$grants_after_second") <(printf '%s\n' "$grants_after_revoke") >&2 || true
+            exit 1
+          fi
+
+          # (d) Running --phase pre-migrate on an already-migrated DB must exit 10 with refusal marker and unchanged grants.
+          pre_rc=0
+          pre_out="$(run_init_direct --phase pre-migrate 2>&1)" || pre_rc=$?
+          if (( pre_rc != 10 )) || ! grep -q "REFUSED_PRE_MIGRATE_ALREADY_INITIALIZED" <<< "$pre_out"; then
+            echo "ERROR: Expected exit 10 and REFUSED_PRE_MIGRATE_ALREADY_INITIALIZED from pre-migrate (got rc=$pre_rc)" >&2
+            printf '%s\n' "$pre_out" >&2
+            exit 1
+          fi
+          grants_after_pre="$(dump_all_grants)"
+          if [[ "$grants_after_pre" != "$grants_after_revoke" ]]; then
+            echo "ERROR: Rejected pre-migrate unexpectedly altered managed account grants!" >&2
+            diff -u <(printf '%s\n' "$grants_after_revoke") <(printf '%s\n' "$grants_after_pre") >&2 || true
+            exit 1
+          fi
+
+          # (e) Confirm colliding candidate DB sentinel data survived untouched, then drop it.
+          sentinel_val="$(mysql_root_ci -N -B -r -e "SELECT CONCAT(id, ':', marker) FROM largexlunch_ci.sentinel_keep;")"
+          if [[ "$sentinel_val" != "42:keep-me" ]]; then
+            echo "ERROR: Sentinel data in colliding DB largexlunch_ci missing or altered (got '$sentinel_val')!" >&2
+            exit 1
+          fi
+          mysql_root_ci -e "DROP DATABASE largexlunch_ci;"
+          echo "OK: init-db-users.sh live MySQL 8.4 regression assertions passed."
+
       - name: Verify db-app-grants.json coverage against live MySQL schema and staging config invariants
         env:
           MYSQL_PWD: ci_root_password

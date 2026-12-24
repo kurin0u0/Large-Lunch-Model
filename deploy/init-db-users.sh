@@ -44,19 +44,32 @@ GRANTS_FILE="${DB_APP_GRANTS_FILE:-$SCRIPT_DIR/db-app-grants.json}"
 
 LUNCH_ROOT="${LUNCH_ROOT:-/opt/large-lunch}"
 LUNCH_ENV_DIR="${LUNCH_ENV_DIR:-$LUNCH_ROOT/env}"
-COMPOSE_PROJECT="${LUNCH_COMPOSE_PROJECT:-large-lunch-staging}"
-if [[ -z "${LUNCH_COMPOSE_FILE:-}" ]]; then
-  if [[ -r "$LUNCH_ROOT/staging/current/compose.staging.yaml" ]]; then
-    COMPOSE_FILE="$LUNCH_ROOT/staging/current/compose.staging.yaml"
-  else
-    COMPOSE_FILE="$LUNCH_ROOT/staging/compose.staging.yaml"
-  fi
-else
-  COMPOSE_FILE="$LUNCH_COMPOSE_FILE"
-fi
-MYSQL_SERVICE="${MYSQL_SERVICE:-mysql}"
 MIN_FLYWAY_VERSION="${MIN_FLYWAY_VERSION:-12}"
 INIT_REQUIRE_SERVICE_ACCOUNTS="${INIT_REQUIRE_SERVICE_ACCOUNTS:-true}"
+DIRECT_MYSQL_HOST="${INIT_DB_DIRECT_MYSQL_HOST:-}"
+DIRECT_MYSQL_PORT="${INIT_DB_DIRECT_MYSQL_PORT:-}"
+DIRECT_MYSQL_MODE=false
+if [[ -n "$DIRECT_MYSQL_HOST" || -n "$DIRECT_MYSQL_PORT" ]]; then
+  [[ -n "$DIRECT_MYSQL_HOST" ]] || { echo "ERROR: INIT_DB_DIRECT_MYSQL_HOST must be set when enabling direct MySQL mode." >&2; exit 2; }
+  DIRECT_MYSQL_PORT="${DIRECT_MYSQL_PORT:-3306}"
+  [[ "$DIRECT_MYSQL_HOST" =~ ^[A-Za-z0-9.:-]+$ ]] || { echo "ERROR: Invalid INIT_DB_DIRECT_MYSQL_HOST: $DIRECT_MYSQL_HOST" >&2; exit 2; }
+  [[ "$DIRECT_MYSQL_PORT" =~ ^[0-9]+$ ]] || { echo "ERROR: Invalid INIT_DB_DIRECT_MYSQL_PORT: $DIRECT_MYSQL_PORT" >&2; exit 2; }
+  command -v mysql >/dev/null 2>&1 || { echo "ERROR: Host mysql client is required for direct MySQL mode." >&2; exit 2; }
+  DIRECT_MYSQL_MODE=true
+  echo "NOTICE: Direct MySQL mode enabled (CI/test only; target=${DIRECT_MYSQL_HOST}:${DIRECT_MYSQL_PORT}); bypassing Docker Compose."
+else
+  COMPOSE_PROJECT="${LUNCH_COMPOSE_PROJECT:-large-lunch-staging}"
+  if [[ -z "${LUNCH_COMPOSE_FILE:-}" ]]; then
+    if [[ -r "$LUNCH_ROOT/staging/current/compose.staging.yaml" ]]; then
+      COMPOSE_FILE="$LUNCH_ROOT/staging/current/compose.staging.yaml"
+    else
+      COMPOSE_FILE="$LUNCH_ROOT/staging/compose.staging.yaml"
+    fi
+  else
+    COMPOSE_FILE="$LUNCH_COMPOSE_FILE"
+  fi
+  MYSQL_SERVICE="${MYSQL_SERVICE:-mysql}"
+fi
 
 [[ "$MIN_FLYWAY_VERSION" =~ ^[0-9]+$ ]] || { echo "Invalid MIN_FLYWAY_VERSION: $MIN_FLYWAY_VERSION" >&2; exit 2; }
 
@@ -200,14 +213,20 @@ DB_GRANT_PATTERN="$(escape_db_grant_pattern "$DB_NAME")"
 MIG_PASS_ESC="$(sql_escape "$MIG_PASS")"
 APP_PASS_ESC="$(sql_escape "$APP_PASS")"
 
-export API_IMAGE="${API_IMAGE:-placeholder/api}"
-export AI_IMAGE="${AI_IMAGE:-placeholder/ai}"
-export WEB_IMAGE="${WEB_IMAGE:-placeholder/web}"
-stack=(docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE_FILE")
+if [[ "$DIRECT_MYSQL_MODE" == "false" ]]; then
+  export API_IMAGE="${API_IMAGE:-placeholder/api}"
+  export AI_IMAGE="${AI_IMAGE:-placeholder/ai}"
+  export WEB_IMAGE="${WEB_IMAGE:-placeholder/web}"
+  stack=(docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE_FILE")
+fi
 
 mysql_root() {
-  "${stack[@]}" exec -T "$MYSQL_SERVICE" sh -ec \
-    'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot --default-character-set=utf8mb4 "$@"' _ "$@"
+  if [[ "$DIRECT_MYSQL_MODE" == "true" ]]; then
+    MYSQL_PWD="$ROOT_PASS" mysql --protocol=TCP -h "$DIRECT_MYSQL_HOST" -P "$DIRECT_MYSQL_PORT" -uroot --default-character-set=utf8mb4 "$@"
+  else
+    "${stack[@]}" exec -T "$MYSQL_SERVICE" sh -ec \
+      'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot --default-character-set=utf8mb4 "$@"' _ "$@"
+  fi
 }
 
 # Ensure target schema exists first, then inspect existing tables & migration readiness BEFORE changing any privileges.
@@ -372,10 +391,10 @@ for u in "${MANAGED_USERS[@]}"; do
   GRANTEES_IN="${GRANTEES_IN:+${GRANTEES_IN}, }${g}"
 done
 
-CUR_USER_PRIVS="$(mysql_root -N -B -e "SELECT GRANTEE, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.USER_PRIVILEGES WHERE GRANTEE IN (${GRANTEES_IN});")"
-CUR_SCHEMA_PRIVS="$(mysql_root -N -B -e "SELECT GRANTEE, TABLE_SCHEMA, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE IN (${GRANTEES_IN});")"
-CUR_TABLE_PRIVS="$(mysql_root -N -B -e "SELECT GRANTEE, TABLE_SCHEMA, TABLE_NAME, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.TABLE_PRIVILEGES WHERE GRANTEE IN (${GRANTEES_IN});")"
-CUR_COL_PRIVS="$(mysql_root -N -B -e "SELECT GRANTEE, TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, PRIVILEGE_TYPE FROM information_schema.COLUMN_PRIVILEGES WHERE GRANTEE IN (${GRANTEES_IN});")"
+CUR_USER_PRIVS="$(mysql_root -N -B -r -e "SELECT GRANTEE, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.USER_PRIVILEGES WHERE GRANTEE IN (${GRANTEES_IN});")"
+CUR_SCHEMA_PRIVS="$(mysql_root -N -B -r -e "SELECT GRANTEE, TABLE_SCHEMA, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE IN (${GRANTEES_IN});")"
+CUR_TABLE_PRIVS="$(mysql_root -N -B -r -e "SELECT GRANTEE, TABLE_SCHEMA, TABLE_NAME, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.TABLE_PRIVILEGES WHERE GRANTEE IN (${GRANTEES_IN});")"
+CUR_COL_PRIVS="$(mysql_root -N -B -r -e "SELECT GRANTEE, TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, PRIVILEGE_TYPE FROM information_schema.COLUMN_PRIVILEGES WHERE GRANTEE IN (${GRANTEES_IN});")"
 
 RECONCILE_SQL="$(
   CUR_USER_PRIVS="$CUR_USER_PRIVS" \
@@ -541,7 +560,7 @@ print_actual_grants_and_recovery() {
   local u
   for u in "${MANAGED_USERS[@]}"; do
     echo "--- SHOW GRANTS FOR '${u}'@'%' ---" >&2
-    mysql_root -N -B -e "SHOW GRANTS FOR '${u}'@'%';" >&2 || true
+    mysql_root -N -B -r -e "SHOW GRANTS FOR '${u}'@'%';" >&2 || true
   done
   cat >&2 <<EOF
 === Recovery Steps ===
@@ -566,14 +585,18 @@ else
   echo "Run Flyway migration as $MIG_USER, then run: deploy/init-db-users.sh --phase post-migrate"
 fi
 
-# Helper: run mysql check inside container WITHOUT passing password on CLI argv (name-only -e CHECK_PASS)
+# Helper: run mysql check WITHOUT passing password on CLI argv (MYSQL_PWD in direct mode; name-only -e CHECK_PASS in Compose mode)
 run_as_user() {
   local user="$1" pass="$2" ssl_mode="$3" db="$4" sql="$5"
-  CHECK_USER="$user" CHECK_PASS="$pass" CHECK_SSL="$ssl_mode" CHECK_DB="$db" CHECK_SQL="$sql" \
-    "${stack[@]}" exec -T -e CHECK_USER -e CHECK_PASS -e CHECK_SSL -e CHECK_DB -e CHECK_SQL \
-    "$MYSQL_SERVICE" sh -ec '
-      MYSQL_PWD="$CHECK_PASS" exec mysql --ssl-mode="$CHECK_SSL" -h 127.0.0.1 -u "$CHECK_USER" -N -B "$CHECK_DB" -e "$CHECK_SQL"
-    '
+  if [[ "$DIRECT_MYSQL_MODE" == "true" ]]; then
+    MYSQL_PWD="$pass" mysql --protocol=TCP --ssl-mode="$ssl_mode" -h "$DIRECT_MYSQL_HOST" -P "$DIRECT_MYSQL_PORT" -u "$user" -N -B -r "$db" -e "$sql"
+  else
+    CHECK_USER="$user" CHECK_PASS="$pass" CHECK_SSL="$ssl_mode" CHECK_DB="$db" CHECK_SQL="$sql" \
+      "${stack[@]}" exec -T -e CHECK_USER -e CHECK_PASS -e CHECK_SSL -e CHECK_DB -e CHECK_SQL \
+      "$MYSQL_SERVICE" sh -ec '
+        MYSQL_PWD="$CHECK_PASS" exec mysql --ssl-mode="$CHECK_SSL" -h 127.0.0.1 -u "$CHECK_USER" -N -B -r "$CHECK_DB" -e "$CHECK_SQL"
+      '
+  fi
 }
 
 expect_denied() {
