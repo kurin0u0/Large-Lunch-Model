@@ -1,18 +1,28 @@
 #!/usr/bin/env bash
-# Lightweight host health, disk (<20% free), verified backup freshness, and reconciliation/lease backlog check
+# Lightweight host health, disk (<20% free), verified scheduled backup freshness (including R2 upload check
+# when configured and filename-bound SHA-256 verification), and reconciliation/lease backlog check
 # (spec docs/05-delivery/deployment-requirements.md §7.1). Outputs redacted JSON; never logs secrets.
 set -euo pipefail
 
 LUNCH_ROOT="${LUNCH_ROOT:-/opt/large-lunch}"
 LUNCH_ENV_DIR="${LUNCH_ENV_DIR:-$LUNCH_ROOT/env}"
 COMPOSE_PROJECT="${LUNCH_COMPOSE_PROJECT:-large-lunch-staging}"
-COMPOSE_FILE="${LUNCH_COMPOSE_FILE:-$LUNCH_ROOT/staging/compose.staging.yaml}"
+if [[ -z "${LUNCH_COMPOSE_FILE:-}" ]]; then
+  if [[ -r "$LUNCH_ROOT/staging/current/compose.staging.yaml" ]]; then
+    COMPOSE_FILE="$LUNCH_ROOT/staging/current/compose.staging.yaml"
+  else
+    COMPOSE_FILE="$LUNCH_ROOT/staging/compose.staging.yaml"
+  fi
+else
+  COMPOSE_FILE="$LUNCH_COMPOSE_FILE"
+fi
 COMPOSE_EXTRA_FILE="${LUNCH_COMPOSE_EXTRA_FILE:-}"
 BACKUP_DIR="${BACKUP_DIR:-$LUNCH_ROOT/backups}"
 MAX_DISK_USED_PCT="${MAX_DISK_USED_PCT:-80}"
 MAX_BACKUP_AGE_HOURS="${MAX_BACKUP_AGE_HOURS:-26}"
 ALERT_WEBHOOK_URL="${ALERT_WEBHOOK_URL:-}"
 SKIP_BACKUP_CHECK="${SKIP_BACKUP_CHECK:-false}"
+REQUIRE_R2_UPLOAD="${REQUIRE_R2_UPLOAD:-}"
 MONITOR_ALLOW_ROOT_FALLBACK="${MONITOR_ALLOW_ROOT_FALLBACK:-false}"
 
 read_env_val() {
@@ -20,11 +30,32 @@ read_env_val() {
   awk -F= -v k="$key" '$1 == k { sub(/^[^=]*=/, ""); print; found=1; exit } END { if (!found) exit 1 }' "$file"
 }
 
+stat_mode() {
+  stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"
+}
+
+stat_uid() {
+  stat -c '%u' "$1" 2>/dev/null || stat -f '%u' "$1"
+}
+
 check_env_perms() {
   local path="$1"
-  local perms
-  perms=$(stat -c '%a' "$path" 2>/dev/null || stat -f '%Lp' "$path")
-  [[ "$perms" == "600" || "$perms" == "400" ]]
+  local perms owner_uid euid dir_path dir_uid dir_perms
+  perms="$(stat_mode "$path")"
+  [[ "$perms" == "600" || "$perms" == "400" ]] || return 1
+  owner_uid="$(stat_uid "$path")"
+  euid="$(id -u)"
+  if [[ "$euid" != "0" ]]; then
+    [[ "$owner_uid" == "$euid" ]] || return 1
+  else
+    dir_path="$(dirname "$path")"
+    dir_uid="$(stat_uid "$dir_path")"
+    dir_perms="$(stat_mode "$dir_path")"
+    if [[ "$owner_uid" != "0" ]]; then
+      [[ "$owner_uid" == "$dir_uid" && ( "$dir_perms" == "700" || "$dir_perms" == "750" ) ]] || return 1
+    fi
+  fi
+  return 0
 }
 
 export API_IMAGE="${API_IMAGE:-placeholder/api}"
@@ -81,16 +112,39 @@ if [[ "$DISK_USED_PCT" =~ ^[0-9]+$ ]] && (( DISK_USED_PCT > MAX_DISK_USED_PCT ))
   add_alert "disk_usage_high:${DISK_USED_PCT}pct"
 fi
 
-# 4. Verified encrypted backup freshness & last-run status check
+# 4. Verified scheduled encrypted backup freshness, last-run status, filename-bound SHA-256, and R2 upload status
 LATEST_BACKUP_AGE_HOURS=-1
 if [[ "$SKIP_BACKUP_CHECK" != "true" ]]; then
-  status_file="$BACKUP_DIR/latest-status.json"
-  success_file="$BACKUP_DIR/latest-success.json"
+  r2_required=false
+  if [[ "$REQUIRE_R2_UPLOAD" == "true" ]]; then
+    r2_required=true
+  elif [[ -z "$REQUIRE_R2_UPLOAD" && -s "$LUNCH_ENV_DIR/backup.env" ]] && check_env_perms "$LUNCH_ENV_DIR/backup.env"; then
+    r2_cfg_val="$(read_env_val "$LUNCH_ENV_DIR/backup.env" R2_REMOTE 2>/dev/null || true)"
+    if [[ -n "$r2_cfg_val" ]]; then
+      r2_required=true
+    fi
+  fi
+
+  # Prefer dedicated scheduled backup markers (pre-deploy backups never overwrite these).
+  status_file="$BACKUP_DIR/latest-scheduled-status.json"
+  [[ -r "$status_file" ]] || status_file="$BACKUP_DIR/latest-status.json"
+  success_file="$BACKUP_DIR/latest-scheduled-success.json"
+  [[ -r "$success_file" ]] || success_file="$BACKUP_DIR/latest-success.json"
 
   if [[ -r "$status_file" ]]; then
-    last_status="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status","unknown"))' "$status_file" 2>/dev/null || echo invalid)"
+    status_info="$(python3 - "$status_file" <<'INNER_PY' 2>/dev/null || echo "invalid false"
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+st = str(d.get("status", "unknown"))
+r2_up = "true" if d.get("r2_uploaded") is True else "false"
+print(f"{st} {r2_up}")
+INNER_PY
+)"
+    read -r last_status last_r2_up <<< "$status_info"
     if [[ "$last_status" != "ok" ]]; then
       add_alert "backup_last_run_failed:${last_status}"
+    elif [[ "$r2_required" == "true" && "$last_r2_up" != "true" ]]; then
+      add_alert "encrypted_backup_r2_not_uploaded"
     fi
   fi
 
@@ -103,23 +157,45 @@ d = json.load(open(sys.argv[1], encoding="utf-8"))
 if d.get("status") != "ok" or not d.get("archive") or not isinstance(d.get("epoch"), int):
     print("INVALID")
 else:
-    print(f"{d['archive']} {d['epoch']}")
+    r2_up = "true" if d.get("r2_uploaded") is True else "false"
+    print(f"{d['archive']} {d['epoch']} {r2_up}")
 INNER_PY
 )"
     if [[ "$parsed" == "INVALID" ]]; then
       add_alert "encrypted_backup_marker_invalid"
     else
-      read -r latest_name latest_epoch <<< "$parsed"
+      read -r latest_name latest_epoch succ_r2_up <<< "$parsed"
+      if [[ "$r2_required" == "true" && "$succ_r2_up" != "true" ]]; then
+        if [[ ! " ${ALERTS[*]} " =~ " encrypted_backup_r2_not_uploaded " ]]; then
+          add_alert "encrypted_backup_r2_not_uploaded"
+        fi
+      fi
       latest_path="$BACKUP_DIR/$latest_name"
-      if [[ ! -s "$latest_path" || ! -s "${latest_path}.sha256" ]]; then
+      if [[ ! -s "$latest_path" || ! -s "${latest_path}.sha256" || ! -s "${latest_path}.meta.json" ]]; then
         add_alert "encrypted_backup_artifact_missing"
       else
-        if command -v sha256sum >/dev/null 2>&1; then
-          sha_ok="$( (cd "$BACKUP_DIR" && sha256sum -c "${latest_name}.sha256" >/dev/null 2>&1) && echo ok || echo fail )"
-        else
-          sha_ok="$( (cd "$BACKUP_DIR" && shasum -a 256 -c "${latest_name}.sha256" >/dev/null 2>&1) && echo ok || echo fail )"
-        fi
-        if [[ "$sha_ok" != "ok" ]]; then
+        if ! python3 - "$latest_path" "${latest_path}.sha256" "${latest_path}.meta.json" <<'INNER_PY' >/dev/null 2>&1
+import hashlib, json, os, re, sys
+archive_path, sha_path, meta_path = sys.argv[1:4]
+expected_name = os.path.basename(archive_path)
+lines = [ln for ln in open(sha_path, encoding="utf-8").read().splitlines() if ln.strip()]
+if len(lines) != 1:
+    sys.exit(1)
+m = re.fullmatch(r"([0-9a-fA-F]{64}) [ *](.+)", lines[0])
+if not m or m.group(2) != expected_name:
+    sys.exit(1)
+h = hashlib.sha256()
+with open(archive_path, "rb") as fh:
+    for chunk in iter(lambda: fh.read(1048576), b""):
+        h.update(chunk)
+actual_sha = h.hexdigest().lower()
+if actual_sha != m.group(1).lower():
+    sys.exit(1)
+meta = json.loads(open(meta_path, encoding="utf-8").read())
+if meta.get("archive") != expected_name or str(meta.get("sha256", "")).lower() != actual_sha:
+    sys.exit(1)
+INNER_PY
+        then
           add_alert "encrypted_backup_checksum_failed"
         fi
         now="$(date +%s)"
