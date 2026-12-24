@@ -55,8 +55,8 @@ bash -n deploy/*.sh scripts/*.sh scripts/*/*.sh             # 全部 9 个脚本
 python3 -m py_compile scripts/fullstack-e2e.py scripts/ops/check-staging-config.py scripts/ops/validate_staging_env.py  # 通过
 docker compose -f deploy/compose.staging.yaml --profile migration --profile tunnel config --no-env-resolution --quiet  # 通过
 docker compose -f compose.yaml -f compose.fullstack.local.yaml config --no-env-resolution --quiet                      # 通过
-python3 scripts/ops/check-staging-config.py                 # compose / memory profiles / nginx / DDL RENAME parser / db-app-grants / Flyway SQL 单源 / init+staging safety / validate_staging_env+env_file+fixture+canary / verify_db_grants / release_manager 5 场景 / backup.env 4 场景优先级 11 项全通过
-python3 -c 'import yaml; ...' + 提取两份 workflow 全部 run 步骤 bash -n  # 第五轮通过
+python3 scripts/ops/check-staging-config.py                 # compose(含DB_PORT=3306) / memory profiles / nginx / DDL RENAME parser / db-app-grants / Flyway SQL 单源(禁覆写) / init+staging safety / restore-drill safety / validate_staging_env+env_file(原始字节控制符+反斜杠+DB_PORT) / verify_db_grants(非% Host+匿名账号) / release_manager(提交点+双失败恢复+3连原位失败保护+残留标记+rmtree+resolve-compose) / backup-mysql(测试门禁+绝对路径+巡检联动) / staging_runtime(SIGTERM单次回滚+日志重定向+测试变量拒检) / verify_backup_artifact / 禁止独占行&&断言 15 项全通过
+python3 -c 'import yaml; ...' + 提取两份 workflow 全部 run 步骤 bash -n  # 第六轮通过
 python3 tools/docs/check_workflow_docs.py                   # 链接、流程图、模板全通过
 ```
 
@@ -68,3 +68,4 @@ python3 tools/docs/check_workflow_docs.py                   # 链接、流程图
 4. **CR 暴露的明文部署前备份、回滚缺配置、argv 密码与库名 `_` 通配符**：均已在第二、三轮提交中按最小权限与零明文落盘彻底修复（详见 [review-resolution-neon.md](review-resolution-neon.md)）。
 5. **第四轮实库复现暴露的 `mysql -N -B` 反斜杠双重转义**：批处理模式默认将 `SCHEMA_PRIVILEGES.TABLE_SCHEMA` 中的 `\_` 再次转义为 `\\_`，导致先补后撤对账第二次运行即因 `ERROR 1141` 失败。已在 `init-db-users.sh` 权限查询及关联脚本补齐 `-r`（`--raw`），并在 CI `mysql-migrations` 中加入针对真实 MySQL 8.4 的全量回归步骤（通过仅用于 CI 测试的直连模式）。
 6. **第五轮修复的恢复 SQL、配置优先级、查询吞错、权限完整校验与失败目录挂载**：修复 `restore-drill.sh` 账本孤儿 SQL（`a.id = rec.request_id`）并将恢复演练 SQL 与 manifest v2 比对纳入 CI `mysql-migrations`；恢复 `backup.env` 配置优先级并加非 MySQL CI 回归；`capture_snapshot_json` 逐条显式 `|| return 1`；抽取共享 `deploy/verify_db_grants.py`、`deploy/release_manager.py`、`scripts/ops/env_file.py` 与 `deploy/sql/flyway-latest-version.sql`；补齐精确 32 KiB / 40 KiB 字节边界构造与断言。
+7. **第六轮修复的晋升提交点、中断回滚、测试开关门禁与 CI 断言链**：新增 `release_manager.py reconcile-promotion`/`.deploy-in-progress`/`.promotion-recovery-needed`/按序保护/`resolve-compose` 与可 `source` 的 `deploy/staging_runtime.sh`（SIGTERM 单次回滚并先重定向至部署日志）；三个脚本测试开关统一收口至 `--ci-test-mode` 门禁，`staging.sh` 入口拒测变量并经 `verify_backup_artifact.py` 核验本次备份产物；移除 `FLYWAY_VERSION_SQL_FILE` 覆盖；共享 `verify_db_grants.py` 新增 root 视角非 `%` Host 与匿名账号拒检（CI c6）；`env_file.py` 改用原始字节严格解码、仅 LF 拆行并拒反斜杠；Compose 固定 `DB_PORT=3306`；共享 `backup_config.sh` 对齐备份与巡检绝对路径 `BACKUP_DIR`；`restore-drill.sh` 直连输出 `db_only` 并严校 `database` 与 `--require-consistent-snapshot`；拆分全部 `test && test` 链并加静态防回归与精准探测库清理。
