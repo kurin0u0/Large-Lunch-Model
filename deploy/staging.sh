@@ -1,24 +1,38 @@
 #!/usr/bin/env bash
 # Executed on the protected staging host. Never consume the job's workspace as durable storage.
 # Release model:
+#   - Before staging or modifying anything, deploy/release_manager.py validates `current` and `previous`
+#     (each must either not exist or be a symlink to a valid normal `rel-*` dir without `.failed-release`).
 #   - Every candidate release is staged in its own immutable directory under $LUNCH_ROOT/staging/releases/rel-...
 #     containing ALL 4 config files (compose.staging.yaml, nginx.conf, security-headers.conf, cors-origins.conf)
 #     AND the 3 pinned image digests (images.env).
-#   - All pre-rollout steps (config check, pull, mysql/redis startup, pre-deploy backup, Flyway migration,
-#     exact llm_app grant verification) execute against the candidate directory WITHOUT modifying $LUNCH_ROOT/staging/current.
-#   - Only after rollout + internal smoke + (when enabled) Tunnel readiness & external HTTPS smoke succeed
-#     does this script atomically switch $LUNCH_ROOT/staging/current in ONE rename(2) syscall while preserving
-#     $LUNCH_ROOT/staging/previous pointing to the prior complete release.
-#   - Pre-rollout failures remove the candidate directory; failures after rollout starts rename the candidate
-#     to $LUNCH_ROOT/staging/releases/failed-rel-* (retaining the latest 2) so mounted configs stay inspectable.
-#   - current/previous never point to failed-rel-*; validate_release_dir rejects non-rel-* / failed-rel-* dirs.
-#   - Rollback validates release completeness and refuses incomplete records.
+#   - All managed env files pass strict KEY=VALUE syntax validation (no quotes, '$' expansion, 'export', or duplicate keys)
+#     before being read or passed to Compose.
+#   - All pre-rollout steps (config check, pull, mysql/redis startup, pre-deploy backup, Flyway migration with
+#     SELECT DATABASE() verification, and shared exact llm_app grant/column/role verification via deploy/verify_db_grants.py)
+#     execute against the candidate directory WITHOUT modifying $LUNCH_ROOT/staging/current.
+#   - Rollout + internal smoke + (when enabled) Tunnel readiness & external HTTPS smoke + atomic promotion
+#     are covered by ONE unified failure/rollback handler.
+#   - Failed candidate handling (via deploy/release_manager.py):
+#       * Pre-rollout failure: removes candidate directory.
+#       * Post-rollout failure + rollback SUCCEEDED: renames candidate to `failed-rel-*` (retaining latest 2).
+#       * Post-rollout failure + rollback FAILED or no previous release: leaves candidate IN PLACE at its
+#         original `rel-*` path with a `.failed-release` marker so running container bind mounts stay intact.
+#   - validate_release_dir, preflight, and image/config loading all reject `.failed-release` and `failed-rel-*`.
 set -euo pipefail
 umask 077
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+ENV_FILE_TOOL="$REPO_ROOT/scripts/ops/env_file.py"
+FLYWAY_SQL_FILE="$SCRIPT_DIR/sql/flyway-latest-version.sql"
+VERIFY_GRANTS_PY="$SCRIPT_DIR/verify_db_grants.py"
+RELEASE_MANAGER="$SCRIPT_DIR/release_manager.py"
 cd "$SCRIPT_DIR"
+
+for req_helper in "$ENV_FILE_TOOL" "$FLYWAY_SQL_FILE" "$VERIFY_GRANTS_PY" "$RELEASE_MANAGER"; do
+  [[ -r "$req_helper" ]] || { echo "ERROR: Missing required deployment helper: $req_helper" >&2; exit 2; }
+done
 
 validate_image_refs() {
   : "${API_IMAGE:?}" "${AI_IMAGE:?}" "${WEB_IMAGE:?}"
@@ -69,11 +83,17 @@ check_env_perms() {
 
 read_env_val() {
   local file="$1" key="$2"
-  awk -F= -v k="$key" '$1 == k { sub(/^[^=]*=/, ""); print; found=1; exit } END { if (!found) exit 1 }' "$file"
+  python3 "$ENV_FILE_TOOL" get "$file" "$key"
+}
+
+read_env_opt() {
+  local file="$1" key="$2"
+  python3 "$ENV_FILE_TOOL" get-optional "$file" "$key"
 }
 
 parse_mem_mib() {
-  local raw; raw="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+  local raw
+  raw="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" || return 1
   if [[ "$raw" =~ ^([0-9]+)(mb|m)$ ]]; then
     echo "${BASH_REMATCH[1]}"
   elif [[ "$raw" =~ ^([0-9]+)(gb|g)$ ]]; then
@@ -84,89 +104,38 @@ parse_mem_mib() {
   fi
 }
 
-# Safe allowlist parser for host.env (never executes arbitrary shell code, cannot overwrite image digests).
+# Safe allowlist parser for host.env (strict env_file.py syntax + allowlist; never executes shell code).
+HOST_ENV_ALLOWLIST="MYSQL_MEM_LIMIT,MYSQL_INNODB_BUFFER_POOL_SIZE,MYSQL_MAX_CONNECTIONS,REDIS_MEM_LIMIT,REDIS_MAXMEMORY,API_MEM_LIMIT,AI_MEM_LIMIT,WEB_MEM_LIMIT,CLOUDFLARED_MEM_LIMIT,LUNCH_EDGE_NETWORK,LUNCH_ENV_NAME"
 load_host_env() {
   local file="$1"
   check_env_perms "$file"
-  local line key val
+  local dump line key val
+  dump="$(python3 "$ENV_FILE_TOOL" dump-allowlist --allow-keys "$HOST_ENV_ALLOWLIST" "$file")"
   while IFS= read -r line || [[ -n "$line" ]]; do
-    [[ -z "$line" || "$line" =~ ^[[:space:]]*# ]] && continue
-    [[ "$line" =~ ^([A-Z0-9_]+)=(.*)$ ]] || {
-      echo "Refusing malformed line in $file" >&2
+    [[ -z "$line" ]] && continue
+    key="${line%%=*}"
+    val="${line#*=}"
+    [[ "$val" =~ ^[A-Za-z0-9._-]+$ ]] || {
+      echo "Refusing unsafe value for $key in $(basename "$file")" >&2
       exit 3
     }
-    key="${BASH_REMATCH[1]}"
-    val="${BASH_REMATCH[2]}"
-    case "$key" in
-      MYSQL_MEM_LIMIT|MYSQL_INNODB_BUFFER_POOL_SIZE|MYSQL_MAX_CONNECTIONS|\
-      REDIS_MEM_LIMIT|REDIS_MAXMEMORY|API_MEM_LIMIT|AI_MEM_LIMIT|\
-      WEB_MEM_LIMIT|CLOUDFLARED_MEM_LIMIT|LUNCH_EDGE_NETWORK|LUNCH_ENV_NAME)
-        [[ "$val" =~ ^[A-Za-z0-9._-]+$ ]] || {
-          echo "Refusing unsafe value for $key in $file" >&2
-          exit 3
-        }
-        export "${key}=${val}"
-        ;;
-      *)
-        echo "Refusing non-whitelisted key '$key' in $file" >&2
-        exit 3
-        ;;
-    esac
-  done < "$file"
+    export "${key}=${val}"
+  done <<< "$dump"
 }
 
-# Validate that a release directory is a normal rel-* dir (never failed-rel-*) with all 4 paired configs + 3-digest images.env.
 validate_release_dir() {
   local dir="$1"
-  [[ -d "$dir" ]] || { echo "ERROR: Release directory missing: $dir" >&2; return 1; }
-  local base
-  base="$(basename "$dir")"
-  if [[ "$base" == failed-rel-* || "$base" != rel-* ]]; then
-    echo "ERROR: Refusing failed or non-release directory '$dir' (expected rel-*)." >&2
-    return 1
-  fi
-  local f
-  for f in compose.staging.yaml nginx.conf security-headers.conf cors-origins.conf images.env; do
-    [[ -s "$dir/$f" ]] || { echo "ERROR: Incomplete release directory '$dir' (missing $f)." >&2; return 1; }
-  done
-  local api_ref ai_ref web_ref
-  api_ref="$(read_env_val "$dir/images.env" API_IMAGE 2>/dev/null || true)"
-  ai_ref="$(read_env_val "$dir/images.env" AI_IMAGE 2>/dev/null || true)"
-  web_ref="$(read_env_val "$dir/images.env" WEB_IMAGE 2>/dev/null || true)"
-  (
-    API_IMAGE="$api_ref" AI_IMAGE="$ai_ref" WEB_IMAGE="$web_ref" validate_image_refs
-  ) || {
-    echo "ERROR: Incomplete or invalid images.env in release directory '$dir'." >&2
-    return 1
-  }
+  python3 "$RELEASE_MANAGER" validate "$dir"
 }
 
 load_release_images() {
   local dir="$1"
   validate_release_dir "$dir" || return 1
-  API_IMAGE="$(read_env_val "$dir/images.env" API_IMAGE)"
-  AI_IMAGE="$(read_env_val "$dir/images.env" AI_IMAGE)"
-  WEB_IMAGE="$(read_env_val "$dir/images.env" WEB_IMAGE)"
+  API_IMAGE="$(read_env_val "$dir/images.env" API_IMAGE)" || return 1
+  AI_IMAGE="$(read_env_val "$dir/images.env" AI_IMAGE)" || return 1
+  WEB_IMAGE="$(read_env_val "$dir/images.env" WEB_IMAGE)" || return 1
   export API_IMAGE AI_IMAGE WEB_IMAGE
   validate_image_refs
-}
-
-# Atomically replace a symlink via a single POSIX rename(2) (os.replace) without dereferencing directory symlinks.
-atomic_symlink() {
-  local target="$1" link_path="$2"
-  python3 - "$target" "$link_path" <<'INNER_PY'
-import os, secrets, sys
-target, link_path = sys.argv[1:3]
-parent = os.path.dirname(link_path) or "."
-tmp_link = os.path.join(parent, f".{os.path.basename(link_path)}.tmp.{secrets.token_hex(6)}")
-os.symlink(target, tmp_link)
-try:
-    os.replace(tmp_link, link_path)
-except Exception:
-    if os.path.lexists(tmp_link):
-        os.unlink(tmp_link)
-    raise
-INNER_PY
 }
 
 validate_image_refs
@@ -198,16 +167,19 @@ fi
 # Re-verify image digests after host.env load (defense in depth).
 validate_image_refs
 
-# Verify strict 600/400 permissions + owner on all required and optional env files.
+# Verify strict 600/400 permissions, owner, AND strict KEY=VALUE syntax (no quotes, '$', 'export', duplicates)
+# on ALL required and optional env files before reading any value or invoking Docker Compose.
 for file in mysql redis migration api ai; do
   env_path="$LUNCH_ENV_DIR/$file.env"
   test -s "$env_path" || { echo "Missing or empty env file: $env_path" >&2; exit 3; }
   check_env_perms "$env_path"
+  python3 "$ENV_FILE_TOOL" check "$env_path"
 done
 for opt in backup backup-db monitor-db tunnel; do
   opt_path="$LUNCH_ENV_DIR/$opt.env"
   if [[ -e "$opt_path" ]]; then
     check_env_perms "$opt_path"
+    python3 "$ENV_FILE_TOOL" check "$opt_path"
   fi
 done
 
@@ -222,6 +194,8 @@ fi
 # Cross-file credential & DB target consistency checks (including backup-db.env and monitor-db.env).
 mysql_db="$(read_env_val "$LUNCH_ENV_DIR/mysql.env" MYSQL_DATABASE)"
 mig_db="$(read_env_val "$LUNCH_ENV_DIR/migration.env" DB_NAME)"
+mig_user="$(read_env_val "$LUNCH_ENV_DIR/migration.env" DB_MIGRATION_USER)"
+mig_pass="$(read_env_val "$LUNCH_ENV_DIR/migration.env" DB_MIGRATION_PASSWORD)"
 api_db="$(read_env_val "$LUNCH_ENV_DIR/api.env" DB_NAME)"
 [[ "$mysql_db" == "$mig_db" && "$mysql_db" == "$api_db" ]] || {
   echo "ERROR: DB_NAME mismatch across mysql.env, migration.env, and api.env." >&2; exit 3
@@ -245,7 +219,7 @@ if [[ -s "$LUNCH_ENV_DIR/monitor-db.env" ]]; then
 fi
 
 redis_pw="$(read_env_val "$LUNCH_ENV_DIR/redis.env" REDIS_PASSWORD)"
-api_redis_pw="$(read_env_val "$LUNCH_ENV_DIR/api.env" REDIS_PASSWORD 2>/dev/null || true)"
+api_redis_pw="$(read_env_opt "$LUNCH_ENV_DIR/api.env" REDIS_PASSWORD)"
 [[ -n "$redis_pw" && "$redis_pw" == "$api_redis_pw" ]] || {
   echo "ERROR: REDIS_PASSWORD missing or mismatched between redis.env and api.env." >&2; exit 3
 }
@@ -256,7 +230,7 @@ PUBLIC_HEALTH_URL="${STAGING_PUBLIC_HEALTH_URL:-}"
 if [[ -s "$LUNCH_ENV_DIR/tunnel.env" ]]; then
   TUNNEL_ENABLED=true
   if [[ -z "$PUBLIC_HEALTH_URL" ]]; then
-    PUBLIC_HEALTH_URL="$(read_env_val "$LUNCH_ENV_DIR/tunnel.env" STAGING_PUBLIC_HEALTH_URL 2>/dev/null || true)"
+    PUBLIC_HEALTH_URL="$(read_env_opt "$LUNCH_ENV_DIR/tunnel.env" STAGING_PUBLIC_HEALTH_URL)"
   fi
   if [[ -z "$PUBLIC_HEALTH_URL" ]] || [[ ! "$PUBLIC_HEALTH_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?/healthz$ ]] \
      || grep -Eqi '(localhost|127\.0\.0\.1|example\.com|example\.test|PHASE2_REPLACE|CHANGE_ME)' <<< "$PUBLIC_HEALTH_URL"; then
@@ -265,7 +239,7 @@ if [[ -s "$LUNCH_ENV_DIR/tunnel.env" ]]; then
   fi
 fi
 
-# Legacy upgrade safety guards (MySQL + Redis volumes, legacy nginx proxy, legacy release records).
+# Legacy upgrade safety guards (MySQL + Redis volumes, legacy nginx proxy).
 check_volume_guard() {
   local svc="$1" target_vol="$2" legacy_vol="$3" allow_coexist="$4"
   local has_target=false has_legacy=false
@@ -292,56 +266,22 @@ if docker ps -a --filter "label=com.docker.compose.project=${COMPOSE_PROJECT}" -
   exit 5
 fi
 
-# Inspect existing active release pointer (fail closed on corrupt/incomplete or unmigrated legacy records).
-PREV_RELEASE_DIR=""
-if [[ -L "$CURRENT_LINK" || -d "$CURRENT_LINK" ]]; then
-  PREV_RELEASE_DIR="$(cd "$CURRENT_LINK" && pwd -P)"
-  validate_release_dir "$PREV_RELEASE_DIR" || {
-    echo "ERROR: Active release '$CURRENT_LINK' ($PREV_RELEASE_DIR) is incomplete; refusing to deploy until repaired." >&2
-    exit 5
-  }
-elif [[ -e "$root/staging/last-good" || -d "$root/staging/last-good-config" ]]; then
-  echo "ERROR: Legacy release record (last-good / last-good-config) detected without atomic 'current' release directory." >&2
-  echo "       Migrate or archive legacy release records per docs/staging-deployment/lld-neon.md §5 before deploying." >&2
-  exit 5
-fi
-
-# Retain at most the 2 newest failed-rel-* directories; never touches normal rel-* releases.
-prune_failed_releases() {
-  [[ -d "$RELEASES_DIR" ]] || return 0
-  python3 - "$RELEASES_DIR" <<'INNER_PY'
-import shutil, sys
-from pathlib import Path
-
-releases_dir = Path(sys.argv[1])
-failed = sorted(
-    [d for d in releases_dir.iterdir() if d.is_dir() and d.name.startswith("failed-rel-")],
-    key=lambda d: d.name,
-    reverse=True,
-)
-for d in failed[2:]:
-    shutil.rmtree(d, ignore_errors=True)
-INNER_PY
-}
+# Pre-flight validation of BOTH `current` and `previous` symlinks BEFORE touching or staging anything.
+PREV_RELEASE_DIR="$(python3 "$RELEASE_MANAGER" preflight --staging-dir "$root/staging")"
 
 # Stage candidate release in an immutable release directory BEFORE touching anything in $CURRENT_LINK.
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 CANDIDATE_DIR="$(mktemp -d "$RELEASES_DIR/rel-${STAMP}.XXXXXXXX")"
 PROMOTED=false
 ROLLOUT_STARTED=false
+ROLLBACK_SUCCEEDED=false
 cleanup_candidate() {
   if [[ "$PROMOTED" != "true" && -n "${CANDIDATE_DIR:-}" && -d "$CANDIDATE_DIR" ]]; then
-    if [[ "$ROLLOUT_STARTED" == "true" ]]; then
-      local failed_dir="$RELEASES_DIR/failed-$(basename "$CANDIDATE_DIR")"
-      if mv "$CANDIDATE_DIR" "$failed_dir" 2>/dev/null; then
-        echo "NOTICE: Preserved failed post-rollout candidate directory at '$failed_dir' (retaining latest 2 failed-rel-*)." >&2
-        prune_failed_releases || true
-      else
-        echo "WARNING: Failed to rename post-rollout candidate directory '$CANDIDATE_DIR' to '$failed_dir'; keeping directory in place." >&2
-      fi
-    else
-      rm -rf "$CANDIDATE_DIR"
-    fi
+    python3 "$RELEASE_MANAGER" handle-failure \
+      --staging-dir "$root/staging" \
+      --candidate-dir "$CANDIDATE_DIR" \
+      --rollout-started "$ROLLOUT_STARTED" \
+      --rollback-succeeded "$ROLLBACK_SUCCEEDED" || true
   fi
 }
 trap cleanup_candidate EXIT
@@ -371,12 +311,13 @@ cand_stack=(docker compose -p "$COMPOSE_PROJECT" -f "$CANDIDATE_DIR/compose.stag
 "${cand_stack[@]}" pull api ai web
 "${cand_stack[@]}" up -d --wait --wait-timeout 180 mysql redis
 
-# Canonical Flyway version query (ordered by installed_rank, never string MAX(version)).
-FLYWAY_VERSION_SQL="SELECT COALESCE((SELECT version FROM flyway_schema_history WHERE success = 1 AND version IS NOT NULL ORDER BY installed_rank DESC LIMIT 1), 'NONE');"
+# Canonical Flyway version query from single source of truth.
+FLYWAY_VERSION_SQL="$(tr -d '\n' < "$FLYWAY_SQL_FILE")"
+[[ -n "$FLYWAY_VERSION_SQL" ]] || { echo "ERROR: Empty Flyway SQL file: $FLYWAY_SQL_FILE" >&2; exit 2; }
 
 # Record pre-migration Flyway version (non-fatal on fresh empty DB).
-pre_flyway="$(FW_SQL="$FLYWAY_VERSION_SQL" "${cand_stack[@]}" exec -T -e FW_SQL mysql sh -ec \
-  'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h 127.0.0.1 -uroot -N -B "$MYSQL_DATABASE" -e "$FW_SQL"' 2>/dev/null || echo "NONE")"
+pre_flyway="$(FW_SQL="${FLYWAY_VERSION_SQL};" TARGET_DB="$mysql_db" "${cand_stack[@]}" exec -T -e FW_SQL -e TARGET_DB mysql sh -ec \
+  'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h 127.0.0.1 -uroot -N -B "$TARGET_DB" -e "$FW_SQL"' 2>/dev/null || echo "NONE")"
 echo "Pre-migration Flyway version: ${pre_flyway}"
 
 # Encrypted, checksum-verified pre-deploy backup targeting verified DB_NAME (never touches scheduled backup status).
@@ -391,7 +332,16 @@ BACKUP_SKIP_R2="${PRE_DEPLOY_SKIP_R2:-true}" \
   bash "$REPO_ROOT/scripts/backup/backup-mysql.sh"
 
 # Run one-shot Flyway migration under shared DB ops lock so scheduled backups cannot collide with DDL.
+# Verify post-connect SELECT DATABASE() via migration credentials before running Flyway.
 run_migration() {
+  local mig_actual_db
+  mig_actual_db="$(MIG_USER="$mig_user" MIG_PASS="$mig_pass" MIG_DB="$mig_db" \
+    "${cand_stack[@]}" exec -T -e MIG_USER -e MIG_PASS -e MIG_DB mysql sh -ec \
+    'MYSQL_PWD="$MIG_PASS" exec mysql --ssl-mode=REQUIRED -h 127.0.0.1 -u "$MIG_USER" -N -B "$MIG_DB" -e "SELECT DATABASE();"')"
+  if [[ "$mig_actual_db" != "$mysql_db" ]]; then
+    echo "ERROR: Migrator connection SELECT DATABASE() returned '${mig_actual_db}', expected '${mysql_db}'." >&2
+    return 3
+  fi
   "${cand_stack[@]}" run --rm --no-deps migration
 }
 if command -v flock >/dev/null 2>&1; then
@@ -407,23 +357,26 @@ else
   run_migration
 fi
 
-failed_mig="$("${cand_stack[@]}" exec -T mysql sh -ec \
-  'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h 127.0.0.1 -uroot -N -B "$MYSQL_DATABASE" -e "SELECT COUNT(*) FROM flyway_schema_history WHERE success = 0;"')"
+failed_mig="$(TARGET_DB="$mysql_db" "${cand_stack[@]}" exec -T -e TARGET_DB mysql sh -ec \
+  'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h 127.0.0.1 -uroot -N -B "$TARGET_DB" -e "SELECT COUNT(*) FROM flyway_schema_history WHERE success = 0;"')"
 if [[ "$failed_mig" != "0" ]]; then
   echo "ERROR: Flyway reports $failed_mig failed migration(s). Active release '$CURRENT_LINK' was NOT modified. Freeze writes and follow partial-migration runbook in docs/staging-deployment/hld-neon.md." >&2
   exit 1
 fi
-post_flyway="$(FW_SQL="$FLYWAY_VERSION_SQL" "${cand_stack[@]}" exec -T -e FW_SQL mysql sh -ec \
-  'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h 127.0.0.1 -uroot -N -B "$MYSQL_DATABASE" -e "$FW_SQL"')"
+post_flyway="$(FW_SQL="${FLYWAY_VERSION_SQL};" TARGET_DB="$mysql_db" "${cand_stack[@]}" exec -T -e FW_SQL -e TARGET_DB mysql sh -ec \
+  'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h 127.0.0.1 -uroot -N -B "$TARGET_DB" -e "$FW_SQL"')"
 echo "Post-migration Flyway version: ${post_flyway} (was: ${pre_flyway})"
 
 # Verify llm_app holds EXACTLY the required per-table privileges from deploy/db-app-grants.json
-# (zero missing, zero unexpected table/schema/global grants, zero GRANT OPTION) before rolling out new images.
+# via the shared deploy/verify_db_grants.py verifier (strict CURRENT_USER(), global/dynamic/schema/table/column,
+# and root-perspective role_edges/default_roles checks) before rolling out new images.
 verify_app_table_grants() {
   local grants_file="$SCRIPT_DIR/db-app-grants.json"
   [[ -r "$grants_file" ]] || { echo "ERROR: Missing readable grants manifest: $grants_file" >&2; exit 3; }
 
-  local app_user app_pass cur_user user_privs schema_privs table_privs
+  local app_user app_pass grantee
+  local self_cur self_u self_s self_t self_c
+  local root_u root_s root_t root_c root_gg root_re root_dr
   app_user="$(read_env_val "$LUNCH_ENV_DIR/api.env" DB_APP_USER)"
   app_pass="$(read_env_val "$LUNCH_ENV_DIR/api.env" DB_APP_PASSWORD)"
   [[ "$api_db" =~ ^[A-Za-z_][A-Za-z0-9_]{0,31}$ ]] || { echo "ERROR: Invalid DB_NAME: $api_db" >&2; exit 3; }
@@ -437,78 +390,50 @@ verify_app_table_grants() {
       'MYSQL_PWD="$CHECK_PASS" exec mysql --ssl-mode=REQUIRED -h 127.0.0.1 -u "$CHECK_USER" -N -B -r -e "$CHECK_SQL"'
   }
 
-  cur_user="$(run_app_sql "SELECT CURRENT_USER();")"
-  user_privs="$(run_app_sql "SELECT PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.USER_PRIVILEGES;")"
-  schema_privs="$(run_app_sql "SELECT TABLE_SCHEMA, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.SCHEMA_PRIVILEGES;")"
-  table_privs="$(run_app_sql "SELECT TABLE_SCHEMA, TABLE_NAME, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.TABLE_PRIVILEGES;")"
+  run_root_sql() {
+    local sql="$1"
+    CHECK_SQL="$sql" \
+      "${cand_stack[@]}" exec -T -e CHECK_SQL mysql sh -ec \
+      'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot -N -B -r -e "$CHECK_SQL"'
+  }
 
-  CUR_USER="$cur_user" USER_PRIVS="$user_privs" SCHEMA_PRIVS="$schema_privs" TABLE_PRIVS="$table_privs" \
-    python3 - "$grants_file" "$app_user" "$api_db" <<'INNER_PY'
-import json, os, sys
+  grantee="'''${app_user}''@''%'''"
+  self_cur="$(run_app_sql "SELECT CURRENT_USER();")"
+  self_u="$(run_app_sql "SELECT PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.USER_PRIVILEGES;")"
+  self_s="$(run_app_sql "SELECT TABLE_SCHEMA, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.SCHEMA_PRIVILEGES;")"
+  self_t="$(run_app_sql "SELECT TABLE_SCHEMA, TABLE_NAME, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.TABLE_PRIVILEGES;")"
+  self_c="$(run_app_sql "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.COLUMN_PRIVILEGES;")"
 
-grants_file, app_user, db_name = sys.argv[1:4]
-doc = json.loads(open(grants_file, encoding="utf-8").read())
-expected = {tbl: {p.upper() for p in privs} for tbl, privs in doc["grants"].items()}
+  root_u="$(run_root_sql "SELECT PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.USER_PRIVILEGES WHERE GRANTEE = ${grantee};")"
+  root_s="$(run_root_sql "SELECT TABLE_SCHEMA, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE = ${grantee};")"
+  root_t="$(run_root_sql "SELECT TABLE_SCHEMA, TABLE_NAME, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.TABLE_PRIVILEGES WHERE GRANTEE = ${grantee};")"
+  root_c="$(run_root_sql "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.COLUMN_PRIVILEGES WHERE GRANTEE = ${grantee};")"
+  root_gg="$(run_root_sql "SELECT PRIV, WITH_GRANT_OPTION FROM mysql.global_grants WHERE USER = '${app_user}' AND HOST = '%';")"
+  root_re="$(run_root_sql "SELECT FROM_USER, FROM_HOST, WITH_ADMIN_OPTION FROM mysql.role_edges WHERE TO_USER = '${app_user}' AND TO_HOST = '%';")"
+  root_dr="$(run_root_sql "SELECT DEFAULT_ROLE_USER, DEFAULT_ROLE_HOST FROM mysql.default_roles WHERE USER = '${app_user}' AND HOST = '%';")"
 
-cur_user = os.environ.get("CUR_USER", "").strip()
-if not cur_user.startswith(f"{app_user}@"):
-    print(f"ERROR: Unexpected MySQL CURRENT_USER() '{cur_user}' (expected '{app_user}@%')", file=sys.stderr)
-    sys.exit(1)
-
-unexpected_global = []
-for line in os.environ.get("USER_PRIVS", "").splitlines():
-    parts = line.split("\t")
-    if len(parts) == 2:
-        priv, gr = parts[0].strip().upper(), parts[1].strip().upper()
-        if priv != "USAGE" or gr != "NO":
-            unexpected_global.append(f"{priv} (grantable={gr})")
-
-unexpected_schema = [ln.strip() for ln in os.environ.get("SCHEMA_PRIVS", "").splitlines() if ln.strip()]
-
-actual: dict[str, set[str]] = {}
-unexpected_scope = []
-for line in os.environ.get("TABLE_PRIVS", "").splitlines():
-    parts = line.split("\t")
-    if len(parts) == 4:
-        sch, tbl, priv, gr = parts[0].strip(), parts[1].strip(), parts[2].strip().upper(), parts[3].strip().upper()
-        if sch != db_name or gr != "NO":
-            unexpected_scope.append(f"{sch}.{tbl}:{priv} (grantable={gr})")
-        else:
-            actual.setdefault(tbl, set()).add(priv)
-
-missing = {}
-unexpected_table = {}
-for tbl in sorted(set(expected) | set(actual)):
-    exp = expected.get(tbl, set())
-    act = actual.get(tbl, set())
-    if exp - act:
-        missing[tbl] = sorted(exp - act)
-    if act - exp:
-        unexpected_table[tbl] = sorted(act - exp)
-
-if missing or unexpected_table or unexpected_schema or unexpected_global or unexpected_scope:
-    print(
-        f"ERROR: DB user '{app_user}' effective grants on '{db_name}' do not strictly match {grants_file}:",
-        file=sys.stderr,
-    )
-    for tbl, privs in missing.items():
-        print(f"  - MISSING on {tbl}: {', '.join(privs)}", file=sys.stderr)
-    for tbl, privs in unexpected_table.items():
-        print(f"  - UNEXPECTED on {tbl}: {', '.join(privs)}", file=sys.stderr)
-    for item in unexpected_scope:
-        print(f"  - UNEXPECTED table scope/grantable: {item}", file=sys.stderr)
-    for item in unexpected_schema:
-        print(f"  - UNEXPECTED schema privilege: {item}", file=sys.stderr)
-    for item in unexpected_global:
-        print(f"  - UNEXPECTED global privilege: {item}", file=sys.stderr)
-    print(
-        "Aborting before rollout (active release untouched). After Owner approval (workflow 7.2), run: deploy/init-db-users.sh --phase post-migrate",
-        file=sys.stderr,
-    )
-    sys.exit(1)
-
-print(f"OK: Verified exact equality of {len(expected)} per-table grants (zero missing/excess/schema/global) for '{app_user}' on '{db_name}'.")
-INNER_PY
+  if ! SELF_CURRENT_USER="$self_cur" \
+       SELF_USER_PRIVS="$self_u" \
+       SELF_SCHEMA_PRIVS="$self_s" \
+       SELF_TABLE_PRIVS="$self_t" \
+       SELF_COL_PRIVS="$self_c" \
+       ROOT_USER_PRIVS="$root_u" \
+       ROOT_SCHEMA_PRIVS="$root_s" \
+       ROOT_TABLE_PRIVS="$root_t" \
+       ROOT_COL_PRIVS="$root_c" \
+       ROOT_GLOBAL_GRANTS="$root_gg" \
+       ROOT_ROLE_EDGES="$root_re" \
+       ROOT_DEFAULT_ROLES="$root_dr" \
+       python3 "$VERIFY_GRANTS_PY" \
+         --role app \
+         --user "$app_user" \
+         --host "%" \
+         --db-name "$api_db" \
+         --grants-file "$grants_file" \
+         --apply-table-grants true; then
+    echo "Aborting before rollout (active release untouched). After Owner approval (workflow 7.2), run: deploy/init-db-users.sh --phase post-migrate" >&2
+    exit 1
+  fi
 }
 verify_app_table_grants
 
@@ -585,74 +510,44 @@ rollout() {
   fi
 }
 
-ROLLOUT_STARTED=true
-if ! rollout "$CANDIDATE_DIR"; then
+do_rollback() {
   if [[ -n "$PREV_RELEASE_DIR" ]]; then
-    echo "Rollout failed; rolling application images AND paired configs back to complete previous release '$PREV_RELEASE_DIR'." >&2
+    echo "Rollout/promotion failed; rolling application images AND paired configs back to complete previous release '$PREV_RELEASE_DIR'." >&2
     if ! load_release_images "$PREV_RELEASE_DIR"; then
       echo "ERROR: Previous release '$PREV_RELEASE_DIR' failed completeness check; refusing partial rollback." >&2
-      exit 1
+      return 1
     fi
-    rollout "$PREV_RELEASE_DIR" || echo "ERROR: Rollback rollout to '$PREV_RELEASE_DIR' also failed!" >&2
+    if rollout "$PREV_RELEASE_DIR"; then
+      ROLLBACK_SUCCEEDED=true
+      return 0
+    else
+      echo "ERROR: Rollback rollout to '$PREV_RELEASE_DIR' also failed!" >&2
+      return 1
+    fi
   else
-    echo "Rollout failed and no prior verified release exists to roll back to." >&2
+    echo "Rollout/promotion failed and no prior verified release exists to roll back to." >&2
+    return 1
   fi
+}
+
+# Unified rollout + promotion failure handling: promotion failure triggers the exact same rollback path.
+ROLLOUT_STARTED=true
+if ! rollout "$CANDIDATE_DIR"; then
+  do_rollback || true
   exit 1
 fi
 
-# Atomically switch active release pointer ONLY after rollout + smoke + Tunnel readiness succeed.
-# Preserves previous complete release at $PREVIOUS_LINK and performs ONE atomic rename(2) on $CURRENT_LINK.
-# Guard: current and previous must NEVER point to failed-rel-* directories.
-CANDIDATE_BASE="$(basename "$CANDIDATE_DIR")"
-[[ "$CANDIDATE_BASE" == rel-* && "$CANDIDATE_BASE" != failed-rel-* ]] || {
-  echo "ERROR: Refusing to point current at non-release directory '$CANDIDATE_DIR'." >&2
-  exit 1
-}
-CANDIDATE_REL="releases/${CANDIDATE_BASE}"
-if [[ -n "$PREV_RELEASE_DIR" && "$PREV_RELEASE_DIR" != "$CANDIDATE_DIR" ]]; then
-  PREV_BASE="$(basename "$PREV_RELEASE_DIR")"
-  [[ "$PREV_BASE" == rel-* && "$PREV_BASE" != failed-rel-* ]] || {
-    echo "ERROR: Refusing to point previous at non-release directory '$PREV_RELEASE_DIR'." >&2
-    exit 1
-  }
-  PREV_REL="releases/${PREV_BASE}"
-  atomic_symlink "$PREV_REL" "$PREVIOUS_LINK"
+promote_args=(--staging-dir "$root/staging" --candidate-dir "$CANDIDATE_DIR")
+if [[ -n "$PREV_RELEASE_DIR" ]]; then
+  promote_args+=(--prev-release-dir "$PREV_RELEASE_DIR")
 fi
-atomic_symlink "$CANDIDATE_REL" "$CURRENT_LINK"
+if ! python3 "$RELEASE_MANAGER" promote "${promote_args[@]}"; then
+  echo "ERROR: Atomic release promotion failed after rollout; rolling back running stack to previous release." >&2
+  do_rollback || true
+  exit 1
+fi
 PROMOTED=true
 
-# Retain current, previous, and the 3 newest normal rel-* releases; retain at most the 2 newest failed-rel-* dirs.
-python3 - "$RELEASES_DIR" "$CURRENT_LINK" "$PREVIOUS_LINK" <<'INNER_PY'
-import shutil, sys
-from pathlib import Path
+python3 "$RELEASE_MANAGER" prune --staging-dir "$root/staging" --promoted-release "$CANDIDATE_DIR"
 
-releases_dir = Path(sys.argv[1])
-keep = set()
-for link in sys.argv[2:4]:
-    p = Path(link)
-    if p.exists():
-        resolved = p.resolve()
-        if resolved.name.startswith("rel-") and not resolved.name.startswith("failed-rel-"):
-            keep.add(resolved)
-
-dirs = sorted(
-    [d for d in releases_dir.iterdir() if d.is_dir() and d.name.startswith("rel-")],
-    key=lambda d: d.name,
-    reverse=True,
-)
-for d in dirs[:3]:
-    keep.add(d.resolve())
-for d in dirs[3:]:
-    if d.resolve() not in keep:
-        shutil.rmtree(d, ignore_errors=True)
-
-failed_dirs = sorted(
-    [d for d in releases_dir.iterdir() if d.is_dir() and d.name.startswith("failed-rel-")],
-    key=lambda d: d.name,
-    reverse=True,
-)
-for d in failed_dirs[2:]:
-    shutil.rmtree(d, ignore_errors=True)
-INNER_PY
-
-echo "OK: Promoted verified release '${CANDIDATE_REL}' atomically to '${CURRENT_LINK}'."
+echo "OK: Promoted verified release 'releases/$(basename "$CANDIDATE_DIR")' atomically to '${CURRENT_LINK}'."

@@ -7,7 +7,10 @@
 #   - DB_BACKUP_USER (llm_backup): SELECT/SHOW VIEW/TRIGGER/EVENT + SHOW_ROUTINE for mysqldump
 #   - DB_MONITOR_USER (llm_monitor): SELECT on ai_request only for health-monitor.sh
 # Privilege reconciliation is ADDITIVE-FIRST (grants missing privileges before revoking excess
-# table/schema/global privileges) so active accounts do not suffer a REVOKE-ALL outage window.
+# role/column/table/schema/global privileges and GRANT OPTION) so active accounts do not suffer
+# a REVOKE-ALL outage window. Dynamic privilege WITH GRANT OPTION drift is repaired by targeted
+# revoke+regrant. Post-reconciliation verification delegates to deploy/verify_db_grants.py
+# (shared with deploy/staging.sh) across all managed accounts.
 # Note: MySQL GRANT/REVOKE statements are non-transactional; if reconciliation fails mid-way,
 # this script dumps current SHOW GRANTS for all managed accounts and prints recovery steps.
 # All accounts enforce REQUIRE SSL. Never passes passwords in CLI argv or echoes credentials to stdout.
@@ -22,10 +25,10 @@ while [[ $# -gt 0 ]]; do
       cat <<'EOF'
 Usage: deploy/init-db-users.sh [--phase auto|pre-migrate|post-migrate]
   auto          Create/update accounts; reconcile per-table app/monitor grants from deploy/db-app-grants.json if migrated (default)
-  pre-migrate   Fresh DB ONLY: create DB, migrator/backup accounts, and zero-grant app/monitor shells before Flyway runs
-                (exits 10 and refuses to run if Flyway/business tables already exist so live llm_app privileges are never touched)
+  pre-migrate   Fresh DB ONLY (0 base tables): create DB, migrator/backup accounts, and zero-grant app/monitor shells before Flyway runs
+                (exits 10 and refuses to run if ANY base table already exists so live llm_app privileges are never touched)
   post-migrate  Require Flyway (>= MIN_FLYWAY_VERSION, zero failed migrations, gate seed rows) + all tables in
-                deploy/db-app-grants.json to exist, reconcile grants additive-first, and verify boundaries
+                deploy/db-app-grants.json to exist, reconcile grants additive-first, and verify exact boundaries & zero roles
 EOF
       exit 0
       ;;
@@ -39,8 +42,16 @@ case "$PHASE" in
 esac
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 GRANTS_FILE="${DB_APP_GRANTS_FILE:-$SCRIPT_DIR/db-app-grants.json}"
+VERIFY_GRANTS_PY="${VERIFY_DB_GRANTS_PY:-$SCRIPT_DIR/verify_db_grants.py}"
+FLYWAY_SQL_FILE="${FLYWAY_VERSION_SQL_FILE:-$SCRIPT_DIR/sql/flyway-latest-version.sql}"
+ENV_FILE_TOOL="${ENV_FILE_TOOL:-$REPO_ROOT/scripts/ops/env_file.py}"
+
 [[ -r "$GRANTS_FILE" ]] || { echo "ERROR: Missing readable grants manifest: $GRANTS_FILE" >&2; exit 2; }
+[[ -r "$VERIFY_GRANTS_PY" ]] || { echo "ERROR: Missing readable grant verifier: $VERIFY_GRANTS_PY" >&2; exit 2; }
+[[ -r "$FLYWAY_SQL_FILE" ]] || { echo "ERROR: Missing readable Flyway SQL file: $FLYWAY_SQL_FILE" >&2; exit 2; }
+[[ -r "$ENV_FILE_TOOL" ]] || { echo "ERROR: Missing readable env parser: $ENV_FILE_TOOL" >&2; exit 2; }
 
 LUNCH_ROOT="${LUNCH_ROOT:-/opt/large-lunch}"
 LUNCH_ENV_DIR="${LUNCH_ENV_DIR:-$LUNCH_ROOT/env}"
@@ -60,7 +71,7 @@ if [[ -n "$DIRECT_MYSQL_HOST" || -n "$DIRECT_MYSQL_PORT" ]]; then
 else
   COMPOSE_PROJECT="${LUNCH_COMPOSE_PROJECT:-large-lunch-staging}"
   if [[ -z "${LUNCH_COMPOSE_FILE:-}" ]]; then
-    if [[ -r "$LUNCH_ROOT/staging/current/compose.staging.yaml" ]]; then
+    if [[ -r "$LUNCH_ROOT/staging/current/compose.staging.yaml" && ! -e "$LUNCH_ROOT/staging/current/.failed-release" ]]; then
       COMPOSE_FILE="$LUNCH_ROOT/staging/current/compose.staging.yaml"
     else
       COMPOSE_FILE="$LUNCH_ROOT/staging/compose.staging.yaml"
@@ -75,7 +86,7 @@ fi
 
 read_env_val() {
   local file="$1" key="$2"
-  awk -F= -v k="$key" '$1 == k { sub(/^[^=]*=/, ""); print; found=1; exit } END { if (!found) exit 1 }' "$file"
+  python3 "$ENV_FILE_TOOL" get "$file" "$key"
 }
 
 stat_mode() {
@@ -117,7 +128,7 @@ check_env_perms() {
 validate_ident() {
   local name="$1" val="$2"
   [[ "$val" =~ ^[A-Za-z_][A-Za-z0-9_]{0,31}$ ]] || {
-    echo "Invalid MySQL identifier for $name: $val" >&2
+    echo "Invalid MySQL identifier for $name" >&2
     exit 2
   }
 }
@@ -135,6 +146,7 @@ for f in mysql migration api; do
   env_path="$LUNCH_ENV_DIR/$f.env"
   test -s "$env_path" || { echo "Missing $env_path" >&2; exit 2; }
   check_env_perms "$env_path"
+  python3 "$ENV_FILE_TOOL" check "$env_path"
 done
 
 DB_NAME="$(read_env_val "$LUNCH_ENV_DIR/mysql.env" MYSQL_DATABASE)"
@@ -171,6 +183,7 @@ BACKUP_USER=""
 BACKUP_PASS=""
 if [[ -s "$LUNCH_ENV_DIR/backup-db.env" ]]; then
   check_env_perms "$LUNCH_ENV_DIR/backup-db.env"
+  python3 "$ENV_FILE_TOOL" check "$LUNCH_ENV_DIR/backup-db.env"
   BACKUP_DB="$(read_env_val "$LUNCH_ENV_DIR/backup-db.env" DB_NAME)"
   BACKUP_USER="$(read_env_val "$LUNCH_ENV_DIR/backup-db.env" DB_BACKUP_USER)"
   BACKUP_PASS="$(read_env_val "$LUNCH_ENV_DIR/backup-db.env" DB_BACKUP_PASSWORD)"
@@ -192,6 +205,7 @@ MON_USER=""
 MON_PASS=""
 if [[ -s "$LUNCH_ENV_DIR/monitor-db.env" ]]; then
   check_env_perms "$LUNCH_ENV_DIR/monitor-db.env"
+  python3 "$ENV_FILE_TOOL" check "$LUNCH_ENV_DIR/monitor-db.env"
   MON_DB="$(read_env_val "$LUNCH_ENV_DIR/monitor-db.env" DB_NAME)"
   MON_USER="$(read_env_val "$LUNCH_ENV_DIR/monitor-db.env" DB_MONITOR_USER)"
   MON_PASS="$(read_env_val "$LUNCH_ENV_DIR/monitor-db.env" DB_MONITOR_PASSWORD)"
@@ -212,6 +226,8 @@ fi
 DB_GRANT_PATTERN="$(escape_db_grant_pattern "$DB_NAME")"
 MIG_PASS_ESC="$(sql_escape "$MIG_PASS")"
 APP_PASS_ESC="$(sql_escape "$APP_PASS")"
+FLYWAY_VERSION_SQL="$(tr -d '\n' < "$FLYWAY_SQL_FILE")"
+[[ -n "$FLYWAY_VERSION_SQL" ]] || { echo "ERROR: Empty Flyway SQL file: $FLYWAY_SQL_FILE" >&2; exit 2; }
 
 if [[ "$DIRECT_MYSQL_MODE" == "false" ]]; then
   export API_IMAGE="${API_IMAGE:-placeholder/api}"
@@ -232,9 +248,8 @@ mysql_root() {
 # Ensure target schema exists first, then inspect existing tables & migration readiness BEFORE changing any privileges.
 mysql_root -e "CREATE DATABASE IF NOT EXISTS \`${DB_NAME}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci;"
 
-EXISTING_TABLES="$(mysql_root -N -B -e "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = '${DB_NAME}' AND TABLE_TYPE = 'BASE TABLE';")"
+EXISTING_TABLES="$(mysql_root -N -B -r -e "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = '${DB_NAME}' AND TABLE_TYPE = 'BASE TABLE';")"
 
-FLYWAY_VERSION_SQL="SELECT COALESCE((SELECT version FROM flyway_schema_history WHERE success = 1 AND version IS NOT NULL ORDER BY installed_rank DESC LIMIT 1), 'NONE');"
 FLYWAY_VER="NONE"
 FAILED_MIGRATIONS="0"
 GATE_ADMISSION_ROWS="0"
@@ -243,7 +258,7 @@ CATALOG_STATE_ROWS="0"
 
 if grep -qx 'flyway_schema_history' <<< "$EXISTING_TABLES"; then
   FAILED_MIGRATIONS="$(mysql_root -N -B "$DB_NAME" -e "SELECT COUNT(*) FROM flyway_schema_history WHERE success = 0;")"
-  FLYWAY_VER="$(mysql_root -N -B "$DB_NAME" -e "$FLYWAY_VERSION_SQL")"
+  FLYWAY_VER="$(mysql_root -N -B "$DB_NAME" -e "${FLYWAY_VERSION_SQL};")"
 fi
 if grep -qx 'admission_gate' <<< "$EXISTING_TABLES"; then
   GATE_ADMISSION_ROWS="$(mysql_root -N -B "$DB_NAME" -e "SELECT COUNT(*) FROM admission_gate WHERE gate_id = 1;")"
@@ -256,8 +271,8 @@ if grep -qx 'catalog_state' <<< "$EXISTING_TABLES"; then
 fi
 
 # Decide phase safety & migration readiness BEFORE touching any privileges.
-# Refuses --phase pre-migrate (exit 10) on an already-initialized schema without revoking anything.
-# Refuses --phase post-migrate/auto on failed migrations, low Flyway version, or missing gate seed rows.
+# Refuses --phase pre-migrate (exit 10) if ANY base table exists (including offline excluded tables) without revoking anything.
+# Refuses --phase post-migrate/auto on non-empty unmigrated DBs, failed migrations, low Flyway version, or missing gate seed rows.
 APPLY_TABLE_GRANTS="$(
   EXISTING_TABLES="$EXISTING_TABLES" \
   FLYWAY_VER="$FLYWAY_VER" \
@@ -293,6 +308,7 @@ for tbl, privs in grants.items():
         print(f"ERROR: Invalid privileges for table {tbl}: {privs}", file=sys.stderr)
         sys.exit(2)
 
+has_any_table = bool(existing)
 has_flyway = "flyway_schema_history" in existing
 present_granted = sorted(t for t in grants if t in existing)
 missing_granted = sorted(t for t in grants if t not in existing)
@@ -316,12 +332,13 @@ def migration_readiness_errors() -> list[str]:
     return errs
 
 if phase == "pre-migrate":
-    if has_flyway or present_granted:
+    if has_any_table:
         print(
-            f"ERROR: REFUSED_PRE_MIGRATE_ALREADY_INITIALIZED: Refusing --phase pre-migrate on already-initialized "
-            f"database '{db_name}' (flyway_schema_history={'present' if has_flyway else 'absent'}, "
+            f"ERROR: REFUSED_PRE_MIGRATE_ALREADY_INITIALIZED: Refusing --phase pre-migrate on non-empty "
+            f"database '{db_name}' (base_tables={len(existing)}, "
+            f"flyway_schema_history={'present' if has_flyway else 'absent'}, "
             f"granted_tables={len(present_granted)}/{len(grants)}). "
-            f"No privileges were modified. Use --phase post-migrate (or --phase auto) instead.",
+            f"No privileges were modified. Use --phase post-migrate (or --phase auto) on a cleanly migrated DB instead.",
             file=sys.stderr,
         )
         sys.exit(10)
@@ -338,13 +355,13 @@ elif phase == "post-migrate":
         sys.exit(1)
     print("true")
 else:  # auto
-    if not has_flyway and not present_granted:
+    if not has_any_table:
         print("false")
     else:
         errs = migration_readiness_errors()
         if errs:
             print(
-                f"ERROR: --phase auto detected a partially or failed-migrated schema '{db_name}': "
+                f"ERROR: --phase auto detected a non-empty schema '{db_name}' (base_tables={len(existing)}) without clean migration state: "
                 + "; ".join(errs)
                 + ". Refusing to modify privileges until migration completes cleanly.",
                 file=sys.stderr,
@@ -379,28 +396,36 @@ SQL
   fi
 } | mysql_root
 
-# Step 2: Inspect current effective privileges of all managed users and compute additive-first diff.
-# Missing privileges are GRANTED first; only excess table/schema/global/column privileges are REVOKED afterward.
+# Step 2: Inspect current effective privileges, dynamic grants, and role assignments of all managed users
+# and compute additive-first diff (missing GRANTs first, then targeted REVOKEs for roles/columns/tables/schemas/globals).
 MANAGED_USERS=("$MIG_USER" "$APP_USER")
 [[ -n "$BACKUP_USER" ]] && MANAGED_USERS+=("$BACKUP_USER")
 [[ -n "$MON_USER" ]] && MANAGED_USERS+=("$MON_USER")
 
 GRANTEES_IN=""
+USERS_IN=""
 for u in "${MANAGED_USERS[@]}"; do
   g="'''${u}''@''%'''"
   GRANTEES_IN="${GRANTEES_IN:+${GRANTEES_IN}, }${g}"
+  USERS_IN="${USERS_IN:+${USERS_IN}, }'${u}'"
 done
 
 CUR_USER_PRIVS="$(mysql_root -N -B -r -e "SELECT GRANTEE, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.USER_PRIVILEGES WHERE GRANTEE IN (${GRANTEES_IN});")"
 CUR_SCHEMA_PRIVS="$(mysql_root -N -B -r -e "SELECT GRANTEE, TABLE_SCHEMA, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE IN (${GRANTEES_IN});")"
 CUR_TABLE_PRIVS="$(mysql_root -N -B -r -e "SELECT GRANTEE, TABLE_SCHEMA, TABLE_NAME, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.TABLE_PRIVILEGES WHERE GRANTEE IN (${GRANTEES_IN});")"
 CUR_COL_PRIVS="$(mysql_root -N -B -r -e "SELECT GRANTEE, TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, PRIVILEGE_TYPE FROM information_schema.COLUMN_PRIVILEGES WHERE GRANTEE IN (${GRANTEES_IN});")"
+CUR_GLOBAL_GRANTS="$(mysql_root -N -B -r -e "SELECT USER, HOST, PRIV, WITH_GRANT_OPTION FROM mysql.global_grants WHERE HOST = '%' AND USER IN (${USERS_IN});")"
+CUR_ROLE_EDGES="$(mysql_root -N -B -r -e "SELECT FROM_USER, FROM_HOST, TO_USER, TO_HOST FROM mysql.role_edges WHERE TO_HOST = '%' AND TO_USER IN (${USERS_IN});")"
+CUR_DEFAULT_ROLES="$(mysql_root -N -B -r -e "SELECT USER, HOST, DEFAULT_ROLE_USER, DEFAULT_ROLE_HOST FROM mysql.default_roles WHERE HOST = '%' AND USER IN (${USERS_IN});")"
 
 RECONCILE_SQL="$(
   CUR_USER_PRIVS="$CUR_USER_PRIVS" \
   CUR_SCHEMA_PRIVS="$CUR_SCHEMA_PRIVS" \
   CUR_TABLE_PRIVS="$CUR_TABLE_PRIVS" \
   CUR_COL_PRIVS="$CUR_COL_PRIVS" \
+  CUR_GLOBAL_GRANTS="$CUR_GLOBAL_GRANTS" \
+  CUR_ROLE_EDGES="$CUR_ROLE_EDGES" \
+  CUR_DEFAULT_ROLES="$CUR_DEFAULT_ROLES" \
   python3 - "$GRANTS_FILE" "$DB_NAME" "$DB_GRANT_PATTERN" "$APPLY_TABLE_GRANTS" "$MIG_USER" "$APP_USER" "$BACKUP_USER" "$MON_USER" <<'INNER_PY'
 import json, os, sys
 
@@ -412,30 +437,31 @@ def q_ident(name: str) -> str:
     bt = chr(96)
     return bt + name.replace(bt, bt + bt) + bt
 
+def q_str(val: str) -> str:
+    return "'" + val.replace("'", "''") + "'"
+
 def grantee_to_user(grantee: str) -> str:
-    # Format in information_schema: 'user'@'%'
     if grantee.startswith("'") and "'@'" in grantee:
         return grantee[1:].split("'@'", 1)[0]
     return grantee
 
-# Desired privilege specs per user: global, schema{pattern: set}, table{(schema, table): set}
 desired: dict[str, dict] = {
     mig_user: {
-        "global": set(),
+        "dynamic_global": set(),
         "schema": {
             db_pat: {"ALTER", "CREATE", "DELETE", "DROP", "INDEX", "INSERT", "REFERENCES", "SELECT", "UPDATE"},
         },
         "table": {},
     },
     app_user: {
-        "global": set(),
+        "dynamic_global": set(),
         "schema": {},
         "table": {(db_name, tbl): {p.upper() for p in privs} for tbl, privs in doc["grants"].items()} if apply_tbl else {},
     },
 }
 if backup_user:
     desired[backup_user] = {
-        "global": {"SHOW_ROUTINE"},
+        "dynamic_global": {"SHOW_ROUTINE"},
         "schema": {
             db_pat: {"SELECT", "SHOW VIEW", "TRIGGER", "EVENT"},
         },
@@ -443,13 +469,38 @@ if backup_user:
     }
 if mon_user:
     desired[mon_user] = {
-        "global": set(),
+        "dynamic_global": set(),
         "schema": {},
         "table": {(db_name, "ai_request"): {"SELECT"}} if apply_tbl else {},
     }
 
-cur_global: dict[str, set[str]] = {u: set() for u in desired}
-cur_global_grantable: dict[str, bool] = {u: False for u in desired}
+# Dynamic global privileges from mysql.global_grants (per-privilege WITH_GRANT_OPTION)
+cur_dyn: dict[str, dict[str, str]] = {u: {} for u in desired}
+for line in os.environ.get("CUR_GLOBAL_GRANTS", "").splitlines():
+    parts = line.split("\t")
+    if len(parts) == 4:
+        u, _h, priv, wgo = parts[0], parts[1], parts[2].strip().upper(), parts[3].strip().upper()
+        if u in desired:
+            cur_dyn[u][priv] = wgo
+
+# Role edges & default roles (managed accounts must hold ZERO roles; revoke any found)
+cur_roles: dict[str, list[tuple[str, str]]] = {u: [] for u in desired}
+for line in os.environ.get("CUR_ROLE_EDGES", "").splitlines():
+    parts = line.split("\t")
+    if len(parts) == 4:
+        fu, fh, tu, _th = parts
+        if tu in desired:
+            cur_roles[tu].append((fu, fh))
+
+has_default_roles: set[str] = set()
+for line in os.environ.get("CUR_DEFAULT_ROLES", "").splitlines():
+    parts = line.split("\t")
+    if len(parts) == 4 and parts[0] in desired:
+        has_default_roles.add(parts[0])
+
+# Static global privileges from USER_PRIVILEGES (excluding dynamic privileges already tracked in mysql.global_grants)
+cur_static_global: dict[str, set[str]] = {u: set() for u in desired}
+cur_static_global_grantable: dict[str, bool] = {u: False for u in desired}
 for line in os.environ.get("CUR_USER_PRIVS", "").splitlines():
     parts = line.split("\t")
     if len(parts) == 3:
@@ -457,10 +508,13 @@ for line in os.environ.get("CUR_USER_PRIVS", "").splitlines():
         if u not in desired:
             continue
         priv = parts[1].strip().upper()
+        gr = parts[2].strip().upper()
+        if priv in cur_dyn[u]:
+            continue
         if priv != "USAGE":
-            cur_global[u].add(priv)
-        if parts[2].strip().upper() == "YES":
-            cur_global_grantable[u] = True
+            cur_static_global[u].add(priv)
+        if gr == "YES":
+            cur_static_global_grantable[u] = True
 
 cur_schema: dict[str, dict[str, set[str]]] = {u: {} for u in desired}
 cur_schema_grantable: dict[str, set[str]] = {u: set() for u in desired}
@@ -504,9 +558,9 @@ revoke_stmts: list[str] = []
 for u, spec in desired.items():
     target_user = f"'{u}'@'%'"
     # 1. ADDITIVE GRANTS FIRST (never causes a zero-grant window for active accounts)
-    miss_g = sorted(spec["global"] - cur_global[u])
-    if miss_g:
-        grant_stmts.append(f"GRANT {', '.join(miss_g)} ON *.* TO {target_user};")
+    miss_dyn = sorted(spec["dynamic_global"] - set(cur_dyn[u].keys()))
+    if miss_dyn:
+        grant_stmts.append(f"GRANT {', '.join(miss_dyn)} ON *.* TO {target_user};")
     for sch, req_privs in sorted(spec["schema"].items()):
         have = cur_schema[u].get(sch, set())
         miss_s = sorted(req_privs - have)
@@ -518,7 +572,12 @@ for u, spec in desired.items():
         if miss_t:
             grant_stmts.append(f"GRANT {', '.join(miss_t)} ON {q_ident(sch)}.{q_ident(tbl)} TO {target_user};")
 
-    # 2. TARGETED REVOKES OF EXCESS PRIVILEGES ONLY (column -> table -> schema -> global)
+    # 2. TARGETED REVOKES OF EXCESS ROLES & PRIVILEGES (roles -> column -> table -> schema -> dynamic -> static global)
+    if u in has_default_roles or cur_roles[u]:
+        revoke_stmts.append(f"SET DEFAULT ROLE NONE TO {target_user};")
+    for fu, fh in sorted(set(cur_roles[u])):
+        revoke_stmts.append(f"REVOKE {q_str(fu)}@{q_str(fh)} FROM {target_user};")
+
     for (sch, tbl, col), privs in sorted(cur_col[u].items()):
         for p in sorted(privs):
             revoke_stmts.append(f"REVOKE {p} ({q_ident(col)}) ON {q_ident(sch)}.{q_ident(tbl)} FROM {target_user};")
@@ -539,11 +598,20 @@ for u, spec in desired.items():
         if excess:
             revoke_stmts.append(f"REVOKE {', '.join(excess)} ON {q_ident(sch)}.* FROM {target_user};")
 
-    excess_g = sorted(cur_global[u] - spec["global"])
-    if cur_global_grantable[u]:
-        excess_g.append("GRANT OPTION")
-    if excess_g:
-        revoke_stmts.append(f"REVOKE {', '.join(excess_g)} ON *.* FROM {target_user};")
+    # Dynamic privileges: revoke excess, and strip WITH GRANT OPTION on desired dynamic privileges via revoke+regrant
+    excess_dyn = sorted(set(cur_dyn[u].keys()) - spec["dynamic_global"])
+    if excess_dyn:
+        revoke_stmts.append(f"REVOKE {', '.join(excess_dyn)} ON *.* FROM {target_user};")
+    grantable_req_dyn = sorted(p for p in spec["dynamic_global"] if cur_dyn[u].get(p) == "Y")
+    if grantable_req_dyn:
+        revoke_stmts.append(f"REVOKE {', '.join(grantable_req_dyn)} ON *.* FROM {target_user};")
+        revoke_stmts.append(f"GRANT {', '.join(grantable_req_dyn)} ON *.* TO {target_user};")
+
+    excess_static_g = sorted(cur_static_global[u])
+    if cur_static_global_grantable[u]:
+        excess_static_g.append("GRANT OPTION")
+    if excess_static_g:
+        revoke_stmts.append(f"REVOKE {', '.join(excess_static_g)} ON *.* FROM {target_user};")
 
 for stmt in grant_stmts:
     print(stmt)
@@ -586,15 +654,24 @@ else
 fi
 
 # Helper: run mysql check WITHOUT passing password on CLI argv (MYSQL_PWD in direct mode; name-only -e CHECK_PASS in Compose mode)
+# When db is empty "", connects without selecting a default schema (required for zero-grant pre-migrate accounts).
 run_as_user() {
   local user="$1" pass="$2" ssl_mode="$3" db="$4" sql="$5"
   if [[ "$DIRECT_MYSQL_MODE" == "true" ]]; then
-    MYSQL_PWD="$pass" mysql --protocol=TCP --ssl-mode="$ssl_mode" -h "$DIRECT_MYSQL_HOST" -P "$DIRECT_MYSQL_PORT" -u "$user" -N -B -r "$db" -e "$sql"
+    if [[ -n "$db" ]]; then
+      MYSQL_PWD="$pass" mysql --protocol=TCP --ssl-mode="$ssl_mode" -h "$DIRECT_MYSQL_HOST" -P "$DIRECT_MYSQL_PORT" -u "$user" -N -B -r "$db" -e "$sql"
+    else
+      MYSQL_PWD="$pass" mysql --protocol=TCP --ssl-mode="$ssl_mode" -h "$DIRECT_MYSQL_HOST" -P "$DIRECT_MYSQL_PORT" -u "$user" -N -B -r -e "$sql"
+    fi
   else
     CHECK_USER="$user" CHECK_PASS="$pass" CHECK_SSL="$ssl_mode" CHECK_DB="$db" CHECK_SQL="$sql" \
       "${stack[@]}" exec -T -e CHECK_USER -e CHECK_PASS -e CHECK_SSL -e CHECK_DB -e CHECK_SQL \
       "$MYSQL_SERVICE" sh -ec '
-        MYSQL_PWD="$CHECK_PASS" exec mysql --ssl-mode="$CHECK_SSL" -h 127.0.0.1 -u "$CHECK_USER" -N -B -r "$CHECK_DB" -e "$CHECK_SQL"
+        if [ -n "$CHECK_DB" ]; then
+          MYSQL_PWD="$CHECK_PASS" exec mysql --ssl-mode="$CHECK_SSL" -h 127.0.0.1 -u "$CHECK_USER" -N -B -r "$CHECK_DB" -e "$CHECK_SQL"
+        else
+          MYSQL_PWD="$CHECK_PASS" exec mysql --ssl-mode="$CHECK_SSL" -h 127.0.0.1 -u "$CHECK_USER" -N -B -r -e "$CHECK_SQL"
+        fi
       '
   fi
 }
@@ -613,23 +690,91 @@ expect_denied() {
   fi
 }
 
-echo "Verifying TLS enforcement (REQUIRED succeeds, DISABLED rejected) for $MIG_USER..."
+# Shared exact privilege & role verification (same deploy/verify_db_grants.py used by deploy/staging.sh).
+verify_managed_account() {
+  local role="$1" user="$2" pass="$3"
+  local grantee="'''${user}''@''%'''"
+  local self_cur self_u self_s self_t self_c
+  local root_u root_s root_t root_c root_gg root_re root_dr
+
+  self_cur="$(run_as_user "$user" "$pass" REQUIRED "" "SELECT CURRENT_USER();")"
+  self_u="$(run_as_user "$user" "$pass" REQUIRED "" "SELECT PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.USER_PRIVILEGES;")"
+  self_s="$(run_as_user "$user" "$pass" REQUIRED "" "SELECT TABLE_SCHEMA, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.SCHEMA_PRIVILEGES;")"
+  self_t="$(run_as_user "$user" "$pass" REQUIRED "" "SELECT TABLE_SCHEMA, TABLE_NAME, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.TABLE_PRIVILEGES;")"
+  self_c="$(run_as_user "$user" "$pass" REQUIRED "" "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.COLUMN_PRIVILEGES;")"
+
+  root_u="$(mysql_root -N -B -r -e "SELECT PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.USER_PRIVILEGES WHERE GRANTEE = ${grantee};")"
+  root_s="$(mysql_root -N -B -r -e "SELECT TABLE_SCHEMA, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.SCHEMA_PRIVILEGES WHERE GRANTEE = ${grantee};")"
+  root_t="$(mysql_root -N -B -r -e "SELECT TABLE_SCHEMA, TABLE_NAME, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.TABLE_PRIVILEGES WHERE GRANTEE = ${grantee};")"
+  root_c="$(mysql_root -N -B -r -e "SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.COLUMN_PRIVILEGES WHERE GRANTEE = ${grantee};")"
+  root_gg="$(mysql_root -N -B -r -e "SELECT PRIV, WITH_GRANT_OPTION FROM mysql.global_grants WHERE USER = '${user}' AND HOST = '%';")"
+  root_re="$(mysql_root -N -B -r -e "SELECT FROM_USER, FROM_HOST, WITH_ADMIN_OPTION FROM mysql.role_edges WHERE TO_USER = '${user}' AND TO_HOST = '%';")"
+  root_dr="$(mysql_root -N -B -r -e "SELECT DEFAULT_ROLE_USER, DEFAULT_ROLE_HOST FROM mysql.default_roles WHERE USER = '${user}' AND HOST = '%';")"
+
+  SELF_CURRENT_USER="$self_cur" \
+  SELF_USER_PRIVS="$self_u" \
+  SELF_SCHEMA_PRIVS="$self_s" \
+  SELF_TABLE_PRIVS="$self_t" \
+  SELF_COL_PRIVS="$self_c" \
+  ROOT_USER_PRIVS="$root_u" \
+  ROOT_SCHEMA_PRIVS="$root_s" \
+  ROOT_TABLE_PRIVS="$root_t" \
+  ROOT_COL_PRIVS="$root_c" \
+  ROOT_GLOBAL_GRANTS="$root_gg" \
+  ROOT_ROLE_EDGES="$root_re" \
+  ROOT_DEFAULT_ROLES="$root_dr" \
+    python3 "$VERIFY_GRANTS_PY" \
+      --role "$role" \
+      --user "$user" \
+      --host "%" \
+      --db-name "$DB_NAME" \
+      --db-grant-pattern "$DB_GRANT_PATTERN" \
+      --grants-file "$GRANTS_FILE" \
+      --apply-table-grants "$APPLY_TABLE_GRANTS"
+}
+
+echo "Verifying TLS enforcement (REQUIRED succeeds, DISABLED rejected) and exact grants for $MIG_USER..."
 run_as_user "$MIG_USER" "$MIG_PASS" REQUIRED "$DB_NAME" "SELECT 1;" | grep -q '^1$'
 if run_as_user "$MIG_USER" "$MIG_PASS" DISABLED "$DB_NAME" "SELECT 1;" >/dev/null 2>&1; then
   echo "ERROR: $MIG_USER unexpectedly connected without TLS!" >&2
   exit 1
 fi
+verify_managed_account "migrator" "$MIG_USER" "$MIG_PASS"
 
 # Verify escaped wildcard grant pattern prevents cross-schema access when DB_NAME contains '_'.
 # Safety guarantee: NEVER touch or drop any pre-existing database.
 #   1. Try distinct single-char replacements for the first '_' and pick the first candidate NOT in SCHEMATA.
 #   2. If every candidate already exists, abort with error and drop NOTHING.
 #   3. Create with plain CREATE DATABASE (no IF NOT EXISTS) and register cleanup ONLY AFTER creation succeeds.
+#   4. Probe cleanup failure emits explicit warning and exits non-zero (never silently swallowed).
 CREATED_PROBE_DB=""
-cleanup_probe() {
+drop_created_probe_db() {
   if [[ -n "$CREATED_PROBE_DB" ]]; then
-    mysql_root -e "DROP DATABASE IF EXISTS \`${CREATED_PROBE_DB}\`;" >/dev/null 2>&1 || true
+    local db_to_drop="$CREATED_PROBE_DB"
+    if [[ "$DIRECT_MYSQL_MODE" == "true" && "${INIT_DB_TEST_FAIL_PROBE_CLEANUP:-false}" == "true" ]]; then
+      echo "WARNING: Failed to drop temporary wildcard probe database '${db_to_drop}' (CI test hook INIT_DB_TEST_FAIL_PROBE_CLEANUP=true)." >&2
+      return 1
+    fi
+    if ! mysql_root -e "DROP DATABASE IF EXISTS \`${db_to_drop}\`;"; then
+      echo "WARNING: Failed to drop temporary wildcard probe database '${db_to_drop}'!" >&2
+      return 1
+    fi
+    CREATED_PROBE_DB=""
   fi
+  return 0
+}
+
+cleanup_probe() {
+  local rc=$?
+  if [[ -n "$CREATED_PROBE_DB" ]]; then
+    if ! drop_created_probe_db; then
+      echo "ERROR: Temporary wildcard probe database '${CREATED_PROBE_DB}' could not be cleaned up; manual removal required." >&2
+      if (( rc == 0 )); then
+        exit 1
+      fi
+    fi
+  fi
+  return "$rc"
 }
 trap cleanup_probe EXIT
 
@@ -659,54 +804,24 @@ if [[ "$DB_NAME" == *_* ]]; then
   fi
 fi
 
+# Verify TLS and exact grants/roles for app account (works for both pre-migrate 0-grant and post-migrate full grants).
+echo "Verifying TLS enforcement and exact least-privilege boundaries for $APP_USER..."
 if [[ "$APPLY_TABLE_GRANTS" == "true" ]]; then
-  echo "Verifying TLS enforcement and exact least-privilege boundaries for $APP_USER..."
   run_as_user "$APP_USER" "$APP_PASS" REQUIRED "$DB_NAME" "SELECT COUNT(*) FROM catalog_state;" >/dev/null
   if run_as_user "$APP_USER" "$APP_PASS" DISABLED "$DB_NAME" "SELECT 1;" >/dev/null 2>&1; then
     echo "ERROR: $APP_USER unexpectedly connected without TLS!" >&2
     exit 1
   fi
+else
+  run_as_user "$APP_USER" "$APP_PASS" REQUIRED "" "SELECT 1;" | grep -q '^1$'
+  if run_as_user "$APP_USER" "$APP_PASS" DISABLED "" "SELECT 1;" >/dev/null 2>&1; then
+    echo "ERROR: $APP_USER unexpectedly connected without TLS!" >&2
+    exit 1
+  fi
+fi
+verify_managed_account "app" "$APP_USER" "$APP_PASS"
 
-  # Exact set-equality check (zero missing, zero unexpected table/schema/global grants) via app's own connection.
-  APP_G_PRIVS="$(run_as_user "$APP_USER" "$APP_PASS" REQUIRED "$DB_NAME" "SELECT PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.USER_PRIVILEGES;")"
-  APP_S_PRIVS="$(run_as_user "$APP_USER" "$APP_PASS" REQUIRED "$DB_NAME" "SELECT TABLE_SCHEMA, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.SCHEMA_PRIVILEGES;")"
-  APP_T_PRIVS="$(run_as_user "$APP_USER" "$APP_PASS" REQUIRED "$DB_NAME" "SELECT TABLE_SCHEMA, TABLE_NAME, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.TABLE_PRIVILEGES;")"
-  APP_G_PRIVS="$APP_G_PRIVS" APP_S_PRIVS="$APP_S_PRIVS" APP_T_PRIVS="$APP_T_PRIVS" \
-    python3 - "$GRANTS_FILE" "$APP_USER" "$DB_NAME" <<'INNER_PY'
-import json, os, sys
-grants_file, app_user, db_name = sys.argv[1:4]
-expected = {tbl: {p.upper() for p in privs} for tbl, privs in json.loads(open(grants_file, encoding="utf-8").read())["grants"].items()}
-errors = []
-for ln in os.environ.get("APP_G_PRIVS", "").splitlines():
-    parts = ln.split("\t")
-    if len(parts) == 2 and (parts[0].strip().upper() != "USAGE" or parts[1].strip().upper() != "NO"):
-        errors.append(f"unexpected global privilege: {parts}")
-for ln in os.environ.get("APP_S_PRIVS", "").splitlines():
-    if ln.strip():
-        errors.append(f"unexpected schema privilege: {ln.strip()}")
-actual: dict[str, set[str]] = {}
-for ln in os.environ.get("APP_T_PRIVS", "").splitlines():
-    parts = ln.split("\t")
-    if len(parts) == 4:
-        sch, tbl, priv, gr = parts[0], parts[1], parts[2].strip().upper(), parts[3].strip().upper()
-        if sch != db_name or gr != "NO":
-            errors.append(f"unexpected table privilege scope/grantable: {parts}")
-        else:
-            actual.setdefault(tbl, set()).add(priv)
-for tbl in sorted(set(expected) | set(actual)):
-    exp = expected.get(tbl, set())
-    act = actual.get(tbl, set())
-    if exp - act:
-        errors.append(f"missing on {tbl}: {sorted(exp - act)}")
-    if act - exp:
-        errors.append(f"unexpected on {tbl}: {sorted(act - exp)}")
-if errors:
-    print(f"ERROR: Post-reconciliation grant verification failed for '{app_user}' on '{db_name}':", file=sys.stderr)
-    for e in errors:
-        print(f"  - {e}", file=sys.stderr)
-    sys.exit(1)
-INNER_PY
-
+if [[ "$APPLY_TABLE_GRANTS" == "true" ]]; then
   # Ensure stale probe table cannot mask a real DDL permission check
   mysql_root -e "DROP TABLE IF EXISTS \`${DB_NAME}\`.__priv_check_should_fail;" >/dev/null
   expect_denied "app DDL CREATE TABLE" "$APP_USER" "$APP_PASS" "$DB_NAME" "CREATE TABLE __priv_check_should_fail(id INT);"
@@ -719,25 +834,41 @@ INNER_PY
   if [[ -n "$CREATED_PROBE_DB" ]]; then
     expect_denied "app cross-schema wildcard access" "$APP_USER" "$APP_PASS" "$CREATED_PROBE_DB" "SELECT 1 FROM __wildcard_probe;"
   fi
+fi
 
-  if [[ -n "$MON_USER" ]]; then
-    echo "Verifying TLS and ai_request-only boundary for $MON_USER..."
+if [[ -n "$MON_USER" ]]; then
+  echo "Verifying TLS and exact least-privilege boundaries for $MON_USER..."
+  if [[ "$APPLY_TABLE_GRANTS" == "true" ]]; then
     run_as_user "$MON_USER" "$MON_PASS" REQUIRED "$DB_NAME" "SELECT COUNT(*) FROM ai_request;" >/dev/null
     if run_as_user "$MON_USER" "$MON_PASS" DISABLED "$DB_NAME" "SELECT COUNT(*) FROM ai_request;" >/dev/null 2>&1; then
       echo "ERROR: $MON_USER unexpectedly connected without TLS!" >&2
       exit 1
     fi
     expect_denied "monitor read users" "$MON_USER" "$MON_PASS" "$DB_NAME" "SELECT COUNT(*) FROM users;"
+  else
+    run_as_user "$MON_USER" "$MON_PASS" REQUIRED "" "SELECT 1;" | grep -q '^1$'
+    if run_as_user "$MON_USER" "$MON_PASS" DISABLED "" "SELECT 1;" >/dev/null 2>&1; then
+      echo "ERROR: $MON_USER unexpectedly connected without TLS!" >&2
+      exit 1
+    fi
   fi
+  verify_managed_account "monitor" "$MON_USER" "$MON_PASS"
 fi
 
 if [[ -n "$BACKUP_USER" ]]; then
-  echo "Verifying TLS enforcement for $BACKUP_USER..."
+  echo "Verifying TLS enforcement and exact least-privilege boundaries for $BACKUP_USER..."
   run_as_user "$BACKUP_USER" "$BACKUP_PASS" REQUIRED "$DB_NAME" "SELECT 1;" | grep -q '^1$'
   if run_as_user "$BACKUP_USER" "$BACKUP_PASS" DISABLED "$DB_NAME" "SELECT 1;" >/dev/null 2>&1; then
     echo "ERROR: $BACKUP_USER unexpectedly connected without TLS!" >&2
     exit 1
   fi
+  verify_managed_account "backup" "$BACKUP_USER" "$BACKUP_PASS"
 fi
 
-echo "OK: MySQL least-privilege accounts reconciled additive-first and verified (TLS enforced; escaped DB pattern; exact grant equality; boundaries checked; phase=${PHASE}, table_grants=${APPLY_TABLE_GRANTS})."
+# Explicitly drop the probe database we created before declaring success (failure aborts with non-zero exit).
+if ! drop_created_probe_db; then
+  echo "ERROR: Probe database cleanup failed; aborting with non-zero exit." >&2
+  exit 1
+fi
+
+echo "OK: MySQL least-privilege accounts reconciled additive-first and verified (TLS enforced; escaped DB pattern; exact grant/dynamic/column/role equality across all accounts; phase=${PHASE}, table_grants=${APPLY_TABLE_GRANTS})."

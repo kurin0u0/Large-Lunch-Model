@@ -88,9 +88,12 @@ rand_secret() {
   openssl rand -base64 36 | tr '+/' '-_' | tr -d '=\n'
 }
 
+ENV_FILE_TOOL="$REPO_ROOT/scripts/ops/env_file.py"
+[[ -r "$ENV_FILE_TOOL" ]] || { echo "ERROR: Missing readable env parser: $ENV_FILE_TOOL" >&2; exit 2; }
+
 read_env_val() {
   local file="$1" key="$2"
-  awk -F= -v k="$key" '$1 == k { sub(/^[^=]*=/, ""); print; found=1; exit } END { if (!found) exit 1 }' "$file"
+  python3 "$ENV_FILE_TOOL" get "$file" "$key"
 }
 
 echo "=== 1. Host Prerequisites Audit ==="
@@ -332,6 +335,9 @@ EOF
 
   # Cross-file credential consistency audit (catches stale REDIS_PASSWORD or token drift on existing hosts)
   echo "=== 5b. Cross-File Credential Consistency Check ==="
+  for chk_env in mysql redis migration backup-db monitor-db api ai; do
+    python3 "$ENV_FILE_TOOL" check "$ENV_DIR/${chk_env}.env"
+  done
   api_redis_pw="$(read_env_val "$ENV_DIR/api.env" REDIS_PASSWORD 2>/dev/null || true)"
   if [[ -z "$api_redis_pw" || "$api_redis_pw" != "$REDIS_PASSWORD" ]]; then
     echo "ERROR: REDIS_PASSWORD in $ENV_DIR/api.env is missing or does not match $ENV_DIR/redis.env!" >&2
