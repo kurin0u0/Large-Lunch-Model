@@ -4,11 +4,15 @@
 # (spec docs/05-delivery/deployment-requirements.md §7.1). Outputs redacted JSON; never logs secrets.
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+ENV_FILE_TOOL="${ENV_FILE_TOOL:-$REPO_ROOT/scripts/ops/env_file.py}"
+
 LUNCH_ROOT="${LUNCH_ROOT:-/opt/large-lunch}"
 LUNCH_ENV_DIR="${LUNCH_ENV_DIR:-$LUNCH_ROOT/env}"
 COMPOSE_PROJECT="${LUNCH_COMPOSE_PROJECT:-large-lunch-staging}"
 if [[ -z "${LUNCH_COMPOSE_FILE:-}" ]]; then
-  if [[ -r "$LUNCH_ROOT/staging/current/compose.staging.yaml" ]]; then
+  if [[ -r "$LUNCH_ROOT/staging/current/compose.staging.yaml" && ! -e "$LUNCH_ROOT/staging/current/.failed-release" ]]; then
     COMPOSE_FILE="$LUNCH_ROOT/staging/current/compose.staging.yaml"
   else
     COMPOSE_FILE="$LUNCH_ROOT/staging/compose.staging.yaml"
@@ -27,7 +31,7 @@ MONITOR_ALLOW_ROOT_FALLBACK="${MONITOR_ALLOW_ROOT_FALLBACK:-false}"
 
 read_env_val() {
   local file="$1" key="$2"
-  awk -F= -v k="$key" '$1 == k { sub(/^[^=]*=/, ""); print; found=1; exit } END { if (!found) exit 1 }' "$file"
+  python3 "$ENV_FILE_TOOL" get "$file" "$key"
 }
 
 stat_mode() {
@@ -174,7 +178,8 @@ INNER_PY
       if [[ ! -s "$latest_path" || ! -s "${latest_path}.sha256" || ! -s "${latest_path}.meta.json" ]]; then
         add_alert "encrypted_backup_artifact_missing"
       else
-        if ! python3 - "$latest_path" "${latest_path}.sha256" "${latest_path}.meta.json" <<'INNER_PY' >/dev/null 2>&1
+        bk_rc=0
+        python3 - "$latest_path" "${latest_path}.sha256" "${latest_path}.meta.json" <<'INNER_PY' >/dev/null 2>&1 || bk_rc=$?
 import hashlib, json, os, re, sys
 archive_path, sha_path, meta_path = sys.argv[1:4]
 expected_name = os.path.basename(archive_path)
@@ -194,8 +199,12 @@ if actual_sha != m.group(1).lower():
 meta = json.loads(open(meta_path, encoding="utf-8").read())
 if meta.get("archive") != expected_name or str(meta.get("sha256", "")).lower() != actual_sha:
     sys.exit(1)
+if meta.get("empty_db_mode") is True:
+    sys.exit(2)
 INNER_PY
-        then
+        if (( bk_rc == 2 )); then
+          add_alert "encrypted_backup_empty_db_mode"
+        elif (( bk_rc != 0 )); then
           add_alert "encrypted_backup_checksum_failed"
         fi
         now="$(date +%s)"

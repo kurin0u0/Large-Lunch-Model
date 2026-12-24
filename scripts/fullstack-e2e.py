@@ -67,12 +67,12 @@ def http_req(port, method, path, body=None, headers=None, raw_bytes=None):
         conn.close()
 
 
-def http_stream_sse(port, path, body, headers, disconnect_after_first=False):
+def http_stream_sse(port, path, body, headers, disconnect_after_first=False, raw_bytes=None):
     """Read SSE incrementally via HTTPResponse.readline() (proper chunked decoding), framed by blank lines,
     stopping immediately on terminal 'done' event rather than waiting for EOF."""
     hdrs = dict(headers or {})
     hdrs.setdefault("Content-Type", "application/json")
-    payload = json.dumps(body).encode("utf-8")
+    payload = raw_bytes if raw_bytes is not None else json.dumps(body).encode("utf-8")
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=45)
     t0 = time.monotonic()
     first_status_elapsed = None
@@ -467,16 +467,33 @@ def test_sse_idempotency_limits_and_recovery(token):
     check(s == 200, f"Create conversation HTTP {s}")
     conv_id = json.loads(raw)["data"]["id"]
 
-    # 3. Exact 413 layer verification: Java (33 KiB) vs Nginx (45 KiB), envelope, biz_code=A0100, UTC timestamp,
-    # caller-supplied X-Request-Id preservation (both header and body), and CORS allowlist
-    for size_kb, expected_msg, label in (
-        (33, "32 KiB limit", "Java"),
-        (45, "Request body too large", "Nginx"),
+    def pad_valid_json_bytes(obj, target_bytes):
+        base = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+        check(len(base) <= target_bytes, f"Base JSON ({len(base)} B) exceeds target boundary {target_bytes} B")
+        padded = base + (b" " * (target_bytes - len(base)))
+        check(len(padded) == target_bytes, f"Padded JSON length {len(padded)} != {target_bytes}")
+        return padded
+
+    # 3. Exact byte-boundary 413 verification (astra-R2-P2-11):
+    #    - 32,769 B (32 KiB + 1 B): rejected by Java RequestTraceFilter ("32 KiB limit")
+    #    - 40,960 B (exact Nginx 40k ceiling): accepted by Nginx and reaches Java ("32 KiB limit")
+    #    - 40,961 B (40 KiB + 1 B): rejected by Nginx ("Request body too large")
+    #    (Exact 32,768 B acceptance is verified in step 9b below with a valid padded empty-candidate turn.)
+    boundary_base = {
+        "conversationId": conv_id,
+        "expectedConversationVersion": 0,
+        "message": f"boundary-check {canary_secret}",
+        "budget": {"amount": "0.01", "currency": "AUD", "scope": "MENU_SUBTOTAL"},
+        "filters": {"mode": "DINE_IN"},
+        "turnstileToken": f"mock:ai_chat:{uuid.uuid4()}",
+    }
+    for target_bytes, expected_msg, label in (
+        (32769, "32 KiB limit", "Java-32769B"),
+        (40960, "32 KiB limit", "Nginx-40960B-passes-to-Java"),
+        (40961, "Request body too large", "Nginx-40961B"),
     ):
         caller_413_rid = f"caller-413-{label.lower()}-{uuid.uuid4().hex[:8]}"
-        big_body = (
-            '{"conversationId":"' + conv_id + '","canary":"' + canary_secret + '","padding":"' + ("a" * (size_kb * 1024)) + '"}'
-        ).encode()
+        big_body = pad_valid_json_bytes(boundary_base, target_bytes)
         s, h, _, raw = http_req(
             WEB_PORT,
             "POST",
@@ -491,22 +508,22 @@ def test_sse_idempotency_limits_and_recovery(token):
             },
         )
         parsed = json.loads(raw.decode("utf-8"))
-        check(s == 413, f"{label} 413 expected HTTP 413, got {s}")
-        check(parsed.get("code") == "REQUEST_TOO_LARGE", f"{label} 413 code mismatch: {parsed.get('code')}")
-        check(parsed.get("biz_code") == "A0100", f"{label} 413 biz_code expected A0100, got {parsed.get('biz_code')}")
-        check(parsed.get("message") == expected_msg, f"{label} 413 layer message mismatch: {parsed.get('message')}")
-        check("data" in parsed and parsed["data"] is None, f"{label} 413 expected explicit data=null")
-        check(parsed.get("retryable") is False, f"{label} 413 retryable mismatch")
+        check(s == 413, f"{label} expected HTTP 413, got {s}")
+        check(parsed.get("code") == "REQUEST_TOO_LARGE", f"{label} code mismatch: {parsed.get('code')}")
+        check(parsed.get("biz_code") == "A0100", f"{label} biz_code expected A0100, got {parsed.get('biz_code')}")
+        check(parsed.get("message") == expected_msg, f"{label} layer message mismatch: {parsed.get('message')}")
+        check("data" in parsed and parsed["data"] is None, f"{label} expected explicit data=null")
+        check(parsed.get("retryable") is False, f"{label} retryable mismatch")
         ts = str(parsed.get("timestamp", ""))
-        check(ts.endswith("Z") or ts.endswith("+00:00"), f"{label} 413 timestamp expected UTC ISO-8601, got {ts!r}")
+        check(ts.endswith("Z") or ts.endswith("+00:00"), f"{label} timestamp expected UTC ISO-8601, got {ts!r}")
         parsed_ts = datetime.datetime.fromisoformat(ts.replace("Z", "+00:00"))
-        check(parsed_ts.utcoffset() == datetime.timedelta(0), f"{label} 413 timestamp not UTC: {ts!r}")
+        check(parsed_ts.utcoffset() == datetime.timedelta(0), f"{label} timestamp not UTC: {ts!r}")
         check(h.get("x-request-id") == caller_413_rid and parsed.get("request_id") == caller_413_rid,
-              f"{label} 413 X-Request-Id mismatch (expected={caller_413_rid}, header={h.get('x-request-id')}, body={parsed.get('request_id')})")
-        check(h.get("access-control-allow-origin") == ORIGIN, f"{label} 413 missing CORS allow-origin for allowed Origin")
+              f"{label} X-Request-Id mismatch (expected={caller_413_rid}, header={h.get('x-request-id')}, body={parsed.get('request_id')})")
+        check(h.get("access-control-allow-origin") == ORIGIN, f"{label} missing CORS allow-origin for allowed Origin")
 
     # Nginx 413 without X-Request-Id and with untrusted Origin: generates non-empty matching request_id, omits ACAO
-    evil_big = ('{"conversationId":"' + conv_id + '","padding":"' + ("a" * (45 * 1024)) + '"}').encode()
+    evil_big = pad_valid_json_bytes(boundary_base, 40961)
     s_evil, h_evil, _, raw_evil = http_req(
         WEB_PORT,
         "POST",
@@ -622,13 +639,41 @@ def test_sse_idempotency_limits_and_recovery(token):
     s, _, _, raw = http_req(WEB_PORT, "GET", "/api/v1/me/ai-usage", headers={"Authorization": f"Bearer {token}"})
     check(json.loads(raw)["data"]["requests"] == 1, "Empty candidate pool unexpectedly consumed daily quota")
 
+    # 9b. Exact 32,768-byte Java ceiling accepted (valid JSON padded with trailing ASCII spaces -> HTTP 200, NOT 413)
+    exact_32k_body = pad_valid_json_bytes(
+        {
+            "conversationId": conv_id,
+            "expectedConversationVersion": 2,
+            "message": "精确32KiB边界",
+            "budget": {"amount": "0.01", "currency": "AUD", "scope": "MENU_SUBTOTAL"},
+            "filters": {"mode": "DINE_IN"},
+            "turnstileToken": f"mock:ai_chat:{uuid.uuid4()}",
+        },
+        32768,
+    )
+    s, _, exact_32k_events, _, _, _ = http_stream_sse(
+        WEB_PORT,
+        "/api/v1/recommendations/stream",
+        body=None,
+        raw_bytes=exact_32k_body,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": "text/event-stream, application/json",
+            "Idempotency-Key": f"fs-exact32k-{uuid.uuid4().hex}",
+        },
+    )
+    check(s == 200, f"Exact 32,768 B request expected HTTP 200 (accepted at ceiling), got {s}")
+    exact_done = [d for n, d in exact_32k_events if n == "done"]
+    check(len(exact_done) == 1 and exact_done[0]["data"].get("state") == "COMPLETED",
+          f"Exact 32,768 B stream did not complete cleanly: {exact_32k_events}")
+
     # 10. Real mid-stream disconnect before terminal state + GET recovery verification
     s, _, first_ev, _, _, _ = http_stream_sse(
         WEB_PORT,
         "/api/v1/recommendations/stream",
         body={
             "conversationId": conv_id,
-            "expectedConversationVersion": 2,
+            "expectedConversationVersion": 3,
             "message": "断线取消测试",
             "budget": {"amount": "25.00", "currency": "AUD", "scope": "MENU_SUBTOTAL"},
             "filters": {"mode": "DINE_IN"},

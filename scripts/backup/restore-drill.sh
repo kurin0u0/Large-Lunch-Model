@@ -2,11 +2,20 @@
 # Isolated MySQL encrypted backup restore drill (spec docs/05-delivery/deployment-requirements.md §7.3 & §8).
 # Decrypts and restores an encrypted backup into a completely isolated ephemeral MySQL container
 # (zero host ports, --network none, tmpfs /var/lib/mysql, zero plaintext SQL on host disk),
-# strictly binds target archive -> .sha256 -> .meta.json (hash + filename), requires .meta.json by default,
-# checks Flyway V12, >= 53 tables, active release + source_policy + referential/auth/catalog/ledger integrity,
+# strictly binds target archive -> .sha256 -> .meta.json (hash + filename), requires manifest_version=2 by default,
+# checks Flyway V12 (via shared deploy/sql/flyway-latest-version.sql), >= 53 tables, active release (with JSON null
+# when active_release_id IS NULL), source_policy_digest, and referential/auth/catalog/ledger integrity,
 # requires paired --replay-verify-sql whenever --replay-sql is passed, and reports RTO.
+#
+# Also supports a CI/test-only direct MySQL mode (--verify-existing-db, enabled ONLY when
+# RESTORE_DRILL_DIRECT_MYSQL_HOST is explicitly set; password passed strictly via MYSQL_PWD) so CI executes
+# the EXACT same integrity SQL and manifest comparison logic against a real MySQL 8.4 schema.
 set -euo pipefail
 umask 077
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+FLYWAY_SQL_FILE="${FLYWAY_VERSION_SQL_FILE:-$REPO_ROOT/deploy/sql/flyway-latest-version.sql}"
 
 BACKUP_FILE=""
 PRIVATE_KEY=""
@@ -17,22 +26,29 @@ EXPECTED_FLYWAY_VERSION="12"
 MIN_TABLES="53"
 TMPFS_SIZE="512m"
 ALLOW_LEGACY_NO_META=false
+ALLOW_LEGACY_MANIFEST=false
 REQUIRE_CONSISTENT_SNAPSHOT=false
+VERIFY_EXISTING_DB=false
+DIRECT_META_FILE=""
 MYSQL_IMAGE="mysql:8.4.13@sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac"
 
 usage() {
   cat <<'EOF'
 Usage: scripts/backup/restore-drill.sh --backup <file.sql.gz.cms|.age> --private-key <keyfile> [options]
+       RESTORE_DRILL_DIRECT_MYSQL_HOST=<host> MYSQL_PWD=<pw> scripts/backup/restore-drill.sh --verify-existing-db --db-name <db> [--meta-file <path>]
   --backup <path>                   Encrypted backup file (.sql.gz.cms or .sql.gz.age); matching .sha256 and .meta.json are REQUIRED
   --private-key <path>              Private decryption key (OpenSSL PEM key or age identity file)
-  --db-name <name>                  Target schema name inside isolated drill container (default: large_lunch_restore_drill)
+  --db-name <name>                  Target schema name inside isolated drill container or direct DB (default: large_lunch_restore_drill)
   --replay-sql <path>               Optional SQL script replaying post-backup deletions/revocations (REQUIRES --replay-verify-sql)
   --replay-verify-sql <path>        SQL assertion returning 'OK' to verify post-replay state (paired with --replay-sql)
   --expected-flyway-version <ver>   Minimum expected Flyway version (default: 12)
   --min-tables <count>              Minimum expected base table count (default: 53 = 52 business + flyway_schema_history)
   --tmpfs-size <size>               Bounded in-memory tmpfs size for MySQL datadir (default: 512m)
   --require-consistent-snapshot     Fail if manifest reports catalog_snapshot_consistent=false
-  --allow-legacy-no-meta            Allow restoring a legacy pre-manifest backup without .meta.json
+  --allow-legacy-manifest           Allow restoring a legacy v1 (unversioned) .meta.json manifest (degraded verification)
+  --allow-legacy-no-meta            Allow restoring a legacy pre-manifest backup without .meta.json (degraded verification)
+  --verify-existing-db              CI/test-only: run integrity SQL (and optional --meta-file check) on an existing DB (requires RESTORE_DRILL_DIRECT_MYSQL_HOST)
+  --meta-file <path>                Manifest path to verify in --verify-existing-db mode
   --image <ref>                     Pinned MySQL 8.4 image (default: pinned mysql:8.4.13 digest)
 EOF
 }
@@ -48,18 +64,41 @@ while [[ $# -gt 0 ]]; do
     --min-tables) MIN_TABLES="$2"; shift 2 ;;
     --tmpfs-size) TMPFS_SIZE="$2"; shift 2 ;;
     --require-consistent-snapshot) REQUIRE_CONSISTENT_SNAPSHOT=true; shift ;;
+    --allow-legacy-manifest) ALLOW_LEGACY_MANIFEST=true; shift ;;
     --allow-legacy-no-meta) ALLOW_LEGACY_NO_META=true; shift ;;
+    --verify-existing-db) VERIFY_EXISTING_DB=true; shift ;;
+    --meta-file) DIRECT_META_FILE="$2"; shift 2 ;;
     --image) MYSQL_IMAGE="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage; exit 2 ;;
   esac
 done
 
-[[ -r "$BACKUP_FILE" ]] || { echo "ERROR: Unreadable backup file: $BACKUP_FILE" >&2; exit 2; }
-[[ -r "$PRIVATE_KEY" ]] || { echo "ERROR: Unreadable private key: $PRIVATE_KEY" >&2; exit 2; }
+[[ -r "$FLYWAY_SQL_FILE" ]] || { echo "ERROR: Missing readable Flyway SQL file: $FLYWAY_SQL_FILE" >&2; exit 2; }
+FLYWAY_VERSION_SQL="$(tr -d '\n' < "$FLYWAY_SQL_FILE")"
+[[ -n "$FLYWAY_VERSION_SQL" ]] || { echo "ERROR: Empty Flyway SQL file: $FLYWAY_SQL_FILE" >&2; exit 2; }
+
 [[ "$DB_NAME" =~ ^[A-Za-z_][A-Za-z0-9_]{0,31}$ ]] || { echo "ERROR: Invalid db-name: $DB_NAME" >&2; exit 2; }
 [[ "$EXPECTED_FLYWAY_VERSION" =~ ^[0-9]+$ ]] || { echo "ERROR: Invalid --expected-flyway-version: $EXPECTED_FLYWAY_VERSION" >&2; exit 2; }
 [[ "$MIN_TABLES" =~ ^[0-9]+$ ]] || { echo "ERROR: Invalid --min-tables: $MIN_TABLES" >&2; exit 2; }
+
+DIRECT_MYSQL_HOST="${RESTORE_DRILL_DIRECT_MYSQL_HOST:-}"
+DIRECT_MYSQL_PORT="${RESTORE_DRILL_DIRECT_MYSQL_PORT:-}"
+DIRECT_MYSQL_USER="${RESTORE_DRILL_DIRECT_MYSQL_USER:-root}"
+DIRECT_MYSQL_MODE=false
+
+if [[ -n "$DIRECT_MYSQL_HOST" || -n "$DIRECT_MYSQL_PORT" || "$VERIFY_EXISTING_DB" == "true" ]]; then
+  [[ -n "$DIRECT_MYSQL_HOST" && "$VERIFY_EXISTING_DB" == "true" ]] || {
+    echo "ERROR: --verify-existing-db and RESTORE_DRILL_DIRECT_MYSQL_HOST must be set together for direct MySQL test mode." >&2
+    exit 2
+  }
+  DIRECT_MYSQL_PORT="${DIRECT_MYSQL_PORT:-3306}"
+  [[ "$DIRECT_MYSQL_HOST" =~ ^[A-Za-z0-9.:-]+$ ]] || { echo "ERROR: Invalid RESTORE_DRILL_DIRECT_MYSQL_HOST" >&2; exit 2; }
+  [[ "$DIRECT_MYSQL_PORT" =~ ^[0-9]+$ ]] || { echo "ERROR: Invalid RESTORE_DRILL_DIRECT_MYSQL_PORT" >&2; exit 2; }
+  command -v mysql >/dev/null 2>&1 || { echo "ERROR: Host mysql client is required for direct MySQL mode." >&2; exit 2; }
+  DIRECT_MYSQL_MODE=true
+  echo "NOTICE: Direct MySQL mode enabled (CI/test only; target=${DIRECT_MYSQL_HOST}:${DIRECT_MYSQL_PORT}/${DB_NAME}); verifying already-loaded database." >&2
+fi
 
 if [[ -n "$REPLAY_SQL" && -z "$REPLAY_VERIFY_SQL" ]]; then
   echo "ERROR: --replay-sql requires --replay-verify-sql so post-replay revocation/retention state is explicitly verified." >&2
@@ -76,19 +115,46 @@ if [[ -n "$REPLAY_VERIFY_SQL" && ! -r "$REPLAY_VERIFY_SQL" ]]; then
   echo "ERROR: Unreadable replay verify SQL: $REPLAY_VERIFY_SQL" >&2; exit 2
 fi
 
-# Checksum file is mandatory and MUST be strictly bound to the exact target archive filename and computed SHA-256.
-[[ -r "${BACKUP_FILE}.sha256" ]] || {
-  echo "ERROR: Missing required checksum file: ${BACKUP_FILE}.sha256" >&2
-  exit 1
-}
+START_TS="$(date +%s)"
+SHA_VERIFIED=false
+ACTUAL_SHA=""
+META_FILE=""
+BACKUP_BASENAME=""
+TMPFS_DATADIR=false
+CONTAINER=""
 
-META_FILE="${BACKUP_FILE}.meta.json"
-if [[ ! -r "$META_FILE" && "$ALLOW_LEGACY_NO_META" != "true" ]]; then
-  echo "ERROR: Missing required backup manifest: ${META_FILE} (pass --allow-legacy-no-meta only for legacy archives)." >&2
-  exit 1
-fi
+if [[ "$DIRECT_MYSQL_MODE" == "true" ]]; then
+  if [[ -n "$DIRECT_META_FILE" ]]; then
+    [[ -r "$DIRECT_META_FILE" ]] || { echo "ERROR: Unreadable --meta-file: $DIRECT_META_FILE" >&2; exit 2; }
+    META_FILE="$DIRECT_META_FILE"
+    meta_ids="$(python3 - "$META_FILE" <<'INNER_PY'
+import json, sys
+m = json.loads(open(sys.argv[1], encoding="utf-8").read())
+print(f"{m.get('archive', '')}\t{m.get('sha256', '')}")
+INNER_PY
+)"
+    IFS=$'\t' read -r BACKUP_BASENAME ACTUAL_SHA <<< "$meta_ids"
+  else
+    BACKUP_BASENAME="direct-db:${DB_NAME}"
+  fi
+else
+  [[ -r "$BACKUP_FILE" ]] || { echo "ERROR: Unreadable backup file: $BACKUP_FILE" >&2; exit 2; }
+  [[ -r "$PRIVATE_KEY" ]] || { echo "ERROR: Unreadable private key: $PRIVATE_KEY" >&2; exit 2; }
 
-ACTUAL_SHA="$(python3 - "$BACKUP_FILE" "${BACKUP_FILE}.sha256" "$META_FILE" "$ALLOW_LEGACY_NO_META" <<'INNER_PY'
+  # Checksum file is mandatory and MUST be strictly bound to the exact target archive filename and computed SHA-256.
+  [[ -r "${BACKUP_FILE}.sha256" ]] || {
+    echo "ERROR: Missing required checksum file: ${BACKUP_FILE}.sha256" >&2
+    exit 1
+  }
+
+  META_FILE="${BACKUP_FILE}.meta.json"
+  if [[ ! -r "$META_FILE" && "$ALLOW_LEGACY_NO_META" != "true" ]]; then
+    echo "ERROR: Missing required backup manifest: ${META_FILE} (pass --allow-legacy-no-meta only for legacy archives)." >&2
+    exit 1
+  fi
+
+  BACKUP_BASENAME="$(basename "$BACKUP_FILE")"
+  ACTUAL_SHA="$(python3 - "$BACKUP_FILE" "${BACKUP_FILE}.sha256" "$META_FILE" "$ALLOW_LEGACY_NO_META" <<'INNER_PY'
 import hashlib, json, os, re, sys
 
 backup_path, sha_path, meta_path, allow_no_meta = sys.argv[1:5]
@@ -124,72 +190,79 @@ elif allow_no_meta != "true":
 print(actual_sha)
 INNER_PY
 )"
-SHA_VERIFIED=true
+  SHA_VERIFIED=true
+  TMPFS_DATADIR=true
 
-START_TS="$(date +%s)"
-CONTAINER="llm-restore-drill-$(openssl rand -hex 6)"
-DRILL_PASS="$(openssl rand -hex 20)"
+  CONTAINER="llm-restore-drill-$(openssl rand -hex 6)"
+  DRILL_PASS="$(openssl rand -hex 20)"
 
-cleanup() {
-  docker rm -f -v "$CONTAINER" >/dev/null 2>&1 || true
-  if docker inspect "$CONTAINER" >/dev/null 2>&1; then
-    echo "WARNING: Failed to remove ephemeral restore container $CONTAINER" >&2
-  fi
-}
-trap cleanup EXIT
+  cleanup() {
+    if [[ -n "$CONTAINER" ]]; then
+      docker rm -f -v "$CONTAINER" >/dev/null 2>&1 || true
+      if docker inspect "$CONTAINER" >/dev/null 2>&1; then
+        echo "WARNING: Failed to remove ephemeral restore container $CONTAINER" >&2
+      fi
+    fi
+  }
+  trap cleanup EXIT
 
-# Pass MYSQL_ROOT_PASSWORD via env-var name only (never exposed on docker CLI argv),
-# and keep restored MySQL datadir inside bounded in-memory tmpfs (zero host disk persistence).
-MYSQL_ROOT_PASSWORD="$DRILL_PASS" MYSQL_DATABASE="$DB_NAME" \
-  docker run -d --name "$CONTAINER" \
-  --network none \
-  --security-opt no-new-privileges:true \
-  --tmpfs "/var/lib/mysql:rw,size=${TMPFS_SIZE}" \
-  -e MYSQL_ROOT_PASSWORD \
-  -e MYSQL_DATABASE \
-  "$MYSQL_IMAGE" \
-  --character-set-server=utf8mb4 \
-  --collation-server=utf8mb4_0900_ai_ci \
-  --default-time-zone=+00:00 >/dev/null
+  # Pass MYSQL_ROOT_PASSWORD via env-var name only (never exposed on docker CLI argv),
+  # and keep restored MySQL datadir inside bounded in-memory tmpfs (zero host disk persistence).
+  MYSQL_ROOT_PASSWORD="$DRILL_PASS" MYSQL_DATABASE="$DB_NAME" \
+    docker run -d --name "$CONTAINER" \
+    --network none \
+    --security-opt no-new-privileges:true \
+    --tmpfs "/var/lib/mysql:rw,size=${TMPFS_SIZE}" \
+    -e MYSQL_ROOT_PASSWORD \
+    -e MYSQL_DATABASE \
+    "$MYSQL_IMAGE" \
+    --character-set-server=utf8mb4 \
+    --collation-server=utf8mb4_0900_ai_ci \
+    --default-time-zone=+00:00 >/dev/null
 
-READY=false
-for _ in $(seq 1 60); do
-  if docker exec "$CONTAINER" sh -ec 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h 127.0.0.1 -uroot -e "SELECT 1" "$MYSQL_DATABASE"' >/dev/null 2>&1; then
-    READY=true
-    break
-  fi
-  sleep 1
-done
-[[ "$READY" == "true" ]] || { echo "ERROR: Isolated drill MySQL did not become ready" >&2; exit 1; }
+  READY=false
+  for _ in $(seq 1 60); do
+    if docker exec "$CONTAINER" sh -ec 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h 127.0.0.1 -uroot -e "SELECT 1" "$MYSQL_DATABASE"' >/dev/null 2>&1; then
+      READY=true
+      break
+    fi
+    sleep 1
+  done
+  [[ "$READY" == "true" ]] || { echo "ERROR: Isolated drill MySQL did not become ready" >&2; exit 1; }
 
-# Stream decrypt -> gunzip -> mysql (never write plaintext SQL to host disk).
-case "$BACKUP_FILE" in
-  *.age)
-    command -v age >/dev/null 2>&1 || { echo "ERROR: age CLI not found" >&2; exit 2; }
-    age -d -i "$PRIVATE_KEY" "$BACKUP_FILE" \
-      | gzip -dc \
-      | docker exec -i "$CONTAINER" sh -ec 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot --default-character-set=utf8mb4 "$MYSQL_DATABASE"'
-    ;;
-  *.cms)
-    openssl cms -decrypt -binary -inform DER -inkey "$PRIVATE_KEY" -in "$BACKUP_FILE" \
-      | gzip -dc \
-      | docker exec -i "$CONTAINER" sh -ec 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot --default-character-set=utf8mb4 "$MYSQL_DATABASE"'
-    ;;
-  *)
-    echo "ERROR: Unrecognized encrypted backup extension: $BACKUP_FILE" >&2
-    exit 2
-    ;;
-esac
+  # Stream decrypt -> gunzip -> mysql (never write plaintext SQL to host disk).
+  case "$BACKUP_FILE" in
+    *.age)
+      command -v age >/dev/null 2>&1 || { echo "ERROR: age CLI not found" >&2; exit 2; }
+      age -d -i "$PRIVATE_KEY" "$BACKUP_FILE" \
+        | gzip -dc \
+        | docker exec -i "$CONTAINER" sh -ec 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot --default-character-set=utf8mb4 "$MYSQL_DATABASE"'
+      ;;
+    *.cms)
+      openssl cms -decrypt -binary -inform DER -inkey "$PRIVATE_KEY" -in "$BACKUP_FILE" \
+        | gzip -dc \
+        | docker exec -i "$CONTAINER" sh -ec 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot --default-character-set=utf8mb4 "$MYSQL_DATABASE"'
+      ;;
+    *)
+      echo "ERROR: Unrecognized encrypted backup extension: $BACKUP_FILE" >&2
+      exit 2
+      ;;
+  esac
+fi
 
 mysql_q() {
-  docker exec -e "Q_SQL=$1" "$CONTAINER" sh -ec \
-    'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot --default-character-set=utf8mb4 -N -B "$MYSQL_DATABASE" -e "$Q_SQL"'
+  if [[ "$DIRECT_MYSQL_MODE" == "true" ]]; then
+    mysql --protocol=TCP -h "$DIRECT_MYSQL_HOST" -P "$DIRECT_MYSQL_PORT" -u "$DIRECT_MYSQL_USER" --default-character-set=utf8mb4 -N -B "$DB_NAME" -e "$1"
+  else
+    docker exec -e "Q_SQL=$1" "$CONTAINER" sh -ec \
+      'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot --default-character-set=utf8mb4 -N -B "$MYSQL_DATABASE" -e "$Q_SQL"'
+  fi
 }
 
 FAILED_MIGRATIONS="$(mysql_q "SELECT COUNT(*) FROM flyway_schema_history WHERE success = 0;")"
 [[ "$FAILED_MIGRATIONS" == "0" ]] || { echo "ERROR: Failed Flyway migrations in restored DB: $FAILED_MIGRATIONS" >&2; exit 1; }
 
-FLYWAY_VER="$(mysql_q "SELECT COALESCE((SELECT version FROM flyway_schema_history WHERE success = 1 AND version IS NOT NULL ORDER BY installed_rank DESC LIMIT 1), 'NONE');")"
+FLYWAY_VER="$(mysql_q "${FLYWAY_VERSION_SQL};")"
 if ! [[ "$FLYWAY_VER" =~ ^[0-9]+$ ]] || (( FLYWAY_VER < EXPECTED_FLYWAY_VERSION )); then
   echo "ERROR: Expected Flyway version >= ${EXPECTED_FLYWAY_VERSION}, found '${FLYWAY_VER}'" >&2
   exit 1
@@ -214,7 +287,7 @@ ORPHAN_CHECK="$(mysql_q "SELECT
   (SELECT COUNT(*) FROM user_role r LEFT JOIN users u ON u.id = r.user_id WHERE u.id IS NULL),
   (SELECT COUNT(*) FROM catalog_offer o LEFT JOIN catalog_venue v ON v.release_id = o.release_id AND v.restaurant_id = o.restaurant_id WHERE v.restaurant_id IS NULL),
   (SELECT COUNT(*) FROM ai_request a LEFT JOIN users u ON u.id = a.user_id WHERE u.id IS NULL),
-  (SELECT COUNT(*) FROM ai_reconciliation rec LEFT JOIN ai_request a ON a.request_id = rec.request_id WHERE a.request_id IS NULL),
+  (SELECT COUNT(*) FROM ai_reconciliation rec LEFT JOIN ai_request a ON a.id = rec.request_id WHERE a.id IS NULL),
   (SELECT COUNT(*) FROM ai_reconciliation WHERE input_tokens < 0 OR output_tokens < 0);")"
 read -r orph_sess orph_role orph_offer orph_aireq orph_recon neg_recon <<< "$ORPHAN_CHECK"
 if [[ "$orph_sess" != "0" || "$orph_role" != "0" || "$orph_offer" != "0" || "$orph_aireq" != "0" || "$orph_recon" != "0" || "$neg_recon" != "0" ]]; then
@@ -227,8 +300,11 @@ mysql_q "SELECT COUNT(*) FROM users u LEFT JOIN user_role r ON r.user_id = u.id 
 mysql_q "SELECT COUNT(*) FROM catalog_offer o JOIN catalog_venue v ON v.release_id = o.release_id AND v.restaurant_id = o.restaurant_id JOIN source_policy p ON p.channel = o.channel;" >/dev/null
 mysql_q "SELECT COUNT(*) FROM ai_request WHERE state IN ('PENDING','ADMITTED','RUNNING','COMPLETED','CANCELLED','FAILED');" >/dev/null
 
-ACTIVE_REL="$(mysql_q "SELECT COALESCE(active_release_id, 'NONE') FROM catalog_state WHERE state_id = 1;")"
-CATALOG_REV="$(mysql_q "SELECT catalog_revision FROM catalog_state WHERE state_id = 1;")"
+# Read active_release_id with an explicit IS NULL indicator so a valid release_id='NONE' never collides with SQL NULL.
+ACTIVE_STATE_ROW="$(mysql_q "SELECT CASE WHEN active_release_id IS NULL THEN 1 ELSE 0 END, COALESCE(active_release_id, ''), catalog_revision FROM catalog_state WHERE state_id = 1;")"
+IFS=$'\t' read -r ACTIVE_REL_IS_NULL ACTIVE_REL CATALOG_REV <<< "$ACTIVE_STATE_ROW"
+[[ "$ACTIVE_REL_IS_NULL" == "0" || "$ACTIVE_REL_IS_NULL" == "1" ]] || { echo "ERROR: Invalid active_release_id NULL flag: '$ACTIVE_REL_IS_NULL'" >&2; exit 1; }
+
 VENUES="$(mysql_q "SELECT COUNT(*) FROM catalog_venue;")"
 OFFERS="$(mysql_q "SELECT COUNT(*) FROM catalog_offer;")"
 POLICIES="$(mysql_q "SELECT COUNT(*) FROM source_policy;")"
@@ -237,7 +313,7 @@ SESSIONS="$(mysql_q "SELECT COUNT(*) FROM auth_session;")"
 AI_REQS="$(mysql_q "SELECT COUNT(*) FROM ai_request;")"
 
 ACTIVE_REL_ROW=""
-if [[ "$ACTIVE_REL" != "NONE" ]]; then
+if [[ "$ACTIVE_REL_IS_NULL" == "0" ]]; then
   ACTIVE_REL_ESC="$(printf '%s' "$ACTIVE_REL" | sed "s/'/''/g")"
   ACTIVE_REL_ROW="$(mysql_q "SELECT r.status, COALESCE(r.snapshot_hash,''), COALESCE(r.manifest_hash,''), r.expected_restaurants, r.expected_offers, (SELECT COUNT(*) FROM catalog_venue v WHERE v.release_id = r.release_id), (SELECT COUNT(*) FROM catalog_offer o WHERE o.release_id = r.release_id) FROM catalog_release r WHERE r.release_id = '${ACTIVE_REL_ESC}';")"
   [[ -n "$ACTIVE_REL_ROW" ]] || { echo "ERROR: Restored active_release_id '${ACTIVE_REL}' missing from catalog_release." >&2; exit 1; }
@@ -250,22 +326,46 @@ if [[ "$ACTIVE_REL" != "NONE" ]]; then
 fi
 
 POLICY_ROWS="$(mysql_q "SELECT channel, storage_allowed, display_allowed, llm_processing_allowed, COALESCE(DATE_FORMAT(expires_at, '%Y-%m-%dT%H:%i:%s.%f'), 'NULL'), COALESCE(evidence_ref, ''), revision FROM source_policy ORDER BY channel ASC;")"
-POLICY_DIGEST="$(POLICY_ROWS="$POLICY_ROWS" python3 -c 'import hashlib, os; t = "\n".join(l.strip() for l in os.environ.get("POLICY_ROWS","").splitlines() if l.strip()); print(hashlib.sha256(t.encode("utf-8")).hexdigest())')"
+POLICY_DIGEST="$(POLICY_ROWS="$POLICY_ROWS" EXPECTED_POLICIES="$POLICIES" python3 - <<'INNER_PY'
+import hashlib, os, sys
+lines = [l.strip() for l in os.environ.get("POLICY_ROWS", "").splitlines() if l.strip()]
+expected = int(os.environ["EXPECTED_POLICIES"])
+if len(lines) != expected:
+    sys.exit(f"ERROR: source_policy row count mismatch on restored DB (fetched={len(lines)}, COUNT(*)={expected}).")
+print(hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest())
+INNER_PY
+)"
 
-# Compare pre-replay restored state against companion .meta.json manifest (mandatory by default).
+# Compare pre-replay restored state against companion .meta.json manifest (manifest_version=2 mandatory by default).
 META_VERIFIED=false
 CATALOG_SNAPSHOT_CONSISTENT=false
-if [[ -r "$META_FILE" ]]; then
-  CATALOG_SNAPSHOT_CONSISTENT="$(ACTIVE_REL_ROW="$ACTIVE_REL_ROW" python3 - "$META_FILE" "$ACTUAL_SHA" "$(basename "$BACKUP_FILE")" "$FLYWAY_VER" "$TABLE_COUNT" "$ACTIVE_REL" "$CATALOG_REV" "$VENUES" "$OFFERS" "$POLICIES" "$POLICY_DIGEST" "$REQUIRE_CONSISTENT_SNAPSHOT" <<'INNER_PY'
-import json, os, sys
+MANIFEST_VERSION_JSON="null"
+VERIFICATION_LEVEL="degraded_legacy_manifest"
+if [[ "$DIRECT_MYSQL_MODE" == "true" && -z "$META_FILE" ]]; then
+  VERIFICATION_LEVEL="direct_db_integrity_only"
+fi
+
+if [[ -n "$META_FILE" && -r "$META_FILE" ]]; then
+  verify_result="$(ACTIVE_REL_ROW="$ACTIVE_REL_ROW" ACTIVE_REL_IS_NULL="$ACTIVE_REL_IS_NULL" ACTIVE_REL="$ACTIVE_REL" \
+    python3 - "$META_FILE" "$ACTUAL_SHA" "$BACKUP_BASENAME" "$FLYWAY_VER" "$TABLE_COUNT" "$CATALOG_REV" "$VENUES" "$OFFERS" "$POLICIES" "$POLICY_DIGEST" "$REQUIRE_CONSISTENT_SNAPSHOT" "$ALLOW_LEGACY_MANIFEST" <<'INNER_PY'
+import json, os, re, sys
 
 (
-    meta_path, actual_sha, base_name, fw, tables, rel, rev,
-    venues, offers, policies, policy_digest, req_consistent_str,
+    meta_path, actual_sha, base_name, fw, tables, rev,
+    venues, offers, policies, policy_digest, req_consistent_str, allow_legacy_str,
 ) = sys.argv[1:13]
 req_consistent = req_consistent_str == "true"
+allow_legacy = allow_legacy_str == "true"
+active_is_null = os.environ["ACTIVE_REL_IS_NULL"] == "1"
+actual_active_rel = None if active_is_null else os.environ["ACTIVE_REL"]
+
+def is_strict_int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
 
 meta = json.loads(open(meta_path, encoding="utf-8").read())
+if not isinstance(meta, dict):
+    sys.exit("ERROR: Manifest root must be a JSON object")
+
 if meta.get("archive") != base_name:
     sys.exit(f"ERROR: Manifest archive mismatch: {meta.get('archive')} != {base_name}")
 if str(meta.get("sha256", "")).lower() != actual_sha.lower():
@@ -274,45 +374,138 @@ if str(meta.get("sha256", "")).lower() != actual_sha.lower():
 if meta.get("empty_db_mode") is True:
     sys.exit("ERROR: Backup manifest indicates empty_db_mode=true; cannot verify migrated database restore.")
 
+mver = meta.get("manifest_version")
+if mver is None:
+    if not allow_legacy:
+        sys.exit("ERROR: Manifest is missing required 'manifest_version' (pass --allow-legacy-manifest only for legacy v1 archives).")
+    manifest_ver = 1
+elif is_strict_int(mver) and mver == 2:
+    manifest_ver = 2
+else:
+    sys.exit(f"ERROR: Unsupported manifest_version: {mver!r} (expected 2).")
+
+if manifest_ver == 2:
+    required_v2 = (
+        "manifest_version", "archive", "sha256", "database", "empty_db_mode",
+        "flyway_version", "tables", "catalog_snapshot_consistent",
+        "active_release_id", "catalog_revision", "active_release",
+        "source_policy_digest", "stable_counts", "observed_counts",
+    )
+    missing_fields = [k for k in required_v2 if k not in meta]
+    if missing_fields:
+        sys.exit(f"ERROR: Manifest v2 missing required field(s): {missing_fields}")
+    if meta["empty_db_mode"] is not False:
+        sys.exit(f"ERROR: Manifest v2 empty_db_mode must be boolean false for migrated backups (got {meta['empty_db_mode']!r})")
+    if not isinstance(meta["catalog_snapshot_consistent"], bool):
+        sys.exit("ERROR: Manifest v2 catalog_snapshot_consistent must be a boolean")
+    if not isinstance(meta["flyway_version"], str) or not meta["flyway_version"].isdigit():
+        sys.exit("ERROR: Manifest v2 flyway_version must be a numeric string")
+    if not is_strict_int(meta["tables"]) or meta["tables"] <= 0:
+        sys.exit("ERROR: Manifest v2 tables must be a positive integer")
+    if not is_strict_int(meta["catalog_revision"]):
+        sys.exit("ERROR: Manifest v2 catalog_revision must be an integer")
+    if not isinstance(meta["source_policy_digest"], str) or not re.fullmatch(r"[0-9a-f]{64}", meta["source_policy_digest"]):
+        sys.exit("ERROR: Manifest v2 source_policy_digest must be a 64-char lowercase hex SHA-256 digest")
+
+    ar_id = meta["active_release_id"]
+    ar_obj = meta["active_release"]
+    if ar_id is None:
+        if ar_obj is not None:
+            sys.exit("ERROR: Manifest v2 active_release must be null when active_release_id is null")
+    elif isinstance(ar_id, str) and ar_id != "":
+        if not isinstance(ar_obj, dict):
+            sys.exit("ERROR: Manifest v2 active_release must be an object when active_release_id is non-null")
+        ar_str_keys = ("release_id", "status", "snapshot_hash", "manifest_hash")
+        ar_int_keys = ("expected_restaurants", "expected_offers", "venue_count", "offer_count")
+        for k in ar_str_keys:
+            if k not in ar_obj or not isinstance(ar_obj[k], str):
+                sys.exit(f"ERROR: Manifest v2 active_release.{k} missing or not a string")
+        for k in ar_int_keys:
+            if k not in ar_obj or not is_strict_int(ar_obj[k]):
+                sys.exit(f"ERROR: Manifest v2 active_release.{k} missing or not an integer")
+        if ar_obj["release_id"] != ar_id:
+            sys.exit("ERROR: Manifest v2 active_release.release_id does not match active_release_id")
+    else:
+        sys.exit(f"ERROR: Manifest v2 active_release_id must be null or non-empty string (got {ar_id!r})")
+
+    if not isinstance(meta["stable_counts"], dict):
+        sys.exit("ERROR: Manifest v2 stable_counts must be an object")
+    for k in ("catalog_venue", "catalog_offer", "source_policy"):
+        if k not in meta["stable_counts"] or not is_strict_int(meta["stable_counts"][k]):
+            sys.exit(f"ERROR: Manifest v2 stable_counts.{k} missing or not an integer")
+
+    if not isinstance(meta["observed_counts"], dict):
+        sys.exit("ERROR: Manifest v2 observed_counts must be an object")
+    for k in ("users", "auth_session", "ai_request"):
+        if k not in meta["observed_counts"] or not is_strict_int(meta["observed_counts"][k]):
+            sys.exit(f"ERROR: Manifest v2 observed_counts.{k} missing or not an integer")
+
 # Flyway version and table count are always protected by db-ops.lock against DDL.
 if str(meta["flyway_version"]) != fw:
     sys.exit(f"ERROR: Flyway version mismatch (manifest={meta['flyway_version']}, restored={fw})")
 if int(meta["tables"]) != int(tables):
     sys.exit(f"ERROR: Table count mismatch (manifest={meta['tables']}, restored={tables})")
 
-consistent = bool(meta.get("catalog_snapshot_consistent", True))
+if manifest_ver == 2:
+    consistent = meta["catalog_snapshot_consistent"]
+else:
+    consistent = bool(meta.get("catalog_snapshot_consistent", True))
+
 if not consistent:
     if req_consistent:
         sys.exit("ERROR: Manifest reports catalog_snapshot_consistent=false and --require-consistent-snapshot was set.")
-    print("false")
+    level = "degraded_legacy_manifest" if manifest_ver == 1 else "degraded_inconsistent_snapshot"
+    print(f"false\t{manifest_ver}\t{level}")
     sys.exit(0)
 
 stable = meta.get("stable_counts") or meta.get("counts") or {}
+expected_active_rel = meta.get("active_release_id")
+if manifest_ver == 1 and expected_active_rel == "NONE":
+    expected_active_rel = None
+
 expected = {
-    "active_release_id": str(meta["active_release_id"]),
+    "active_release_id": expected_active_rel,
     "catalog_revision": int(meta["catalog_revision"]),
     "catalog_venue": int(stable["catalog_venue"]),
     "catalog_offer": int(stable["catalog_offer"]),
     "source_policy": int(stable["source_policy"]),
 }
 actual = {
-    "active_release_id": rel,
+    "active_release_id": actual_active_rel,
     "catalog_revision": int(rev),
     "catalog_venue": int(venues),
     "catalog_offer": int(offers),
     "source_policy": int(policies),
 }
-if "source_policy_digest" in meta:
+if manifest_ver == 2 or "source_policy_digest" in meta:
     expected["source_policy_digest"] = str(meta["source_policy_digest"])
     actual["source_policy_digest"] = policy_digest
 
-if meta.get("active_release") is not None:
-    exp_ar = meta["active_release"]
-    rparts = os.environ.get("ACTIVE_REL_ROW", "").strip().split("\t")
+if manifest_ver == 2:
+    expected["active_release"] = meta["active_release"]
+    if actual_active_rel is None:
+        actual["active_release"] = None
+    else:
+        rparts = os.environ.get("ACTIVE_REL_ROW", "").rstrip("\r\n").split("\t")
+        if len(rparts) != 7:
+            sys.exit("ERROR: Missing active_release details in restored DB")
+        actual["active_release"] = {
+            "release_id": actual_active_rel,
+            "status": rparts[0],
+            "snapshot_hash": rparts[1],
+            "manifest_hash": rparts[2],
+            "expected_restaurants": int(rparts[3]),
+            "expected_offers": int(rparts[4]),
+            "venue_count": int(rparts[5]),
+            "offer_count": int(rparts[6]),
+        }
+elif meta.get("active_release") is not None:
+    rparts = os.environ.get("ACTIVE_REL_ROW", "").rstrip("\r\n").split("\t")
     if len(rparts) != 7:
         sys.exit("ERROR: Missing active_release details in restored DB")
-    act_ar = {
-        "release_id": rel,
+    expected["active_release"] = meta["active_release"]
+    actual["active_release"] = {
+        "release_id": actual_active_rel,
         "status": rparts[0],
         "snapshot_hash": rparts[1],
         "manifest_hash": rparts[2],
@@ -321,30 +514,36 @@ if meta.get("active_release") is not None:
         "venue_count": int(rparts[5]),
         "offer_count": int(rparts[6]),
     }
-    expected["active_release"] = exp_ar
-    actual["active_release"] = act_ar
 
 mismatches = {k: (expected[k], actual[k]) for k in expected if expected[k] != actual[k]}
 if mismatches:
     print(f"ERROR: Restored DB state does not match backup manifest: {mismatches}", file=sys.stderr)
     sys.exit(1)
 
-print("true")
+level = "full" if manifest_ver == 2 else "degraded_legacy_manifest"
+print(f"true\t{manifest_ver}\t{level}")
 INNER_PY
 )"
+  IFS=$'\t' read -r CATALOG_SNAPSHOT_CONSISTENT MANIFEST_VERSION_JSON VERIFICATION_LEVEL <<< "$verify_result"
   META_VERIFIED=true
 fi
 
 REPLAY_APPLIED=false
 REPLAY_VERIFIED=false
 if [[ -n "$REPLAY_SQL" ]]; then
-  docker exec -i "$CONTAINER" sh -ec \
-    'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot --default-character-set=utf8mb4 "$MYSQL_DATABASE"' \
-    < "$REPLAY_SQL"
-  REPLAY_APPLIED=true
-  verify_out="$(docker exec -i "$CONTAINER" sh -ec \
-    'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot --default-character-set=utf8mb4 -N -B "$MYSQL_DATABASE"' \
-    < "$REPLAY_VERIFY_SQL")"
+  if [[ "$DIRECT_MYSQL_MODE" == "true" ]]; then
+    mysql --protocol=TCP -h "$DIRECT_MYSQL_HOST" -P "$DIRECT_MYSQL_PORT" -u "$DIRECT_MYSQL_USER" --default-character-set=utf8mb4 "$DB_NAME" < "$REPLAY_SQL"
+    REPLAY_APPLIED=true
+    verify_out="$(mysql --protocol=TCP -h "$DIRECT_MYSQL_HOST" -P "$DIRECT_MYSQL_PORT" -u "$DIRECT_MYSQL_USER" --default-character-set=utf8mb4 -N -B "$DB_NAME" < "$REPLAY_VERIFY_SQL")"
+  else
+    docker exec -i "$CONTAINER" sh -ec \
+      'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot --default-character-set=utf8mb4 "$MYSQL_DATABASE"' \
+      < "$REPLAY_SQL"
+    REPLAY_APPLIED=true
+    verify_out="$(docker exec -i "$CONTAINER" sh -ec \
+      'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" exec mysql -h 127.0.0.1 -uroot --default-character-set=utf8mb4 -N -B "$MYSQL_DATABASE"' \
+      < "$REPLAY_VERIFY_SQL")"
+  fi
   if [[ "$verify_out" != "OK" && "$verify_out" != "1" ]]; then
     echo "ERROR: Post-replay verification assertion failed (got: '$verify_out')" >&2
     exit 1
@@ -358,32 +557,47 @@ ACTIVE_SESSIONS="$(mysql_q "SELECT COUNT(*) FROM auth_session WHERE revoked_at I
 END_TS="$(date +%s)"
 RTO_SECONDS=$(( END_TS - START_TS ))
 
-cat <<EOF
-{
-  "status": "PASS",
-  "backup_file": "$(basename "$BACKUP_FILE")",
-  "sha256_verified": ${SHA_VERIFIED},
-  "meta_verified": ${META_VERIFIED},
-  "catalog_snapshot_consistent": ${CATALOG_SNAPSHOT_CONSISTENT},
-  "integrity_checks_passed": true,
-  "tmpfs_datadir": true,
-  "flyway_version": "${FLYWAY_VER}",
-  "tables": ${TABLE_COUNT},
-  "catalog_revision": ${CATALOG_REV},
-  "active_release_id": "${ACTIVE_REL}",
-  "source_policy_digest": "${POLICY_DIGEST}",
-  "counts": {
-    "catalog_venue": ${VENUES},
-    "catalog_offer": ${OFFERS},
-    "source_policy": ${POLICIES},
-    "users": ${USERS},
-    "auth_session": ${SESSIONS},
-    "revoked_sessions": ${REVOKED_SESSIONS},
-    "active_sessions": ${ACTIVE_SESSIONS},
-    "ai_request": ${AI_REQS}
-  },
-  "replay_applied": ${REPLAY_APPLIED},
-  "replay_verified": ${REPLAY_VERIFIED},
-  "rto_seconds": ${RTO_SECONDS}
+ACTIVE_REL_IS_NULL="$ACTIVE_REL_IS_NULL" ACTIVE_REL="$ACTIVE_REL" \
+python3 - "$BACKUP_BASENAME" "$SHA_VERIFIED" "$META_VERIFIED" "$MANIFEST_VERSION_JSON" "$VERIFICATION_LEVEL" \
+  "$CATALOG_SNAPSHOT_CONSISTENT" "$TMPFS_DATADIR" "$FLYWAY_VER" "$TABLE_COUNT" "$CATALOG_REV" \
+  "$POLICY_DIGEST" "$VENUES" "$OFFERS" "$POLICIES" "$USERS" "$SESSIONS" "$REVOKED_SESSIONS" \
+  "$ACTIVE_SESSIONS" "$AI_REQS" "$REPLAY_APPLIED" "$REPLAY_VERIFIED" "$RTO_SECONDS" <<'INNER_PY'
+import json, os, sys
+(
+    backup_file, sha_v, meta_v, man_ver, ver_level, snap_cons, tmpfs_dd,
+    fw_ver, tables, cat_rev, pol_dig, venues, offers, policies, users,
+    sessions, rev_sess, act_sess, ai_reqs, rep_app, rep_ver, rto_s,
+) = sys.argv[1:23]
+
+active_rel = None if os.environ["ACTIVE_REL_IS_NULL"] == "1" else os.environ["ACTIVE_REL"]
+report = {
+    "status": "PASS",
+    "backup_file": backup_file,
+    "sha256_verified": sha_v == "true",
+    "meta_verified": meta_v == "true",
+    "manifest_version": None if man_ver == "null" else int(man_ver),
+    "verification_level": ver_level,
+    "catalog_snapshot_consistent": snap_cons == "true",
+    "integrity_checks_passed": True,
+    "tmpfs_datadir": tmpfs_dd == "true",
+    "flyway_version": fw_ver,
+    "tables": int(tables),
+    "catalog_revision": int(cat_rev),
+    "active_release_id": active_rel,
+    "source_policy_digest": pol_dig,
+    "counts": {
+        "catalog_venue": int(venues),
+        "catalog_offer": int(offers),
+        "source_policy": int(policies),
+        "users": int(users),
+        "auth_session": int(sessions),
+        "revoked_sessions": int(rev_sess),
+        "active_sessions": int(act_sess),
+        "ai_request": int(ai_reqs),
+    },
+    "replay_applied": rep_app == "true",
+    "replay_verified": rep_ver == "true",
+    "rto_seconds": int(rto_s),
 }
-EOF
+print(json.dumps(report, indent=2))
+INNER_PY
