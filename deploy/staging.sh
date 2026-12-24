@@ -1,5 +1,15 @@
 #!/usr/bin/env bash
 # Executed on the protected staging host. Never consume the job's workspace as durable storage.
+# Release model:
+#   - Every candidate release is staged in its own immutable directory under $LUNCH_ROOT/staging/releases/rel-...
+#     containing ALL 4 config files (compose.staging.yaml, nginx.conf, security-headers.conf, cors-origins.conf)
+#     AND the 3 pinned image digests (images.env).
+#   - All pre-rollout steps (config check, pull, mysql/redis startup, pre-deploy backup, Flyway migration,
+#     exact llm_app grant verification) execute against the candidate directory WITHOUT modifying $LUNCH_ROOT/staging/current.
+#   - Only after rollout + internal smoke + (when enabled) Tunnel readiness & external HTTPS smoke succeed
+#     does this script atomically switch $LUNCH_ROOT/staging/current in ONE rename(2) syscall while preserving
+#     $LUNCH_ROOT/staging/previous pointing to the prior complete release.
+#   - Rollback validates release completeness and refuses incomplete records.
 set -euo pipefail
 umask 077
 
@@ -18,13 +28,39 @@ validate_image_refs() {
   done
 }
 
+stat_mode() {
+  stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"
+}
+
+stat_uid() {
+  stat -c '%u' "$1" 2>/dev/null || stat -f '%u' "$1"
+}
+
 check_env_perms() {
   local path="$1"
-  local perms
-  perms=$(stat -c '%a' "$path" 2>/dev/null || stat -f '%Lp' "$path")
+  local perms owner_uid euid dir_path dir_uid dir_perms
+  perms="$(stat_mode "$path")"
   if [[ "$perms" != "600" && "$perms" != "400" ]]; then
     echo "Refusing overly permissive env file ($perms): $path" >&2
     exit 3
+  fi
+  owner_uid="$(stat_uid "$path")"
+  euid="$(id -u)"
+  if [[ "$euid" != "0" ]]; then
+    if [[ "$owner_uid" != "$euid" ]]; then
+      echo "Refusing env file owned by unexpected UID $owner_uid (expected $euid): $path" >&2
+      exit 3
+    fi
+  else
+    dir_path="$(dirname "$path")"
+    dir_uid="$(stat_uid "$dir_path")"
+    dir_perms="$(stat_mode "$dir_path")"
+    if [[ "$owner_uid" != "0" ]]; then
+      if [[ "$owner_uid" != "$dir_uid" || ( "$dir_perms" != "700" && "$dir_perms" != "750" ) ]]; then
+        echo "Refusing env file owned by UID $owner_uid in dir (uid=$dir_uid mode=$dir_perms): $path" >&2
+        exit 3
+      fi
+    fi
   fi
 }
 
@@ -76,19 +112,74 @@ load_host_env() {
   done < "$file"
 }
 
+# Validate that a release directory contains all 4 paired configs + valid 3-digest images.env.
+validate_release_dir() {
+  local dir="$1"
+  [[ -d "$dir" ]] || { echo "ERROR: Release directory missing: $dir" >&2; return 1; }
+  local f
+  for f in compose.staging.yaml nginx.conf security-headers.conf cors-origins.conf images.env; do
+    [[ -s "$dir/$f" ]] || { echo "ERROR: Incomplete release directory '$dir' (missing $f)." >&2; return 1; }
+  done
+  local api_ref ai_ref web_ref
+  api_ref="$(read_env_val "$dir/images.env" API_IMAGE 2>/dev/null || true)"
+  ai_ref="$(read_env_val "$dir/images.env" AI_IMAGE 2>/dev/null || true)"
+  web_ref="$(read_env_val "$dir/images.env" WEB_IMAGE 2>/dev/null || true)"
+  (
+    API_IMAGE="$api_ref" AI_IMAGE="$ai_ref" WEB_IMAGE="$web_ref" validate_image_refs
+  ) || {
+    echo "ERROR: Incomplete or invalid images.env in release directory '$dir'." >&2
+    return 1
+  }
+}
+
+load_release_images() {
+  local dir="$1"
+  validate_release_dir "$dir" || return 1
+  API_IMAGE="$(read_env_val "$dir/images.env" API_IMAGE)"
+  AI_IMAGE="$(read_env_val "$dir/images.env" AI_IMAGE)"
+  WEB_IMAGE="$(read_env_val "$dir/images.env" WEB_IMAGE)"
+  export API_IMAGE AI_IMAGE WEB_IMAGE
+  validate_image_refs
+}
+
+# Atomically replace a symlink via a single POSIX rename(2) (os.replace) without dereferencing directory symlinks.
+atomic_symlink() {
+  local target="$1" link_path="$2"
+  python3 - "$target" "$link_path" <<'INNER_PY'
+import os, secrets, sys
+target, link_path = sys.argv[1:3]
+parent = os.path.dirname(link_path) or "."
+tmp_link = os.path.join(parent, f".{os.path.basename(link_path)}.tmp.{secrets.token_hex(6)}")
+os.symlink(target, tmp_link)
+try:
+    os.replace(tmp_link, link_path)
+except Exception:
+    if os.path.lexists(tmp_link):
+        os.unlink(tmp_link)
+    raise
+INNER_PY
+}
+
 validate_image_refs
 
 root="${LUNCH_ROOT:-/opt/large-lunch}"
 export LUNCH_ENV_DIR="${LUNCH_ENV_DIR:-$root/env}"
 COMPOSE_PROJECT="${LUNCH_COMPOSE_PROJECT:-large-lunch-staging}"
+RELEASES_DIR="$root/staging/releases"
+CURRENT_LINK="$root/staging/current"
+PREVIOUS_LINK="$root/staging/previous"
+DB_OPS_LOCK_FILE="${LUNCH_DB_OPS_LOCK:-$root/staging/db-ops.lock}"
 
-mkdir -p "$root/backups" "$root/staging"
+mkdir -p "$root/backups" "$root/staging" "$RELEASES_DIR"
 
-# Host-side mutual exclusion lock preventing overlapping deploys (new/old workflows or manual runs).
+# Host-side mutual exclusion lock preventing overlapping deploys.
 LOCK_FILE="$root/staging/deploy.lock"
 if command -v flock >/dev/null 2>&1; then
   exec 9>"$LOCK_FILE"
   flock -n 9 || { echo "ERROR: Another deployment is already running ($LOCK_FILE)." >&2; exit 4; }
+elif [[ "$(uname -s)" == "Linux" ]]; then
+  echo "ERROR: flock is required on Linux hosts to prevent overlapping deployments." >&2
+  exit 4
 fi
 
 if [[ -e "$LUNCH_ENV_DIR/host.env" ]]; then
@@ -98,7 +189,7 @@ fi
 # Re-verify image digests after host.env load (defense in depth).
 validate_image_refs
 
-# Verify strict 600/400 permissions on all required and optional env files.
+# Verify strict 600/400 permissions + owner on all required and optional env files.
 for file in mysql redis migration api ai; do
   env_path="$LUNCH_ENV_DIR/$file.env"
   test -s "$env_path" || { echo "Missing or empty env file: $env_path" >&2; exit 3; }
@@ -119,246 +210,284 @@ if (( redis_max_mib + 32 > redis_lim_mib )); then
   exit 3
 fi
 
-# Cross-file credential consistency checks.
+# Cross-file credential & DB target consistency checks (including backup-db.env and monitor-db.env).
 mysql_db="$(read_env_val "$LUNCH_ENV_DIR/mysql.env" MYSQL_DATABASE)"
 mig_db="$(read_env_val "$LUNCH_ENV_DIR/migration.env" DB_NAME)"
 api_db="$(read_env_val "$LUNCH_ENV_DIR/api.env" DB_NAME)"
 [[ "$mysql_db" == "$mig_db" && "$mysql_db" == "$api_db" ]] || {
   echo "ERROR: DB_NAME mismatch across mysql.env, migration.env, and api.env." >&2; exit 3
 }
+if [[ -s "$LUNCH_ENV_DIR/backup-db.env" ]]; then
+  backup_db="$(read_env_val "$LUNCH_ENV_DIR/backup-db.env" DB_NAME)"
+  [[ "$backup_db" == "$mysql_db" ]] || {
+    echo "ERROR: DB_NAME mismatch between backup-db.env ($backup_db) and mysql.env ($mysql_db); pre-deploy backup would target the wrong database." >&2
+    exit 3
+  }
+elif [[ "${BACKUP_ALLOW_ROOT_FALLBACK:-false}" != "true" ]]; then
+  echo "ERROR: Missing $LUNCH_ENV_DIR/backup-db.env required for pre-deploy backup (run bootstrap-vps.sh + init-db-users.sh first)." >&2
+  exit 3
+fi
+if [[ -s "$LUNCH_ENV_DIR/monitor-db.env" ]]; then
+  mon_db="$(read_env_val "$LUNCH_ENV_DIR/monitor-db.env" DB_NAME)"
+  [[ "$mon_db" == "$mysql_db" ]] || {
+    echo "ERROR: DB_NAME mismatch between monitor-db.env ($mon_db) and mysql.env ($mysql_db)." >&2
+    exit 3
+  }
+fi
+
 redis_pw="$(read_env_val "$LUNCH_ENV_DIR/redis.env" REDIS_PASSWORD)"
 api_redis_pw="$(read_env_val "$LUNCH_ENV_DIR/api.env" REDIS_PASSWORD 2>/dev/null || true)"
 [[ -n "$redis_pw" && "$redis_pw" == "$api_redis_pw" ]] || {
   echo "ERROR: REDIS_PASSWORD missing or mismatched between redis.env and api.env." >&2; exit 3
 }
-api_j2a="$(read_env_val "$LUNCH_ENV_DIR/api.env" JAVA_TO_AI_TOKEN)"
-ai_j2a="$(read_env_val "$LUNCH_ENV_DIR/ai.env" JAVA_TO_AI_TOKEN)"
-api_a2j="$(read_env_val "$LUNCH_ENV_DIR/api.env" AI_TO_JAVA_TOKEN)"
-ai_a2j="$(read_env_val "$LUNCH_ENV_DIR/ai.env" AI_TO_JAVA_TOKEN)"
-[[ -n "$api_j2a" && "$api_j2a" == "$ai_j2a" && -n "$api_a2j" && "$api_a2j" == "$ai_a2j" ]] || {
-  echo "ERROR: Internal service token mismatch between api.env and ai.env." >&2; exit 3
-}
-api_provider="$(read_env_val "$LUNCH_ENV_DIR/api.env" AI_PROVIDER 2>/dev/null || echo mock)"
-ai_provider="$(read_env_val "$LUNCH_ENV_DIR/ai.env" AI_PROVIDER 2>/dev/null || echo mock)"
-[[ "$api_provider" == "$ai_provider" ]] || {
-  echo "ERROR: AI_PROVIDER mismatch between api.env ($api_provider) and ai.env ($ai_provider)." >&2; exit 3
-}
 
-# Fail-closed Phase 2 placeholder & empty-value check on api.env (prevents rolling out broken auth/mail/Turnstile).
-check_phase2_api_env() {
-  local api_env="$LUNCH_ENV_DIR/api.env"
-  local origins hosts ts_secret mail_from smtp_host smtp_pass
-  origins="$(read_env_val "$api_env" AUTH_ALLOWED_ORIGINS 2>/dev/null || true)"
-  hosts="$(read_env_val "$api_env" TURNSTILE_ALLOWED_HOSTNAMES 2>/dev/null || true)"
-  ts_secret="$(read_env_val "$api_env" TURNSTILE_SECRET_KEY 2>/dev/null || true)"
-  mail_from="$(read_env_val "$api_env" MAIL_FROM_ADDRESS 2>/dev/null || true)"
-  smtp_host="$(read_env_val "$api_env" SMTP_HOST 2>/dev/null || true)"
-  smtp_pass="$(read_env_val "$api_env" SMTP_PASSWORD 2>/dev/null || true)"
-
-  if [[ -z "$origins" ]] || grep -Eqi '(PHASE2_REPLACE|CHANGE_ME|example\.com|example\.test|localhost|127\.0\.0\.1)' <<< "$origins"; then
-    echo "ERROR: AUTH_ALLOWED_ORIGINS in api.env is empty or still contains a placeholder/local value." >&2
+# Pre-flight Tunnel readiness config validation (fail closed before backup/migration if Tunnel is enabled without public probe URL).
+TUNNEL_ENABLED=false
+PUBLIC_HEALTH_URL="${STAGING_PUBLIC_HEALTH_URL:-}"
+if [[ -s "$LUNCH_ENV_DIR/tunnel.env" ]]; then
+  TUNNEL_ENABLED=true
+  if [[ -z "$PUBLIC_HEALTH_URL" ]]; then
+    PUBLIC_HEALTH_URL="$(read_env_val "$LUNCH_ENV_DIR/tunnel.env" STAGING_PUBLIC_HEALTH_URL 2>/dev/null || true)"
+  fi
+  if [[ -z "$PUBLIC_HEALTH_URL" ]] || [[ ! "$PUBLIC_HEALTH_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?/healthz$ ]] \
+     || grep -Eqi '(localhost|127\.0\.0\.1|example\.com|example\.test|PHASE2_REPLACE|CHANGE_ME)' <<< "$PUBLIC_HEALTH_URL"; then
+    echo "ERROR: tunnel.env is enabled, so STAGING_PUBLIC_HEALTH_URL must be set to a real https://<host>/healthz URL (env or tunnel.env) to verify end-to-end Tunnel readiness." >&2
     exit 3
   fi
-  if [[ -z "$hosts" ]] || grep -Eqi '(PHASE2_REPLACE|CHANGE_ME|example\.com|example\.test|localhost|127\.0\.0\.1)' <<< "$hosts"; then
-    echo "ERROR: TURNSTILE_ALLOWED_HOSTNAMES in api.env is empty or still contains a placeholder/local value." >&2
-    exit 3
-  fi
-  if [[ -z "$ts_secret" ]] || grep -Eqi '(PHASE2_REPLACE|CHANGE_ME)' <<< "$ts_secret" || [[ "$ts_secret" =~ ^[123]x0+[A-F]{2}$ ]]; then
-    echo "ERROR: TURNSTILE_SECRET_KEY in api.env is empty, placeholder, or a Cloudflare test key." >&2
-    exit 3
-  fi
-  if [[ -z "$mail_from" ]] || grep -Eqi '(PHASE2_REPLACE|CHANGE_ME|example\.com|\.test$)' <<< "$mail_from"; then
-    echo "ERROR: MAIL_FROM_ADDRESS in api.env is empty or still contains a placeholder/test domain." >&2
-    exit 3
-  fi
-  if [[ -z "$smtp_host" ]] || grep -Eqi '^(localhost|mailpit|127\.0\.0\.1)$' <<< "$smtp_host" || grep -Eqi '(PHASE2_REPLACE|CHANGE_ME)' <<< "$smtp_host"; then
-    echo "ERROR: SMTP_HOST in api.env is empty or points to a local/placeholder server." >&2
-    exit 3
-  fi
-  if [[ -z "$smtp_pass" ]] || grep -Eqi '(PHASE2_REPLACE|CHANGE_ME)' <<< "$smtp_pass"; then
-    echo "ERROR: SMTP_PASSWORD in api.env is empty or still contains a placeholder value." >&2
-    exit 3
-  fi
-}
-check_phase2_api_env
-
-# Legacy upgrade safety guards (see docs/staging-deployment/lld-neon.md upgrade runbook).
-target_mysql_vol="${LUNCH_ENV_NAME:-llm-staging}-mysql-data"
-legacy_mysql_vol="${COMPOSE_PROJECT}_mysql-data"
-if ! docker volume inspect "$target_mysql_vol" >/dev/null 2>&1 && docker volume inspect "$legacy_mysql_vol" >/dev/null 2>&1; then
-  echo "ERROR: Legacy volume '$legacy_mysql_vol' detected while target volume '$target_mysql_vol' does not exist." >&2
-  echo "       Aborting to avoid booting an empty database. Follow the volume migration runbook in docs/staging-deployment/lld-neon.md." >&2
-  exit 5
 fi
+
+# Legacy upgrade safety guards (MySQL + Redis volumes, legacy nginx proxy, legacy release records).
+check_volume_guard() {
+  local svc="$1" target_vol="$2" legacy_vol="$3" allow_coexist="$4"
+  local has_target=false has_legacy=false
+  docker volume inspect "$target_vol" >/dev/null 2>&1 && has_target=true
+  docker volume inspect "$legacy_vol" >/dev/null 2>&1 && has_legacy=true
+  if [[ "$has_legacy" == "true" && "$has_target" == "false" ]]; then
+    echo "ERROR: Legacy $svc volume '$legacy_vol' detected while target volume '$target_vol' does not exist." >&2
+    echo "       Aborting to avoid booting an empty $svc volume. Follow docs/staging-deployment/lld-neon.md §5." >&2
+    exit 5
+  fi
+  if [[ "$has_legacy" == "true" && "$has_target" == "true" && "$allow_coexist" != "true" ]]; then
+    echo "ERROR: Both legacy $svc volume '$legacy_vol' and target volume '$target_vol' exist." >&2
+    echo "       Verify '$target_vol' contains the migrated data and remove/archive '$legacy_vol' (or set explicit coexist acknowledgement after verification per docs/staging-deployment/lld-neon.md §5)." >&2
+    exit 5
+  fi
+}
+
+check_volume_guard "MySQL" "${LUNCH_ENV_NAME:-llm-staging}-mysql-data" "${COMPOSE_PROJECT}_mysql-data" "${ALLOW_LEGACY_MYSQL_VOLUME_COEXIST:-false}"
+check_volume_guard "Redis" "${LUNCH_ENV_NAME:-llm-staging}-redis-data" "${COMPOSE_PROJECT}_redis-data" "${ALLOW_LEGACY_REDIS_VOLUME_COEXIST:-false}"
+
 if docker ps -a --filter "label=com.docker.compose.project=${COMPOSE_PROJECT}" --filter "label=com.docker.compose.service=nginx" --format '{{.ID}}' | grep -q .; then
   echo "ERROR: Legacy 'nginx' container detected in project '${COMPOSE_PROJECT}' (conflicts with fixed proxy IP 172.30.83.2)." >&2
-  echo "       Follow the one-time legacy proxy upgrade runbook in docs/staging-deployment/lld-neon.md before deploying." >&2
-  exit 5
-fi
-if [[ -s "$root/staging/last-good" ]] && [[ "$(wc -l < "$root/staging/last-good")" -lt 3 ]]; then
-  echo "ERROR: Legacy 2-line $root/staging/last-good detected. Migrate release record per docs/staging-deployment/lld-neon.md before deploying." >&2
+  echo "       Follow the one-time legacy proxy upgrade runbook in docs/staging-deployment/lld-neon.md §5 before deploying." >&2
   exit 5
 fi
 
-# Generate Nginx CORS allowlist snippet from AUTH_ALLOWED_ORIGINS so edge 413 responses honor allowed CORS origins.
-generate_cors_snippet() {
-  local out="$1"
-  local origins_csv origin tmp
-  origins_csv="$(read_env_val "$LUNCH_ENV_DIR/api.env" AUTH_ALLOWED_ORIGINS)"
-  tmp="$(mktemp "$root/staging/cors-origins.XXXXXXXX")"
-  {
-    echo "# Generated by deploy/staging.sh from AUTH_ALLOWED_ORIGINS for edge 413 CORS alignment."
-    echo 'map $http_origin $lunch_cors_origin {'
-    echo '    default "";'
-    IFS=',' read -ra origin_arr <<< "$origins_csv"
-    for origin in "${origin_arr[@]}"; do
-      origin="$(printf '%s' "$origin" | xargs)"
-      [[ -z "$origin" ]] && continue
-      [[ "$origin" =~ ^https://[A-Za-z0-9.:-]+$ ]] || {
-        echo "ERROR: Unsafe origin in AUTH_ALLOWED_ORIGINS: $origin" >&2
-        rm -f "$tmp"
-        exit 3
-      }
-      printf '    "%s" "%s";\n' "$origin" "$origin"
-    done
-    echo '}'
-  } > "$tmp"
-  chmod 644 "$tmp"
-  mv "$tmp" "$out"
+# Inspect existing active release pointer (fail closed on corrupt/incomplete or unmigrated legacy records).
+PREV_RELEASE_DIR=""
+if [[ -L "$CURRENT_LINK" || -d "$CURRENT_LINK" ]]; then
+  PREV_RELEASE_DIR="$(cd "$CURRENT_LINK" && pwd -P)"
+  validate_release_dir "$PREV_RELEASE_DIR" || {
+    echo "ERROR: Active release '$CURRENT_LINK' ($PREV_RELEASE_DIR) is incomplete; refusing to deploy until repaired." >&2
+    exit 5
+  }
+elif [[ -e "$root/staging/last-good" || -d "$root/staging/last-good-config" ]]; then
+  echo "ERROR: Legacy release record (last-good / last-good-config) detected without atomic 'current' release directory." >&2
+  echo "       Migrate or archive legacy release records per docs/staging-deployment/lld-neon.md §5 before deploying." >&2
+  exit 5
+fi
+
+# Stage candidate release in an immutable release directory BEFORE touching anything in $CURRENT_LINK.
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+CANDIDATE_DIR="$(mktemp -d "$RELEASES_DIR/rel-${STAMP}.XXXXXXXX")"
+PROMOTED=false
+cleanup_candidate() {
+  if [[ "$PROMOTED" != "true" && -n "${CANDIDATE_DIR:-}" && -d "$CANDIDATE_DIR" ]]; then
+    rm -rf "$CANDIDATE_DIR"
+  fi
 }
+trap cleanup_candidate EXIT
 
-stack=(docker compose -p "$COMPOSE_PROJECT" -f "$root/staging/compose.staging.yaml")
+# Validate api.env + ai.env with full AuthSettings.java/SMTP parity AND generate cors-origins.conf from the same normalized origin list.
+python3 "$REPO_ROOT/scripts/ops/validate_staging_env.py" \
+  --api-env "$LUNCH_ENV_DIR/api.env" \
+  --ai-env "$LUNCH_ENV_DIR/ai.env" \
+  --write-cors-conf "$CANDIDATE_DIR/cors-origins.conf"
 
-# Stage candidate configs before installing to active staging directory.
-CANDIDATE_DIR="$(mktemp -d "$root/staging/candidate.XXXXXXXX")"
-trap 'rm -rf "$CANDIDATE_DIR"' EXIT
 install -m 600 compose.staging.yaml "$CANDIDATE_DIR/compose.staging.yaml"
 install -m 644 nginx.conf "$CANDIDATE_DIR/nginx.conf"
 install -m 644 ../apps/web/deploy/security-headers.conf "$CANDIDATE_DIR/security-headers.conf"
-generate_cors_snippet "$CANDIDATE_DIR/cors-origins.conf"
+{
+  printf 'API_IMAGE=%s\n' "$API_IMAGE"
+  printf 'AI_IMAGE=%s\n' "$AI_IMAGE"
+  printf 'WEB_IMAGE=%s\n' "$WEB_IMAGE"
+} > "$CANDIDATE_DIR/images.env"
+chmod 600 "$CANDIDATE_DIR/images.env"
+validate_release_dir "$CANDIDATE_DIR"
 
-install_configs_from() {
-  local src="$1"
-  install -m 600 "$src/compose.staging.yaml" "$root/staging/compose.staging.yaml"
-  install -m 644 "$src/nginx.conf" "$root/staging/nginx.conf"
-  install -m 644 "$src/security-headers.conf" "$root/staging/security-headers.conf"
-  install -m 644 "$src/cors-origins.conf" "$root/staging/cors-origins.conf"
-}
+# Pre-rollout validation, pull, DB/Redis startup, pre-deploy backup, migration, and grant verification
+# all execute against $CANDIDATE_DIR WITHOUT modifying $CURRENT_LINK.
+cand_stack=(docker compose -p "$COMPOSE_PROJECT" -f "$CANDIDATE_DIR/compose.staging.yaml")
 
-install_configs_from "$CANDIDATE_DIR"
-
-"${stack[@]}" config --quiet
-"${stack[@]}" pull api ai web
-"${stack[@]}" up -d --wait --wait-timeout 180 mysql redis
+"${cand_stack[@]}" config --quiet
+"${cand_stack[@]}" pull api ai web
+"${cand_stack[@]}" up -d --wait --wait-timeout 180 mysql redis
 
 # Canonical Flyway version query (ordered by installed_rank, never string MAX(version)).
 FLYWAY_VERSION_SQL="SELECT COALESCE((SELECT version FROM flyway_schema_history WHERE success = 1 AND version IS NOT NULL ORDER BY installed_rank DESC LIMIT 1), 'NONE');"
 
 # Record pre-migration Flyway version (non-fatal on fresh empty DB).
-pre_flyway="$(FW_SQL="$FLYWAY_VERSION_SQL" "${stack[@]}" exec -T -e FW_SQL mysql sh -ec \
+pre_flyway="$(FW_SQL="$FLYWAY_VERSION_SQL" "${cand_stack[@]}" exec -T -e FW_SQL mysql sh -ec \
   'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h 127.0.0.1 -uroot -N -B "$MYSQL_DATABASE" -e "$FW_SQL"' 2>/dev/null || echo "NONE")"
 echo "Pre-migration Flyway version: ${pre_flyway}"
 
-# Encrypted, checksum-verified pre-deploy backup (zero plaintext on disk; unified retention with scheduled backups).
+# Encrypted, checksum-verified pre-deploy backup targeting verified DB_NAME (never touches scheduled backup status).
 LUNCH_ROOT="$root" \
 LUNCH_ENV_DIR="$LUNCH_ENV_DIR" \
 LUNCH_COMPOSE_PROJECT="$COMPOSE_PROJECT" \
-LUNCH_COMPOSE_FILE="$root/staging/compose.staging.yaml" \
+LUNCH_COMPOSE_FILE="$CANDIDATE_DIR/compose.staging.yaml" \
+LUNCH_DB_OPS_LOCK="$DB_OPS_LOCK_FILE" \
+EXPECTED_BACKUP_DB_NAME="$mysql_db" \
 BACKUP_PREFIX="pre" \
 BACKUP_SKIP_R2="${PRE_DEPLOY_SKIP_R2:-true}" \
   bash "$REPO_ROOT/scripts/backup/backup-mysql.sh"
 
 # Run one-shot Flyway migration under shared DB ops lock so scheduled backups cannot collide with DDL.
 run_migration() {
-  "${stack[@]}" run --rm --no-deps migration
+  "${cand_stack[@]}" run --rm --no-deps migration
 }
 if command -v flock >/dev/null 2>&1; then
   (
-    exec 8>"$root/backups/db-ops.lock"
-    flock -w 300 8 || { echo "ERROR: Timed out waiting for DB ops lock before migration." >&2; exit 4; }
+    exec 8>"$DB_OPS_LOCK_FILE"
+    flock -w 300 8 || { echo "ERROR: Timed out waiting for DB ops lock ($DB_OPS_LOCK_FILE) before migration." >&2; exit 4; }
     run_migration
   )
+elif [[ "$(uname -s)" == "Linux" ]]; then
+  echo "ERROR: flock is required on Linux hosts for DB ops mutual exclusion." >&2
+  exit 4
 else
   run_migration
 fi
 
-failed_mig="$("${stack[@]}" exec -T mysql sh -ec \
+failed_mig="$("${cand_stack[@]}" exec -T mysql sh -ec \
   'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h 127.0.0.1 -uroot -N -B "$MYSQL_DATABASE" -e "SELECT COUNT(*) FROM flyway_schema_history WHERE success = 0;"')"
 if [[ "$failed_mig" != "0" ]]; then
-  echo "ERROR: Flyway reports $failed_mig failed migration(s). Freeze writes and follow partial-migration runbook in docs/staging-deployment/hld-neon.md." >&2
+  echo "ERROR: Flyway reports $failed_mig failed migration(s). Active release '$CURRENT_LINK' was NOT modified. Freeze writes and follow partial-migration runbook in docs/staging-deployment/hld-neon.md." >&2
   exit 1
 fi
-post_flyway="$(FW_SQL="$FLYWAY_VERSION_SQL" "${stack[@]}" exec -T -e FW_SQL mysql sh -ec \
+post_flyway="$(FW_SQL="$FLYWAY_VERSION_SQL" "${cand_stack[@]}" exec -T -e FW_SQL mysql sh -ec \
   'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h 127.0.0.1 -uroot -N -B "$MYSQL_DATABASE" -e "$FW_SQL"')"
 echo "Post-migration Flyway version: ${post_flyway} (was: ${pre_flyway})"
 
-# Verify llm_app holds every required per-table privilege from deploy/db-app-grants.json before rolling out new images.
+# Verify llm_app holds EXACTLY the required per-table privileges from deploy/db-app-grants.json
+# (zero missing, zero unexpected table/schema/global grants, zero GRANT OPTION) before rolling out new images.
 verify_app_table_grants() {
   local grants_file="$SCRIPT_DIR/db-app-grants.json"
   [[ -r "$grants_file" ]] || { echo "ERROR: Missing readable grants manifest: $grants_file" >&2; exit 3; }
 
-  local app_user app_pass check_sql priv_rows
+  local app_user app_pass cur_user user_privs schema_privs table_privs
   app_user="$(read_env_val "$LUNCH_ENV_DIR/api.env" DB_APP_USER)"
   app_pass="$(read_env_val "$LUNCH_ENV_DIR/api.env" DB_APP_PASSWORD)"
   [[ "$api_db" =~ ^[A-Za-z_][A-Za-z0-9_]{0,31}$ ]] || { echo "ERROR: Invalid DB_NAME: $api_db" >&2; exit 3; }
   [[ "$app_user" =~ ^[A-Za-z_][A-Za-z0-9_]{0,31}$ ]] || { echo "ERROR: Invalid DB_APP_USER: $app_user" >&2; exit 3; }
   [[ -n "$app_pass" ]] || { echo "ERROR: Empty DB_APP_PASSWORD in api.env" >&2; exit 3; }
 
-  check_sql="SELECT TABLE_NAME, PRIVILEGE_TYPE FROM information_schema.TABLE_PRIVILEGES WHERE TABLE_SCHEMA = '${api_db}';"
-  priv_rows="$(CHECK_USER="$app_user" CHECK_PASS="$app_pass" CHECK_SQL="$check_sql" \
-    "${stack[@]}" exec -T -e CHECK_USER -e CHECK_PASS -e CHECK_SQL mysql sh -ec \
-    'MYSQL_PWD="$CHECK_PASS" exec mysql --ssl-mode=REQUIRED -h 127.0.0.1 -u "$CHECK_USER" -N -B -e "$CHECK_SQL"')"
+  run_app_sql() {
+    local sql="$1"
+    CHECK_USER="$app_user" CHECK_PASS="$app_pass" CHECK_SQL="$sql" \
+      "${cand_stack[@]}" exec -T -e CHECK_USER -e CHECK_PASS -e CHECK_SQL mysql sh -ec \
+      'MYSQL_PWD="$CHECK_PASS" exec mysql --ssl-mode=REQUIRED -h 127.0.0.1 -u "$CHECK_USER" -N -B -e "$CHECK_SQL"'
+  }
 
-  PRIV_ROWS="$priv_rows" python3 - "$grants_file" "$app_user" "$api_db" <<'INNER_PY'
+  cur_user="$(run_app_sql "SELECT CURRENT_USER();")"
+  user_privs="$(run_app_sql "SELECT PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.USER_PRIVILEGES;")"
+  schema_privs="$(run_app_sql "SELECT TABLE_SCHEMA, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.SCHEMA_PRIVILEGES;")"
+  table_privs="$(run_app_sql "SELECT TABLE_SCHEMA, TABLE_NAME, PRIVILEGE_TYPE, IS_GRANTABLE FROM information_schema.TABLE_PRIVILEGES;")"
+
+  CUR_USER="$cur_user" USER_PRIVS="$user_privs" SCHEMA_PRIVS="$schema_privs" TABLE_PRIVS="$table_privs" \
+    python3 - "$grants_file" "$app_user" "$api_db" <<'INNER_PY'
 import json, os, sys
 
 grants_file, app_user, db_name = sys.argv[1:4]
 doc = json.loads(open(grants_file, encoding="utf-8").read())
-expected = {tbl: set(privs) for tbl, privs in doc["grants"].items()}
+expected = {tbl: {p.upper() for p in privs} for tbl, privs in doc["grants"].items()}
+
+cur_user = os.environ.get("CUR_USER", "").strip()
+if not cur_user.startswith(f"{app_user}@"):
+    print(f"ERROR: Unexpected MySQL CURRENT_USER() '{cur_user}' (expected '{app_user}@%')", file=sys.stderr)
+    sys.exit(1)
+
+unexpected_global = []
+for line in os.environ.get("USER_PRIVS", "").splitlines():
+    parts = line.split("\t")
+    if len(parts) == 2:
+        priv, gr = parts[0].strip().upper(), parts[1].strip().upper()
+        if priv != "USAGE" or gr != "NO":
+            unexpected_global.append(f"{priv} (grantable={gr})")
+
+unexpected_schema = [ln.strip() for ln in os.environ.get("SCHEMA_PRIVS", "").splitlines() if ln.strip()]
 
 actual: dict[str, set[str]] = {}
-for line in os.environ.get("PRIV_ROWS", "").splitlines():
-    parts = line.strip().split("\t")
-    if len(parts) == 2:
-        tbl, priv = parts[0].strip(), parts[1].strip().upper()
-        actual.setdefault(tbl, set()).add(priv)
+unexpected_scope = []
+for line in os.environ.get("TABLE_PRIVS", "").splitlines():
+    parts = line.split("\t")
+    if len(parts) == 4:
+        sch, tbl, priv, gr = parts[0].strip(), parts[1].strip(), parts[2].strip().upper(), parts[3].strip().upper()
+        if sch != db_name or gr != "NO":
+            unexpected_scope.append(f"{sch}.{tbl}:{priv} (grantable={gr})")
+        else:
+            actual.setdefault(tbl, set()).add(priv)
 
 missing = {}
-for tbl, req_privs in sorted(expected.items()):
-    have = actual.get(tbl, set())
-    diff = sorted(req_privs - have)
-    if diff:
-        missing[tbl] = diff
+unexpected_table = {}
+for tbl in sorted(set(expected) | set(actual)):
+    exp = expected.get(tbl, set())
+    act = actual.get(tbl, set())
+    if exp - act:
+        missing[tbl] = sorted(exp - act)
+    if act - exp:
+        unexpected_table[tbl] = sorted(act - exp)
 
-if missing:
+if missing or unexpected_table or unexpected_schema or unexpected_global or unexpected_scope:
     print(
-        f"ERROR: DB user '{app_user}' is missing required per-table grants on '{db_name}' before rollout:",
+        f"ERROR: DB user '{app_user}' effective grants on '{db_name}' do not strictly match {grants_file}:",
         file=sys.stderr,
     )
     for tbl, privs in missing.items():
-        print(f"  - {tbl}: missing {', '.join(privs)}", file=sys.stderr)
+        print(f"  - MISSING on {tbl}: {', '.join(privs)}", file=sys.stderr)
+    for tbl, privs in unexpected_table.items():
+        print(f"  - UNEXPECTED on {tbl}: {', '.join(privs)}", file=sys.stderr)
+    for item in unexpected_scope:
+        print(f"  - UNEXPECTED table scope/grantable: {item}", file=sys.stderr)
+    for item in unexpected_schema:
+        print(f"  - UNEXPECTED schema privilege: {item}", file=sys.stderr)
+    for item in unexpected_global:
+        print(f"  - UNEXPECTED global privilege: {item}", file=sys.stderr)
     print(
-        "Aborting before rollout. After Owner approval (workflow 7.2), run: deploy/init-db-users.sh --phase post-migrate",
+        "Aborting before rollout (active release untouched). After Owner approval (workflow 7.2), run: deploy/init-db-users.sh --phase post-migrate",
         file=sys.stderr,
     )
     sys.exit(1)
 
-if "flyway_schema_history" in actual:
-    print(
-        f"ERROR: DB user '{app_user}' unexpectedly holds privileges on flyway_schema_history: {sorted(actual['flyway_schema_history'])}",
-        file=sys.stderr,
-    )
-    sys.exit(1)
-
-print(f"OK: Verified {len(expected)} per-table grants for '{app_user}' on '{db_name}' against {grants_file}.")
+print(f"OK: Verified exact equality of {len(expected)} per-table grants (zero missing/excess/schema/global) for '{app_user}' on '{db_name}'.")
 INNER_PY
 }
 verify_app_table_grants
 
+# IMPORTANT: verify_tunnel_ready and rollout are invoked inside `if ! rollout ...`, where bash disables `set -e`.
+# Every single command inside both functions MUST explicitly check its exit code via `&&` or `|| return 1`.
 verify_tunnel_ready() {
-  local cid status restarts_before restarts_after
-  "${stack[@]}" --profile tunnel up -d --no-deps cloudflared
-  cid="$("${stack[@]}" --profile tunnel ps -q cloudflared | head -n 1)"
+  local rel_dir="$1"
+  local rel_stack=(docker compose -p "$COMPOSE_PROJECT" -f "$rel_dir/compose.staging.yaml")
+  local cid status restarts_before restarts_after public_base http_code ok i
+
+  [[ -n "$PUBLIC_HEALTH_URL" ]] || { echo "ERROR: STAGING_PUBLIC_HEALTH_URL is required when tunnel.env is enabled." >&2; return 1; }
+
+  "${rel_stack[@]}" --profile tunnel up -d --force-recreate --no-deps cloudflared || {
+    echo "ERROR: Failed to start/recreate cloudflared container." >&2
+    return 1
+  }
+  cid="$("${rel_stack[@]}" --profile tunnel ps -q cloudflared | head -n 1)" || return 1
   [[ -n "$cid" ]] || { echo "ERROR: cloudflared container missing after startup." >&2; return 1; }
   status="$(docker inspect --format '{{.State.Status}}' "$cid" 2>/dev/null || echo unknown)"
   restarts_before="$(docker inspect --format '{{.RestartCount}}' "$cid" 2>/dev/null || echo -1)"
@@ -370,23 +499,36 @@ verify_tunnel_ready() {
     echo "ERROR: cloudflared unstable (status=$status, restarts $restarts_before -> $restarts_after)." >&2
     return 1
   fi
-  if [[ -n "${STAGING_PUBLIC_HEALTH_URL:-}" ]]; then
-    local ok=false i
-    for i in $(seq 1 6); do
-      if curl -fsS -m 5 "$STAGING_PUBLIC_HEALTH_URL" | grep -q '^ok$'; then
-        ok=true
-        break
-      fi
-      sleep 5
-    done
-    [[ "$ok" == "true" ]] || { echo "ERROR: External HTTPS health check failed: $STAGING_PUBLIC_HEALTH_URL" >&2; return 1; }
-  fi
+
+  ok=false
+  for i in $(seq 1 12); do
+    if curl -fsS -m 5 "$PUBLIC_HEALTH_URL" | grep -q '^ok$'; then
+      ok=true
+      break
+    fi
+    sleep 5
+  done
+  [[ "$ok" == "true" ]] || { echo "ERROR: External HTTPS /healthz probe failed: $PUBLIC_HEALTH_URL" >&2; return 1; }
+
+  public_base="${PUBLIC_HEALTH_URL%/healthz}"
+  curl -fsS -m 10 "${public_base}/api/v1/restaurants" | grep -q '"code":"OK"' || {
+    echo "ERROR: External HTTPS /api/v1/restaurants probe failed via Tunnel (${public_base})." >&2
+    return 1
+  }
+  http_code="$(curl -sS -o /dev/null -w '%{http_code}' -m 10 "${public_base}/actuator/health" || echo 000)"
+  [[ "$http_code" == "404" ]] || {
+    echo "ERROR: External HTTPS /actuator/health expected 404 via Tunnel, got HTTP ${http_code}." >&2
+    return 1
+  }
+  return 0
 }
 
 rollout() {
-  "${stack[@]}" up -d --wait --wait-timeout 180 --no-deps ai api &&
-  "${stack[@]}" up -d --wait --wait-timeout 90 --force-recreate --no-deps web &&
-  "${stack[@]}" exec -T web sh -ec '
+  local rel_dir="$1"
+  local rel_stack=(docker compose -p "$COMPOSE_PROJECT" -f "$rel_dir/compose.staging.yaml")
+  "${rel_stack[@]}" up -d --wait --wait-timeout 180 --no-deps ai api &&
+  "${rel_stack[@]}" up -d --wait --wait-timeout 90 --force-recreate --no-deps web &&
+  "${rel_stack[@]}" exec -T web sh -ec '
     wget -qO- http://127.0.0.1:8080/healthz | grep -q "^ok$"
     html=$(wget -S -O - http://127.0.0.1:8080/ 2>&1)
     printf "%s" "$html" | grep -q "<div id=\"root\">"
@@ -400,40 +542,57 @@ rollout() {
     for path in internal/v1/agents INTERNAL/v1/agents actuator/health swagger-ui/index.html swagger-ui.html Swagger-UI.html v3/api-docs v3/api-docs.yaml V3/API-DOCS.YAML doc.html mockServiceWorker.js; do
       wget -S -O /dev/null "http://127.0.0.1:8080/$path" 2>&1 | grep -q "404 Not Found"
     done' &&
-  if [[ -s "$LUNCH_ENV_DIR/tunnel.env" ]]; then
-    verify_tunnel_ready
+  if [[ "$TUNNEL_ENABLED" == "true" ]]; then
+    verify_tunnel_ready "$rel_dir"
   fi
 }
 
-if ! rollout; then
-  if [[ -s "$root/staging/last-good" ]] && [[ "$(wc -l < "$root/staging/last-good")" -ge 3 ]]; then
-    echo 'Rollout failed; rolling application images AND paired configs back to the last verified release.' >&2
-    if [[ -d "$root/staging/last-good-config" ]]; then
-      install_configs_from "$root/staging/last-good-config"
-    else
-      echo 'WARNING: last-good-config directory missing; rolling back image digests only.' >&2
+if ! rollout "$CANDIDATE_DIR"; then
+  if [[ -n "$PREV_RELEASE_DIR" ]]; then
+    echo "Rollout failed; rolling application images AND paired configs back to complete previous release '$PREV_RELEASE_DIR'." >&2
+    if ! load_release_images "$PREV_RELEASE_DIR"; then
+      echo "ERROR: Previous release '$PREV_RELEASE_DIR' failed completeness check; refusing partial rollback." >&2
+      exit 1
     fi
-    { read -r API_IMAGE; read -r AI_IMAGE; read -r WEB_IMAGE; } < "$root/staging/last-good"
-    export API_IMAGE AI_IMAGE WEB_IMAGE
-    validate_image_refs
-    rollout
+    rollout "$PREV_RELEASE_DIR" || echo "ERROR: Rollback rollout to '$PREV_RELEASE_DIR' also failed!" >&2
+  else
+    echo "Rollout failed and no prior verified release exists to roll back to." >&2
   fi
   exit 1
 fi
 
-# Atomically save verified configs and image digests ONLY after rollout + smoke + tunnel readiness succeed.
-LAST_GOOD_CFG_TMP="$(mktemp -d "$root/staging/last-good-config.XXXXXXXX")"
-install -m 600 "$CANDIDATE_DIR/compose.staging.yaml" "$LAST_GOOD_CFG_TMP/compose.staging.yaml"
-install -m 644 "$CANDIDATE_DIR/nginx.conf" "$LAST_GOOD_CFG_TMP/nginx.conf"
-install -m 644 "$CANDIDATE_DIR/security-headers.conf" "$LAST_GOOD_CFG_TMP/security-headers.conf"
-install -m 644 "$CANDIDATE_DIR/cors-origins.conf" "$LAST_GOOD_CFG_TMP/cors-origins.conf"
-rm -rf "$root/staging/last-good-config.prev"
-if [[ -d "$root/staging/last-good-config" ]]; then
-  mv "$root/staging/last-good-config" "$root/staging/last-good-config.prev"
+# Atomically switch active release pointer ONLY after rollout + smoke + Tunnel readiness succeed.
+# Preserves previous complete release at $PREVIOUS_LINK and performs ONE atomic rename(2) on $CURRENT_LINK.
+CANDIDATE_REL="releases/$(basename "$CANDIDATE_DIR")"
+if [[ -n "$PREV_RELEASE_DIR" && "$PREV_RELEASE_DIR" != "$CANDIDATE_DIR" ]]; then
+  PREV_REL="releases/$(basename "$PREV_RELEASE_DIR")"
+  atomic_symlink "$PREV_REL" "$PREVIOUS_LINK"
 fi
-mv "$LAST_GOOD_CFG_TMP" "$root/staging/last-good-config"
-rm -rf "$root/staging/last-good-config.prev"
+atomic_symlink "$CANDIDATE_REL" "$CURRENT_LINK"
+PROMOTED=true
 
-LAST_GOOD_TMP="$(mktemp "$root/staging/last-good.XXXXXXXX")"
-printf '%s\n%s\n%s\n' "$API_IMAGE" "$AI_IMAGE" "$WEB_IMAGE" > "$LAST_GOOD_TMP"
-mv "$LAST_GOOD_TMP" "$root/staging/last-good"
+# Retain current, previous, and the 3 newest releases; prune older immutable release directories.
+python3 - "$RELEASES_DIR" "$CURRENT_LINK" "$PREVIOUS_LINK" <<'INNER_PY'
+import os, shutil, sys
+from pathlib import Path
+
+releases_dir = Path(sys.argv[1])
+keep = set()
+for link in sys.argv[2:4]:
+    p = Path(link)
+    if p.exists():
+        keep.add(p.resolve())
+
+dirs = sorted(
+    [d for d in releases_dir.iterdir() if d.is_dir() and d.name.startswith("rel-")],
+    key=lambda d: d.name,
+    reverse=True,
+)
+for d in dirs[:3]:
+    keep.add(d.resolve())
+for d in dirs[3:]:
+    if d.resolve() not in keep:
+        shutil.rmtree(d, ignore_errors=True)
+INNER_PY
+
+echo "OK: Promoted verified release '${CANDIDATE_REL}' atomically to '${CURRENT_LINK}'."

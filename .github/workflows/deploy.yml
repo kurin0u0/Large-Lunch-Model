@@ -97,6 +97,7 @@ jobs:
           API_IMAGE: ${{ needs.release.outputs.api }}
           AI_IMAGE: ${{ needs.release.outputs.ai }}
           WEB_IMAGE: ${{ needs.release.outputs.web }}
+          STAGING_PUBLIC_HEALTH_URL: ${{ vars.STAGING_PUBLIC_HEALTH_URL }}
         run: |
           export DOCKER_CONFIG
           DOCKER_CONFIG=$(mktemp -d "$RUNNER_TEMP/lunch-docker.XXXXXXXX")
