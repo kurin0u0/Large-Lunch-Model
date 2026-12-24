@@ -340,8 +340,10 @@ EOF
   fi
   mig_db="$(read_env_val "$ENV_DIR/migration.env" DB_NAME 2>/dev/null || true)"
   api_db="$(read_env_val "$ENV_DIR/api.env" DB_NAME 2>/dev/null || true)"
-  if [[ "$mig_db" != "$DB_NAME" || "$api_db" != "$DB_NAME" ]]; then
-    echo "ERROR: DB_NAME mismatch across mysql.env ($DB_NAME), migration.env ($mig_db), and api.env ($api_db)!" >&2
+  bak_db="$(read_env_val "$ENV_DIR/backup-db.env" DB_NAME 2>/dev/null || true)"
+  mon_db="$(read_env_val "$ENV_DIR/monitor-db.env" DB_NAME 2>/dev/null || true)"
+  if [[ "$mig_db" != "$DB_NAME" || "$api_db" != "$DB_NAME" || "$bak_db" != "$DB_NAME" || "$mon_db" != "$DB_NAME" ]]; then
+    echo "ERROR: DB_NAME mismatch across mysql.env ($DB_NAME), migration.env ($mig_db), api.env ($api_db), backup-db.env ($bak_db), and monitor-db.env ($mon_db)!" >&2
     exit 3
   fi
   ai_j2a="$(read_env_val "$ENV_DIR/ai.env" JAVA_TO_AI_TOKEN 2>/dev/null || true)"
@@ -430,7 +432,6 @@ SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 LUNCH_ROOT=${LUNCH_ROOT}
 LUNCH_ENV_DIR=${ENV_DIR}
-LUNCH_COMPOSE_FILE=${LUNCH_ROOT}/staging/compose.staging.yaml
 0 16 * * * ${CRON_USER} ${BACKUP_SCRIPT} >> ${LUNCH_ROOT}/logs/backup.log 2>&1
 EOF
     chmod 644 /etc/cron.d/large-lunch-backup
