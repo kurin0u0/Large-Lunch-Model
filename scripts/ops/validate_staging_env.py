@@ -5,7 +5,15 @@ Used by:
   - deploy/staging.sh (before backup and migration) to fail closed on any config Java would reject,
     plus SMTP_USERNAME/SMTP_PASSWORD (when SMTP_AUTH != false), and to emit Nginx cors-origins.conf
     from the exact same normalized AUTH_ALLOWED_ORIGINS list.
-  - scripts/ops/check-staging-config.py to unit-test validation rules in-memory without reading secrets.
+  - scripts/ops/check-staging-config.py and scripts/ops/test_staging_ops.py to unit-test validation
+    rules in-memory without reading secrets.
+
+Security & parity invariants:
+  - Uses strict managed env syntax (env_file.py: rejects quotes, '$' expansion, 'export' prefix,
+    and duplicate keys) so shell, Python, and Docker Compose interpret identical effective values.
+  - Enforces Java java.net.URI hostname rules (rightmost DNS label must start with an ASCII letter).
+  - Never echoes raw configuration values in error output (reports only variable name, 1-based list
+    index, and failure reason).
 """
 
 from __future__ import annotations
@@ -18,25 +26,37 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
+_THIS_DIR = str(Path(__file__).resolve().parent)
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+
+from env_file import EnvFileSyntaxError, parse_strict_env_file  # noqa: E402
+
 PLACEHOLDER_RE = re.compile(r"(PHASE2_REPLACE|CHANGE_ME)", re.I)
 TEST_TURNSTILE_RE = re.compile(r"^[123]x0+[A-F]{2}$")
-HOSTNAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$")
+DNS_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+TOPLABEL_RE = re.compile(r"^[A-Za-z](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s.]+\.[^@\s]+$")
 SAFE_ORIGIN_CHARS_RE = re.compile(r"^https://[A-Za-z0-9.\[\]:-]+$")
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "mailpit", "::1"}
 
 
 def parse_env_file(path: Path) -> dict[str, str]:
-    kv: dict[str, str] = {}
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        if "=" not in raw:
-            raise ValueError(f"Malformed env line in {path.name}")
-        k, v = raw.split("=", 1)
-        kv[k.strip()] = v.strip()
-    return kv
+    """Parse managed env file using strict syntax (no quotes, '$' expansion, export, or duplicate keys)."""
+    return parse_strict_env_file(path)
+
+
+def is_valid_java_hostname(host: str) -> bool:
+    """Match Java java.net.URI RFC 2396 hostname rules (rightmost label must start with ASCII letter)."""
+    if not host or len(host) > 253 or host.endswith(".") or host.startswith("."):
+        return False
+    labels = host.split(".")
+    if not labels:
+        return False
+    for label in labels[:-1]:
+        if not DNS_LABEL_RE.match(label):
+            return False
+    return bool(TOPLABEL_RE.match(labels[-1]))
 
 
 def _csv(raw: str) -> list[str]:
@@ -57,44 +77,44 @@ def _is_safe_secret(secret: str) -> bool:
 
 def _validate_https_origin(origin: str) -> str | None:
     if PLACEHOLDER_RE.search(origin):
-        return f"origin contains placeholder: {origin!r}"
+        return "contains placeholder marker"
     if not SAFE_ORIGIN_CHARS_RE.match(origin):
-        return f"origin has disallowed characters or non-https scheme: {origin!r}"
+        return "must use https scheme with allowed authority characters only"
     try:
         parsed = urlsplit(origin)
-    except ValueError as exc:
-        return f"invalid origin URI {origin!r}: {exc}"
+    except ValueError:
+        return "invalid URI syntax"
     if parsed.scheme != "https":
-        return f"origin must use https scheme: {origin!r}"
+        return "must use https scheme"
     if parsed.username is not None or parsed.password is not None:
-        return f"origin must not include userinfo: {origin!r}"
+        return "must not include userinfo"
     if parsed.path or parsed.query or parsed.fragment:
-        return f"origin must not include path, query, or fragment: {origin!r}"
+        return "must not include path, query, or fragment"
     try:
         port = parsed.port
     except ValueError:
-        return f"origin has invalid port: {origin!r}"
+        return "has invalid port"
     if port is not None and not (1 <= port <= 65535):
-        return f"origin port out of range: {origin!r}"
+        return "port out of range [1, 65535]"
     host = (parsed.hostname or "").lower()
     if not host:
-        return f"origin missing host: {origin!r}"
+        return "missing host"
     if f"{parsed.scheme}://{parsed.netloc}" != origin:
-        return f"origin not canonical scheme://authority: {origin!r}"
+        return "is not canonical scheme://authority"
     if host in LOCAL_HOSTS or host == "example.com" or host.endswith(".example.com") or host.endswith(".test"):
-        return f"origin uses local or placeholder host: {origin!r}"
-    if not HOSTNAME_RE.match(host):
-        return f"origin host is not a valid hostname: {origin!r}"
+        return "uses local or placeholder host"
+    if not is_valid_java_hostname(host):
+        return "host is not a valid Java URI DNS hostname (rightmost label must start with ASCII letter)"
     return None
 
 
 def _parse_int_in_range(raw: str, name: str, lo: int, hi: int, errors: list[str]) -> None:
     if not re.fullmatch(r"-?\d+", raw):
-        errors.append(f"{name} must be an integer (got {raw!r})")
+        errors.append(f"{name} must be an integer")
         return
     val = int(raw)
     if not (lo <= val <= hi):
-        errors.append(f"{name} must be in [{lo}, {hi}] (got {val})")
+        errors.append(f"{name} must be in [{lo}, {hi}]")
 
 
 def validate_staging_env_dict(
@@ -103,11 +123,11 @@ def validate_staging_env_dict(
 ) -> tuple[list[str], list[str]]:
     """Validate staging api.env (and optional ai.env) against AuthSettings.java & application.yml.
 
-    Returns (errors, normalized_origins).
+    Returns (errors, normalized_origins). Error messages never echo raw config values.
     """
     errors: list[str] = []
 
-    # 1. AUTH_ALLOWED_ORIGINS (URI syntax + https + non-local + deduplicated normalized list)
+    # 1. AUTH_ALLOWED_ORIGINS (URI syntax + Java hostname + https + non-local + deduplicated normalized list)
     origins_raw = api_kv.get("AUTH_ALLOWED_ORIGINS", "")
     origins = _csv(origins_raw)
     normalized_origins: list[str] = []
@@ -115,10 +135,10 @@ def validate_staging_env_dict(
         errors.append("AUTH_ALLOWED_ORIGINS must contain at least one https origin")
     else:
         seen: set[str] = set()
-        for origin in origins:
+        for idx, origin in enumerate(origins, start=1):
             err = _validate_https_origin(origin)
             if err:
-                errors.append(f"AUTH_ALLOWED_ORIGINS: {err}")
+                errors.append(f"AUTH_ALLOWED_ORIGINS[{idx}]: {err}")
             elif origin not in seen:
                 seen.add(origin)
                 normalized_origins.append(origin)
@@ -176,17 +196,14 @@ def validate_staging_env_dict(
     if not hostnames:
         errors.append("TURNSTILE_ALLOWED_HOSTNAMES must contain at least one real hostname")
     else:
-        for h in hostnames:
+        for idx, h in enumerate(hostnames, start=1):
             hl = h.lower()
-            if (
-                PLACEHOLDER_RE.search(h)
-                or hl in LOCAL_HOSTS
-                or hl == "example.com"
-                or hl.endswith(".example.com")
-                or hl.endswith(".test")
-                or not HOSTNAME_RE.match(hl)
-            ):
-                errors.append(f"TURNSTILE_ALLOWED_HOSTNAMES contains invalid/local/placeholder host: {h!r}")
+            if PLACEHOLDER_RE.search(h):
+                errors.append(f"TURNSTILE_ALLOWED_HOSTNAMES[{idx}]: contains placeholder marker")
+            elif hl in LOCAL_HOSTS or hl == "example.com" or hl.endswith(".example.com") or hl.endswith(".test"):
+                errors.append(f"TURNSTILE_ALLOWED_HOSTNAMES[{idx}]: uses local or placeholder host")
+            elif not is_valid_java_hostname(hl):
+                errors.append(f"TURNSTILE_ALLOWED_HOSTNAMES[{idx}]: invalid Java URI DNS hostname")
 
     # 4. Mail & SMTP configuration (AuthSettings.java:81-106 + application.yml:27-37)
     mail_from = api_kv.get("MAIL_FROM_ADDRESS", "")
@@ -205,7 +222,7 @@ def validate_staging_env_dict(
         not smtp_host
         or smtp_host.lower() in LOCAL_HOSTS
         or PLACEHOLDER_RE.search(smtp_host)
-        or not HOSTNAME_RE.match(smtp_host.lower())
+        or not is_valid_java_hostname(smtp_host.lower())
     ):
         errors.append("SMTP_HOST is empty, malformed, or points to a local/placeholder server")
 
@@ -255,8 +272,11 @@ def main() -> int:
     try:
         api_kv = parse_env_file(args.api_env)
         ai_kv = parse_env_file(args.ai_env) if args.ai_env else None
-    except Exception as exc:
+    except EnvFileSyntaxError as exc:
         print(f"ERROR: Failed to parse env file: {exc}", file=sys.stderr)
+        return 3
+    except Exception:
+        print("ERROR: Failed to parse env file due to unexpected I/O error", file=sys.stderr)
         return 3
 
     errors, origins = validate_staging_env_dict(api_kv, ai_kv)
