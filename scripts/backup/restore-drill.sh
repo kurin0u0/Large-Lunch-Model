@@ -302,7 +302,9 @@ mysql_q "SELECT COUNT(*) FROM ai_request WHERE state IN ('PENDING','ADMITTED','R
 
 # Read active_release_id with an explicit IS NULL indicator so a valid release_id='NONE' never collides with SQL NULL.
 ACTIVE_STATE_ROW="$(mysql_q "SELECT CASE WHEN active_release_id IS NULL THEN 1 ELSE 0 END, COALESCE(active_release_id, ''), catalog_revision FROM catalog_state WHERE state_id = 1;")"
-IFS=$'\t' read -r ACTIVE_REL_IS_NULL ACTIVE_REL CATALOG_REV <<< "$ACTIVE_STATE_ROW"
+ACTIVE_REL_IS_NULL="$(printf '%s\n' "$ACTIVE_STATE_ROW" | awk -F'\t' '{print $1}')"
+ACTIVE_REL="$(printf '%s\n' "$ACTIVE_STATE_ROW" | awk -F'\t' '{print $2}')"
+CATALOG_REV="$(printf '%s\n' "$ACTIVE_STATE_ROW" | awk -F'\t' '{print $3}')"
 [[ "$ACTIVE_REL_IS_NULL" == "0" || "$ACTIVE_REL_IS_NULL" == "1" ]] || { echo "ERROR: Invalid active_release_id NULL flag: '$ACTIVE_REL_IS_NULL'" >&2; exit 1; }
 
 VENUES="$(mysql_q "SELECT COUNT(*) FROM catalog_venue;")"
@@ -317,7 +319,11 @@ if [[ "$ACTIVE_REL_IS_NULL" == "0" ]]; then
   ACTIVE_REL_ESC="$(printf '%s' "$ACTIVE_REL" | sed "s/'/''/g")"
   ACTIVE_REL_ROW="$(mysql_q "SELECT r.status, COALESCE(r.snapshot_hash,''), COALESCE(r.manifest_hash,''), r.expected_restaurants, r.expected_offers, (SELECT COUNT(*) FROM catalog_venue v WHERE v.release_id = r.release_id), (SELECT COUNT(*) FROM catalog_offer o WHERE o.release_id = r.release_id) FROM catalog_release r WHERE r.release_id = '${ACTIVE_REL_ESC}';")"
   [[ -n "$ACTIVE_REL_ROW" ]] || { echo "ERROR: Restored active_release_id '${ACTIVE_REL}' missing from catalog_release." >&2; exit 1; }
-  IFS=$'\t' read -r ar_status ar_snap ar_man ar_exp_v ar_exp_o ar_act_v ar_act_o <<< "$ACTIVE_REL_ROW"
+  ar_status="$(printf '%s\n' "$ACTIVE_REL_ROW" | awk -F'\t' '{print $1}')"
+  ar_exp_v="$(printf '%s\n' "$ACTIVE_REL_ROW" | awk -F'\t' '{print $4}')"
+  ar_exp_o="$(printf '%s\n' "$ACTIVE_REL_ROW" | awk -F'\t' '{print $5}')"
+  ar_act_v="$(printf '%s\n' "$ACTIVE_REL_ROW" | awk -F'\t' '{print $6}')"
+  ar_act_o="$(printf '%s\n' "$ACTIVE_REL_ROW" | awk -F'\t' '{print $7}')"
   [[ "$ar_status" == "PUBLISHED" ]] || { echo "ERROR: Restored active release '${ACTIVE_REL}' status is '${ar_status}' (expected PUBLISHED)." >&2; exit 1; }
   [[ "$ar_act_v" == "$ar_exp_v" && "$ar_act_o" == "$ar_exp_o" ]] || {
     echo "ERROR: Restored active release '${ACTIVE_REL}' count mismatch (venues ${ar_act_v}/${ar_exp_v}, offers ${ar_act_o}/${ar_exp_o})." >&2

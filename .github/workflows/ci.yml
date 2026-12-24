@@ -116,7 +116,7 @@ jobs:
           import subprocess
 
           tracked = subprocess.check_output(
-              ["git", "ls-files", "-z", "--", "services", "tools", "scripts"], text=True
+              ["git", "ls-files", "-z", "--", "services", "tools", "scripts", "deploy"], text=True
           )
           py_files = [p for p in tracked.split("\0") if p.endswith(".py")]
           for path in py_files:
@@ -124,6 +124,9 @@ jobs:
 
           print(f"Python syntax OK: compiled {len(py_files)} files.")
           PY
+
+      - name: Run non-MySQL staging ops unit and config precedence tests
+        run: python3 scripts/ops/check-staging-config.py --skip-compose
 
   enrichment-unit-tests:
     name: enrichment-unit-tests
@@ -321,7 +324,7 @@ jobs:
           TRUNCATE TABLE flyway_schema_history;
           SQL
 
-          CANONICAL_QUERY="SELECT COALESCE((SELECT version FROM flyway_schema_history WHERE success = 1 AND version IS NOT NULL ORDER BY installed_rank DESC LIMIT 1), 'NONE');"
+          CANONICAL_QUERY="$(tr -d '\n' < deploy/sql/flyway-latest-version.sql);"
 
           # Scenario 1: empty history (no successful migrations) -> must return NONE.
           empty_ver="$(mysql_exec -N -B -e "$CANONICAL_QUERY")"
@@ -373,10 +376,21 @@ jobs:
           mysql_root_ci large_lunch_ci -e "DELETE FROM flyway_schema_history WHERE success = 0;"
 
           ENV_DIR="$(mktemp -d)"
+          OFFLINE_ENV_DIR=""
+          SHADOW_HOST=""
           chmod 700 "$ENV_DIR"
           cleanup() {
             rm -rf "$ENV_DIR"
+            if [[ -n "$OFFLINE_ENV_DIR" ]]; then rm -rf "$OFFLINE_ENV_DIR"; fi
+            if [[ -n "$SHADOW_HOST" ]]; then
+              mysql_root_ci -e "DROP USER IF EXISTS 'llm_app'@'${SHADOW_HOST}';" >/dev/null 2>&1 || true
+            fi
+            mysql_root_ci -e "DROP ROLE IF EXISTS 'ci_extra_role'@'%';" >/dev/null 2>&1 || true
+            mysql_root_ci -e "DROP DATABASE IF EXISTS large_lunch_ci_offline_only;" >/dev/null 2>&1 || true
             mysql_root_ci -e "DROP DATABASE IF EXISTS largexlunch_ci;" >/dev/null 2>&1 || true
+            for stray in $(mysql_root_ci -N -B -e "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE 'large_lunch_ci' AND SCHEMA_NAME != 'large_lunch_ci';" 2>/dev/null || true); do
+              mysql_root_ci -e "DROP DATABASE \`${stray}\`;" >/dev/null 2>&1 || true
+            done
           }
           trap cleanup EXIT
 
@@ -419,39 +433,101 @@ jobs:
           }
 
           dump_all_grants() {
-            local u
+            local u out
             for u in llm_migrator llm_app llm_backup llm_monitor; do
+              out="$(mysql_root_ci -N -B -r -e "SHOW GRANTS FOR '${u}'@'%';")" || return 1
+              if [[ -z "$out" ]]; then
+                echo "ERROR: SHOW GRANTS returned empty output for '${u}'@'%'" >&2
+                return 1
+              fi
               printf '=== %s ===\n' "$u"
-              mysql_root_ci -N -B -r -e "SHOW GRANTS FOR '${u}'@'%';" | sort
+              printf '%s\n' "$out" | sort || return 1
             done
           }
 
           # (a) Pre-create the first wildcard probe candidate DB (first '_' -> 'x') with sentinel data.
           mysql_root_ci -e "DROP DATABASE IF EXISTS largexlunch_ci; CREATE DATABASE largexlunch_ci; CREATE TABLE largexlunch_ci.sentinel_keep (id INT PRIMARY KEY, marker VARCHAR(32) NOT NULL); INSERT INTO largexlunch_ci.sentinel_keep VALUES (42, 'keep-me');"
 
-          # (b) Run --phase post-migrate twice; both must exit 0 and SHOW GRANTS for all 4 accounts must be identical across the second run.
+          # (b) First post-migrate: verifies all 4 accounts' exact grants, dynamic privileges (SHOW_ROUTINE),
+          #     zero column grants, zero roles, and exact CURRENT_USER() via shared deploy/verify_db_grants.py.
           run_init_direct --phase post-migrate
-          grants_after_first="$(dump_all_grants)"
+          grants_after_first="$(dump_all_grants)" || exit 1
+
+          # Explicitly assert backup dynamic privilege SHOW_ROUTINE (non-grantable) & zero column/role grants after first run.
+          bak_dyn="$(mysql_root_ci -N -B -r -e "SELECT CONCAT(PRIV, ':', WITH_GRANT_OPTION) FROM mysql.global_grants WHERE USER = 'llm_backup' AND HOST = '%' ORDER BY PRIV;")"
+          if [[ "$bak_dyn" != "SHOW_ROUTINE:N" ]]; then
+            echo "ERROR: Expected llm_backup dynamic grant 'SHOW_ROUTINE:N' after first post-migrate, got '$bak_dyn'" >&2
+            exit 1
+          fi
+          role_cnt="$(mysql_root_ci -N -B -r -e "SELECT COUNT(*) FROM mysql.role_edges WHERE TO_HOST = '%' AND TO_USER IN ('llm_migrator','llm_app','llm_backup','llm_monitor');")"
+          def_role_cnt="$(mysql_root_ci -N -B -r -e "SELECT COUNT(*) FROM mysql.default_roles WHERE HOST = '%' AND USER IN ('llm_migrator','llm_app','llm_backup','llm_monitor');")"
+          test "$role_cnt" = "0" && test "$def_role_cnt" = "0"
+
+          # Idempotent second post-migrate run must preserve identical SHOW GRANTS across all 4 accounts.
           run_init_direct --phase post-migrate
-          grants_after_second="$(dump_all_grants)"
+          grants_after_second="$(dump_all_grants)" || exit 1
           if [[ "$grants_after_first" != "$grants_after_second" ]]; then
             echo "ERROR: SHOW GRANTS changed across idempotent second --phase post-migrate run!" >&2
             diff -u <(printf '%s\n' "$grants_after_first") <(printf '%s\n' "$grants_after_second") >&2 || true
             exit 1
           fi
 
-          # (c) Add an excess grant on security_audit (SELECT) to llm_app, re-run post-migrate, and verify it is revoked.
+          # (c1) Add an excess table grant on security_audit (SELECT) to llm_app -> must be revoked.
           mysql_root_ci -e "GRANT SELECT ON large_lunch_ci.security_audit TO 'llm_app'@'%';"
           run_init_direct --phase post-migrate
           excess_cnt="$(mysql_root_ci -N -B -r -e "SELECT COUNT(*) FROM information_schema.TABLE_PRIVILEGES WHERE GRANTEE = '''llm_app''@''%''' AND TABLE_SCHEMA = 'large_lunch_ci' AND TABLE_NAME = 'security_audit' AND PRIVILEGE_TYPE = 'SELECT';")"
-          if [[ "$excess_cnt" != "0" ]]; then
-            echo "ERROR: Excess SELECT grant on large_lunch_ci.security_audit was not revoked (count=$excess_cnt)!" >&2
+          test "$excess_cnt" = "0"
+
+          # (c2) Add column-level SELECT on offline table 'source' to llm_app -> must be revoked (astra-R3-P1-4).
+          mysql_root_ci -e "GRANT SELECT (id) ON large_lunch_ci.source TO 'llm_app'@'%';"
+          col_before="$(mysql_root_ci -N -B -r -e "SELECT COUNT(*) FROM information_schema.COLUMN_PRIVILEGES WHERE GRANTEE = '''llm_app''@''%''' AND TABLE_SCHEMA = 'large_lunch_ci' AND TABLE_NAME = 'source';")"
+          test "$col_before" = "1"
+          run_init_direct --phase post-migrate
+          col_after="$(mysql_root_ci -N -B -r -e "SELECT COUNT(*) FROM information_schema.COLUMN_PRIVILEGES WHERE GRANTEE = '''llm_app''@''%''';")"
+          test "$col_after" = "0"
+
+          # (c3) Grant an extra role + default role to llm_app -> must be revoked during reconciliation (astra-R3-P1-4).
+          mysql_root_ci -e "CREATE ROLE IF NOT EXISTS 'ci_extra_role'@'%'; GRANT SELECT ON large_lunch_ci.source TO 'ci_extra_role'@'%'; GRANT 'ci_extra_role'@'%' TO 'llm_app'@'%'; SET DEFAULT ROLE 'ci_extra_role'@'%' TO 'llm_app'@'%';"
+          r_before="$(mysql_root_ci -N -B -r -e "SELECT COUNT(*) FROM mysql.role_edges WHERE TO_USER = 'llm_app' AND TO_HOST = '%';")"
+          d_before="$(mysql_root_ci -N -B -r -e "SELECT COUNT(*) FROM mysql.default_roles WHERE USER = 'llm_app' AND HOST = '%';")"
+          test "$r_before" = "1" && test "$d_before" = "1"
+          run_init_direct --phase post-migrate
+          r_after="$(mysql_root_ci -N -B -r -e "SELECT COUNT(*) FROM mysql.role_edges WHERE TO_USER = 'llm_app' AND TO_HOST = '%';")"
+          d_after="$(mysql_root_ci -N -B -r -e "SELECT COUNT(*) FROM mysql.default_roles WHERE USER = 'llm_app' AND HOST = '%';")"
+          test "$r_after" = "0" && test "$d_after" = "0"
+          mysql_root_ci -e "DROP ROLE IF EXISTS 'ci_extra_role'@'%';"
+
+          # (c4) Add WITH GRANT OPTION drift on BOTH llm_app table grant and llm_backup dynamic SHOW_ROUTINE -> must be remediated (astra-R3-P2-2).
+          mysql_root_ci -e "GRANT SELECT ON large_lunch_ci.users TO 'llm_app'@'%' WITH GRANT OPTION; GRANT SHOW_ROUTINE ON *.* TO 'llm_backup'@'%' WITH GRANT OPTION;"
+          app_wgo_before="$(mysql_root_ci -N -B -r -e "SELECT COUNT(*) FROM information_schema.TABLE_PRIVILEGES WHERE GRANTEE = '''llm_app''@''%''' AND IS_GRANTABLE = 'YES';")"
+          bak_wgo_before="$(mysql_root_ci -N -B -r -e "SELECT WITH_GRANT_OPTION FROM mysql.global_grants WHERE USER = 'llm_backup' AND HOST = '%' AND PRIV = 'SHOW_ROUTINE';")"
+          test "$app_wgo_before" = "1" && test "$bak_wgo_before" = "Y"
+          run_init_direct --phase post-migrate
+          app_wgo_after="$(mysql_root_ci -N -B -r -e "SELECT COUNT(*) FROM information_schema.TABLE_PRIVILEGES WHERE GRANTEE = '''llm_app''@''%''' AND IS_GRANTABLE = 'YES';")"
+          bak_wgo_after="$(mysql_root_ci -N -B -r -e "SELECT WITH_GRANT_OPTION FROM mysql.global_grants WHERE USER = 'llm_backup' AND HOST = '%' AND PRIV = 'SHOW_ROUTINE';")"
+          test "$app_wgo_after" = "0" && test "$bak_wgo_after" = "N"
+
+          grants_after_revoke="$(dump_all_grants)" || exit 1
+          if [[ "$grants_after_revoke" != "$grants_after_second" ]]; then
+            echo "ERROR: Grants after excess-grant/column/role/GRANT-OPTION revocation did not return to canonical state!" >&2
+            diff -u <(printf '%s\n' "$grants_after_second") <(printf '%s\n' "$grants_after_revoke") >&2 || true
             exit 1
           fi
-          grants_after_revoke="$(dump_all_grants)"
-          if [[ "$grants_after_revoke" != "$grants_after_second" ]]; then
-            echo "ERROR: Grants after excess-grant revocation did not return to canonical state!" >&2
-            diff -u <(printf '%s\n' "$grants_after_second") <(printf '%s\n' "$grants_after_revoke") >&2 || true
+
+          # (c5) Same-username different-host account ('llm_app'@'<observed-client-host>') must be rejected by strict CURRENT_USER() check (astra-R3-P2-3).
+          SHADOW_HOST="$(mysql_root_ci -N -B -e "SELECT SUBSTRING_INDEX(USER(), '@', -1);")"
+          [[ "$SHADOW_HOST" =~ ^[A-Za-z0-9._:-]+$ && "$SHADOW_HOST" != "%" ]] || {
+            echo "ERROR: Unexpected observed MySQL client host for shadow-user test: '$SHADOW_HOST'" >&2
+            exit 1
+          }
+          mysql_root_ci -e "CREATE USER 'llm_app'@'${SHADOW_HOST}' IDENTIFIED BY '${APP_PW}' REQUIRE SSL; GRANT SELECT ON large_lunch_ci.catalog_state TO 'llm_app'@'${SHADOW_HOST}';"
+          host_rc=0
+          host_out="$(run_init_direct --phase post-migrate 2>&1)" || host_rc=$?
+          mysql_root_ci -e "DROP USER IF EXISTS 'llm_app'@'${SHADOW_HOST}';"
+          SHADOW_HOST=""
+          if (( host_rc == 0 )) || ! grep -q "CURRENT_USER() mismatch" <<< "$host_out"; then
+            echo "ERROR: Expected CURRENT_USER() host mismatch failure for shadow host account (got rc=$host_rc)" >&2
+            printf '%s\n' "$host_out" >&2
             exit 1
           fi
 
@@ -463,14 +539,58 @@ jobs:
             printf '%s\n' "$pre_out" >&2
             exit 1
           fi
-          grants_after_pre="$(dump_all_grants)"
+          grants_after_pre="$(dump_all_grants)" || exit 1
           if [[ "$grants_after_pre" != "$grants_after_revoke" ]]; then
             echo "ERROR: Rejected pre-migrate unexpectedly altered managed account grants!" >&2
             diff -u <(printf '%s\n' "$grants_after_revoke") <(printf '%s\n' "$grants_after_pre") >&2 || true
             exit 1
           fi
 
-          # (e) Confirm colliding candidate DB sentinel data survived untouched, then drop it.
+          # (e) Offline-tables-only temporary DB (no flyway_schema_history) must be rejected by BOTH pre-migrate and auto (astra-R3-P2-4).
+          OFFLINE_ENV_DIR="$(mktemp -d)"
+          chmod 700 "$OFFLINE_ENV_DIR"
+          for ef in mysql.env migration.env api.env backup-db.env monitor-db.env; do
+            sed 's/large_lunch_ci/large_lunch_ci_offline_only/g' "$ENV_DIR/$ef" > "$OFFLINE_ENV_DIR/$ef"
+          done
+          chmod 600 "$OFFLINE_ENV_DIR"/*.env
+          mysql_root_ci -e "DROP DATABASE IF EXISTS large_lunch_ci_offline_only; CREATE DATABASE large_lunch_ci_offline_only; CREATE TABLE large_lunch_ci_offline_only.source (id INT PRIMARY KEY);"
+          off_pre_rc=0
+          off_pre_out="$(LUNCH_ENV_DIR="$OFFLINE_ENV_DIR" INIT_DB_DIRECT_MYSQL_HOST=127.0.0.1 INIT_DB_DIRECT_MYSQL_PORT=3306 bash deploy/init-db-users.sh --phase pre-migrate 2>&1)" || off_pre_rc=$?
+          if (( off_pre_rc != 10 )) || ! grep -q "REFUSED_PRE_MIGRATE_ALREADY_INITIALIZED" <<< "$off_pre_out"; then
+            echo "ERROR: Expected pre-migrate exit 10 on offline-tables-only DB (got rc=$off_pre_rc)" >&2
+            printf '%s\n' "$off_pre_out" >&2
+            exit 1
+          fi
+          off_auto_rc=0
+          off_auto_out="$(LUNCH_ENV_DIR="$OFFLINE_ENV_DIR" INIT_DB_DIRECT_MYSQL_HOST=127.0.0.1 INIT_DB_DIRECT_MYSQL_PORT=3306 bash deploy/init-db-users.sh --phase auto 2>&1)" || off_auto_rc=$?
+          if (( off_auto_rc == 0 )); then
+            echo "ERROR: Expected --phase auto refusal on offline-tables-only DB without Flyway history" >&2
+            printf '%s\n' "$off_auto_out" >&2
+            exit 1
+          fi
+          mysql_root_ci -e "DROP DATABASE large_lunch_ci_offline_only;"
+          rm -rf "$OFFLINE_ENV_DIR"
+          OFFLINE_ENV_DIR=""
+
+          # (f) Probe DB cleanup failure must warn and exit non-zero; normal run must leave zero stray probe DBs (astra-R3-P3-3).
+          probe_fail_rc=0
+          probe_fail_out="$(INIT_DB_TEST_FAIL_PROBE_CLEANUP=true run_init_direct --phase post-migrate 2>&1)" || probe_fail_rc=$?
+          if (( probe_fail_rc == 0 )) || ! grep -q "WARNING: Failed to drop temporary wildcard probe database" <<< "$probe_fail_out"; then
+            echo "ERROR: Expected non-zero exit + warning on probe DB cleanup failure (got rc=$probe_fail_rc)" >&2
+            printf '%s\n' "$probe_fail_out" >&2
+            exit 1
+          fi
+          for stray in $(mysql_root_ci -N -B -e "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE 'large_lunch_ci' AND SCHEMA_NAME NOT IN ('large_lunch_ci', 'largexlunch_ci');"); do
+            mysql_root_ci -e "DROP DATABASE \`${stray}\`;"
+          done
+          run_init_direct --phase post-migrate
+          leftover_probes="$(mysql_root_ci -N -B -e "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME LIKE 'large_lunch_ci' AND SCHEMA_NAME NOT IN ('large_lunch_ci', 'largexlunch_ci');")"
+          if [[ -n "$leftover_probes" ]]; then
+            echo "ERROR: Stray wildcard probe DB(s) remained after clean run: $leftover_probes" >&2
+            exit 1
+          fi
+
+          # (g) Confirm colliding candidate DB sentinel data survived untouched, then drop it.
           sentinel_val="$(mysql_root_ci -N -B -r -e "SELECT CONCAT(id, ':', marker) FROM largexlunch_ci.sentinel_keep;")"
           if [[ "$sentinel_val" != "42:keep-me" ]]; then
             echo "ERROR: Sentinel data in colliding DB largexlunch_ci missing or altered (got '$sentinel_val')!" >&2
@@ -478,6 +598,147 @@ jobs:
           fi
           mysql_root_ci -e "DROP DATABASE largexlunch_ci;"
           echo "OK: init-db-users.sh live MySQL 8.4 regression assertions passed."
+
+      - name: Regression test restore-drill.sh integrity SQL and manifest comparison against MySQL 8.4
+        env:
+          MYSQL_PWD: ci_root_password
+        run: |
+          set -euo pipefail
+          umask 077
+
+          mysql_ci() {
+            mysql --protocol=TCP -h 127.0.0.1 -P 3306 -u root --default-character-set=utf8mb4 large_lunch_ci "$@"
+          }
+
+          TMP_DRILL="$(mktemp -d)"
+          cleanup_drill_data() {
+            rm -rf "$TMP_DRILL"
+            mysql_ci <<'SQL' >/dev/null 2>&1 || true
+          SET FOREIGN_KEY_CHECKS=0;
+          DELETE FROM ai_reconciliation;
+          DELETE FROM ai_request;
+          DELETE FROM conversation;
+          DELETE FROM auth_session;
+          DELETE FROM user_role;
+          DELETE FROM users;
+          UPDATE catalog_state SET active_release_id = NULL, catalog_revision = 1 WHERE state_id = 1;
+          DELETE FROM catalog_offer;
+          DELETE FROM catalog_venue;
+          DELETE FROM catalog_release;
+          SET FOREIGN_KEY_CHECKS=1;
+          SQL
+          }
+          trap cleanup_drill_data EXIT
+
+          # Case 1: Empty ledger + active_release_id IS NULL -> backup-mysql.sh manifest v2 + restore-drill.sh PASS
+          META1="$TMP_DRILL/empty.meta.json"
+          BACKUP_DIRECT_MYSQL_HOST=127.0.0.1 \
+          BACKUP_DIRECT_MYSQL_PORT=3306 \
+          BACKUP_DIRECT_MYSQL_USER=root \
+          BACKUP_DIRECT_MYSQL_DB=large_lunch_ci \
+          BACKUP_TEST_EMIT_SNAPSHOT_ONLY=true \
+          BACKUP_TEST_MANIFEST_OUT="$META1" \
+            bash scripts/backup/backup-mysql.sh
+
+          OUT1="$(RESTORE_DRILL_DIRECT_MYSQL_HOST=127.0.0.1 \
+            RESTORE_DRILL_DIRECT_MYSQL_PORT=3306 \
+            RESTORE_DRILL_DIRECT_MYSQL_USER=root \
+            bash scripts/backup/restore-drill.sh --verify-existing-db --db-name large_lunch_ci --meta-file "$META1")"
+          printf '%s\n' "$OUT1" | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          assert d["status"] == "PASS", d
+          assert d["meta_verified"] is True, d
+          assert d["manifest_version"] == 2, d
+          assert d["verification_level"] == "full", d
+          assert d["active_release_id"] is None, d
+          '
+
+          # Case 2: Populated valid ledger + active release literally named "NONE" (also tests astra-R3-P2-11)
+          HASH64="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          BCRYPT60='$2a$10$aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+          mysql_ci <<SQL
+          INSERT INTO users (id, email, password_hash, email_verified, status)
+            VALUES (1001, 'ci-drill@example.org', '${BCRYPT60}', TRUE, 'ACTIVE');
+          INSERT INTO user_role (user_id, role_code) VALUES (1001, 'ROLE_USER');
+          INSERT INTO auth_session (session_id, user_id, token_family_id, refresh_token_hash, expires_at)
+            VALUES ('11111111-1111-1111-1111-111111111111', 1001, '22222222-2222-2222-2222-222222222222', '${HASH64}', DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 7 DAY));
+          INSERT INTO catalog_release (release_id, snapshot_hash, rules_version, expected_restaurants, expected_offers, status, manifest_hash)
+            VALUES ('NONE', '${HASH64}', 'v1', 1, 1, 'PUBLISHED', '${HASH64}');
+          INSERT INTO catalog_venue (release_id, restaurant_id, profile)
+            VALUES ('NONE', 'rest-ci-1', JSON_OBJECT('name', 'CI Cafe'));
+          INSERT INTO catalog_offer (release_id, restaurant_id, price_id, dish_id, variant_key, channel, dish_type, price_status, price_cents, observed_at, payload)
+            VALUES ('NONE', 'rest-ci-1', 'price-ci-1', 'dish-ci-1', 'std', 'GOOGLE_MAPS', 'RICE', 'VALID', 1500, UTC_TIMESTAMP(6), JSON_OBJECT('title', 'Curry'));
+          UPDATE catalog_state SET active_release_id = 'NONE', catalog_revision = 2 WHERE state_id = 1;
+          INSERT INTO conversation (id, user_id, title, version, expires_at)
+            VALUES ('33333333-3333-3333-3333-333333333333', 1001, 'CI Lunch', 1, DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 7 DAY));
+          INSERT INTO ai_request (id, user_id, session_id, conversation_id, turn_version, idempotency_key, payload_hash, provider, state, deadline, claimed_at, input_tokens, output_tokens)
+            VALUES ('44444444-4444-4444-4444-444444444444', 1001, '11111111-1111-1111-1111-111111111111', '33333333-3333-3333-3333-333333333333', 1, 'ci-idem-1', '${HASH64}', 'mock', 'COMPLETED', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6), 120, 60);
+          INSERT INTO ai_reconciliation (request_id, actor_id, evidence_ref, input_tokens, output_tokens)
+            VALUES ('44444444-4444-4444-4444-444444444444', 1001, 'ci-recon-ok', 120, 60);
+          SQL
+
+          META2="$TMP_DRILL/populated.meta.json"
+          BACKUP_DIRECT_MYSQL_HOST=127.0.0.1 \
+          BACKUP_DIRECT_MYSQL_PORT=3306 \
+          BACKUP_DIRECT_MYSQL_USER=root \
+          BACKUP_DIRECT_MYSQL_DB=large_lunch_ci \
+          BACKUP_TEST_EMIT_SNAPSHOT_ONLY=true \
+          BACKUP_TEST_MANIFEST_OUT="$META2" \
+            bash scripts/backup/backup-mysql.sh
+
+          OUT2="$(RESTORE_DRILL_DIRECT_MYSQL_HOST=127.0.0.1 \
+            RESTORE_DRILL_DIRECT_MYSQL_PORT=3306 \
+            RESTORE_DRILL_DIRECT_MYSQL_USER=root \
+            bash scripts/backup/restore-drill.sh --verify-existing-db --db-name large_lunch_ci --meta-file "$META2")"
+          printf '%s\n' "$OUT2" | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          assert d["status"] == "PASS", d
+          assert d["meta_verified"] is True, d
+          assert d["manifest_version"] == 2, d
+          assert d["verification_level"] == "full", d
+          assert d["active_release_id"] == "NONE", d
+          '
+
+          # Case 2b: Truncated v2 manifest (missing source_policy_digest) must be rejected (astra-R3-P2-10).
+          META_BAD="$TMP_DRILL/truncated.meta.json"
+          python3 - "$META2" "$META_BAD" <<'INNER_PY'
+          import json, sys
+          m = json.load(open(sys.argv[1], encoding="utf-8"))
+          m.pop("source_policy_digest", None)
+          json.dump(m, open(sys.argv[2], "w", encoding="utf-8"))
+          INNER_PY
+          trunc_rc=0
+          trunc_out="$(RESTORE_DRILL_DIRECT_MYSQL_HOST=127.0.0.1 \
+            RESTORE_DRILL_DIRECT_MYSQL_PORT=3306 \
+            RESTORE_DRILL_DIRECT_MYSQL_USER=root \
+            bash scripts/backup/restore-drill.sh --verify-existing-db --db-name large_lunch_ci --meta-file "$META_BAD" 2>&1)" || trunc_rc=$?
+          if (( trunc_rc == 0 )) || ! grep -q "missing required field" <<< "$trunc_out"; then
+            echo "ERROR: Expected truncated v2 manifest to be rejected (got rc=$trunc_rc)" >&2
+            printf '%s\n' "$trunc_out" >&2
+            exit 1
+          fi
+
+          # Case 3: Negative orphan ai_reconciliation row (inserted with session FOREIGN_KEY_CHECKS=0) must fail with recon=1.
+          mysql_ci <<'SQL'
+          SET FOREIGN_KEY_CHECKS=0;
+          INSERT INTO ai_reconciliation (request_id, actor_id, evidence_ref, input_tokens, output_tokens)
+            VALUES ('99999999-9999-9999-9999-999999999999', 1001, 'ci-orphan-test', 10, 5);
+          SET FOREIGN_KEY_CHECKS=1;
+          SQL
+          orphan_rc=0
+          orphan_out="$(RESTORE_DRILL_DIRECT_MYSQL_HOST=127.0.0.1 \
+            RESTORE_DRILL_DIRECT_MYSQL_PORT=3306 \
+            RESTORE_DRILL_DIRECT_MYSQL_USER=root \
+            bash scripts/backup/restore-drill.sh --verify-existing-db --db-name large_lunch_ci 2>&1)" || orphan_rc=$?
+          if (( orphan_rc == 0 )) || ! grep -q "recon=1" <<< "$orphan_out"; then
+            echo "ERROR: Expected restore-drill.sh to catch orphan ai_reconciliation row with recon=1 (got rc=$orphan_rc)" >&2
+            printf '%s\n' "$orphan_out" >&2
+            exit 1
+          fi
+
+          echo "OK: restore-drill.sh SQL (empty/populated/orphan) and backup-mysql.sh manifest v2 round-trip passed."
 
       - name: Verify db-app-grants.json coverage against live MySQL schema and staging config invariants
         env:
@@ -526,8 +787,10 @@ jobs:
         run: ./scripts/verify-backend.sh
       - name: Validate deployment templates
         run: |
-          bash -n deploy/staging.sh deploy/init-db-users.sh deploy/bootstrap-vps.sh scripts/backup/backup-mysql.sh scripts/backup/restore-drill.sh scripts/ops/health-monitor.sh
-          python3 -m py_compile scripts/ops/check-staging-config.py scripts/ops/validate_staging_env.py
+          for script in deploy/staging.sh deploy/init-db-users.sh deploy/bootstrap-vps.sh scripts/backup/backup-mysql.sh scripts/backup/restore-drill.sh scripts/ops/health-monitor.sh; do
+            bash -n "$script"
+          done
+          python3 -m py_compile scripts/ops/check-staging-config.py scripts/ops/validate_staging_env.py scripts/ops/env_file.py deploy/verify_db_grants.py deploy/release_manager.py
           API_IMAGE=local/api AI_IMAGE=local/ai WEB_IMAGE=local/web \
             docker compose -f deploy/compose.staging.yaml --profile migration --profile tunnel config --no-env-resolution --quiet
           python3 scripts/ops/check-staging-config.py

@@ -8,12 +8,17 @@ Verifies invariants that `docker compose config --quiet` alone cannot prove:
   3. All deploy/profiles/host-*.env memory profiles keep REDIS_MAXMEMORY >= 32 MiB below REDIS_MEM_LIMIT.
   4. deploy/nginx.conf and deploy/nginx.local.conf individually satisfy their trust/forwarding/X-Request-Id/error_log
      invariants AND differ ONLY in the allowed edge-forwarding directives.
-  5. Every table created by Flyway migrations (ordered DDL + RENAME parser, plus authoritative live information_schema
-     table list when --live-tables-file is passed in CI) is covered in deploy/db-app-grants.json; security_audit is
-     INSERT-only; catalog_audit and ai_reconciliation omit UPDATE/DELETE.
-  6. Canonical Flyway version query consistency across backup/restore/deploy/init/CI (no MAX(version)).
-  7. Static safety assertions for deploy/init-db-users.sh (non-destructive wildcard probe; additive-first reconciliation).
-  8. Unit tests for scripts/ops/validate_staging_env.py (AuthSettings.java & SMTP pre-flight parity).
+  5. Every table created by Flyway migrations (ordered DDL + RENAME parser excluding RENAME COLUMN/INDEX/KEY, plus
+     authoritative live information_schema table list when --live-tables-file is passed in CI) is covered in
+     deploy/db-app-grants.json; security_audit is INSERT-only; catalog_audit and ai_reconciliation omit UPDATE/DELETE.
+  6. Single-source-of-truth Flyway version SQL (deploy/sql/flyway-latest-version.sql) across backup/restore/deploy/init/CI.
+  7. Static safety assertions for deploy/init-db-users.sh (non-destructive wildcard probe, strict cleanup, -r raw queries,
+     shared verify_db_grants.py).
+  8. Unit tests for scripts/ops/validate_staging_env.py & env_file.py (AuthSettings/Java URI hostname fixture,
+     quoted secrets, '$' expansion, duplicate keys, zero canary leakage).
+  9. Unit tests for deploy/release_manager.py (all 5 failure/promotion/rollback/consecutive-failure scenarios + preflight).
+ 10. Unit tests for deploy/verify_db_grants.py (exact CURRENT_USER(), column grants, roles, dynamic privilege grantable).
+ 11. Config precedence regression tests for scripts/backup/backup-mysql.sh (BACKUP_TEST_PRINT_EFFECTIVE_CONFIG=true).
 """
 
 from __future__ import annotations
@@ -26,6 +31,8 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,6 +42,16 @@ CANONICAL_FLYWAY_QUERY = (
     "SELECT COALESCE((SELECT version FROM flyway_schema_history "
     "WHERE success = 1 AND version IS NOT NULL ORDER BY installed_rank DESC LIMIT 1), 'NONE')"
 )
+
+
+def _load_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {path}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def parse_mem_mib(raw: str) -> int:
@@ -107,7 +124,6 @@ def check_compose_staging() -> list[str]:
         if "ALL" not in (svc.get("cap_drop") or []):
             errors.append(f"service {name} must set cap_drop: [ALL]")
 
-    # Strengthened Redis checks across entrypoint, command, and healthcheck (astra-R2-P2-15).
     redis_svc = services.get("redis") or {}
     redis_entry = " ".join(str(x) for x in (redis_svc.get("entrypoint") or []))
     redis_cmd = " ".join(str(x) for x in (redis_svc.get("command") or []))
@@ -132,17 +148,16 @@ def check_compose_staging() -> list[str]:
 
 def check_memory_profiles() -> list[str]:
     errors: list[str] = []
+    env_mod = _load_module("env_file", ROOT / "scripts/ops/env_file.py")
     profiles = sorted((ROOT / "deploy/profiles").glob("host-*.env"))
     if not profiles:
         return ["no host memory profile templates found under deploy/profiles/"]
     for prof in profiles:
-        kv: dict[str, str] = {}
-        for line in prof.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            k, _, v = line.partition("=")
-            kv[k.strip()] = v.strip()
+        try:
+            kv = env_mod.parse_strict_env_file(prof)
+        except Exception as exc:
+            errors.append(f"{prof.name}: strict env syntax error: {exc}")
+            continue
         if "REDIS_MEM_LIMIT" not in kv or "REDIS_MAXMEMORY" not in kv:
             errors.append(f"{prof.name}: missing REDIS_MEM_LIMIT or REDIS_MAXMEMORY")
             continue
@@ -177,7 +192,6 @@ def check_nginx_parity() -> list[str]:
     staging_raw = staging_path.read_text(encoding="utf-8")
     local_raw = local_path.read_text(encoding="utf-8")
 
-    # Individual trust/forwarding/X-Request-Id/error_log assertions per file (astra-R2-P2-8, P2-13, P2-15).
     staging_geo = _extract_block(staging_raw, r"geo\s+\$remote_addr\s+\$is_trusted_tunnel")
     staging_geo_lines = [ln.strip() for ln in staging_geo.splitlines() if ln.strip() and not ln.strip().startswith("#")]
     if staging_geo_lines != ["default 0;", "172.30.84.2/32 1;"]:
@@ -224,20 +238,19 @@ def check_nginx_parity() -> list[str]:
     return errors
 
 
-def _extract_tables_ordered(sql_files: list[Path]) -> set[str]:
-    """Process CREATE TABLE, DROP TABLE, RENAME TABLE, and ALTER TABLE ... RENAME in SQL appearance order."""
+def _extract_tables_from_texts(sql_texts: list[str]) -> set[str]:
+    """Process CREATE TABLE, DROP TABLE, RENAME TABLE, and ALTER TABLE ... RENAME (excluding RENAME COLUMN/INDEX/KEY)."""
     tables: set[str] = set()
     stmt_re = re.compile(
         r"(?P<create>CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:`?[A-Za-z0-9_]+`?\.)?`?(?P<cname>[A-Za-z0-9_]+)`?)"
         r"|(?P<drop>DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?P<dlist>[^;]+))"
         r"|(?P<rename>RENAME\s+TABLE\s+(?P<rlist>[^;]+))"
-        r"|(?P<alter>ALTER\s+TABLE\s+(?:`?[A-Za-z0-9_]+`?\.)?`?(?P<aold>[A-Za-z0-9_]+)`?\s+RENAME\s+(?:(?:TO|AS)\s+)?(?:`?[A-Za-z0-9_]+`?\.)?`?(?P<anew>[A-Za-z0-9_]+)`?)",
+        r"|(?P<alter>ALTER\s+TABLE\s+(?:`?[A-Za-z0-9_]+`?\.)?`?(?P<aold>[A-Za-z0-9_]+)`?\s+RENAME\s+(?!COLUMN\b|INDEX\b|KEY\b)(?:(?:TO|AS)\s+)?(?:`?[A-Za-z0-9_]+`?\.)?`?(?P<anew>[A-Za-z0-9_]+)`?)",
         re.I | re.S,
     )
     tbl_name_re = re.compile(r"(?:`?[A-Za-z0-9_]+`?\.)?`?([A-Za-z0-9_]+)`?")
-    for p in sql_files:
-        text = p.read_text(encoding="utf-8")
-        text = re.sub(r"--[^\n]*", "", text)
+    for raw in sql_texts:
+        text = re.sub(r"--[^\n]*", "", raw)
         text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
         for m in stmt_re.finditer(text):
             if m.group("create"):
@@ -262,6 +275,52 @@ def _extract_tables_ordered(sql_files: list[Path]) -> set[str]:
                 tables.discard(m.group("aold"))
                 tables.add(m.group("anew"))
     return tables
+
+
+def _extract_tables_ordered(sql_files: list[Path]) -> set[str]:
+    return _extract_tables_from_texts([p.read_text(encoding="utf-8") for p in sql_files])
+
+
+def check_ddl_parser_tests() -> list[str]:
+    """Unit tests for _extract_tables_from_texts covering RENAME COLUMN/INDEX/KEY (astra-R3-P3-2)."""
+    errors: list[str] = []
+    cases = [
+        (
+            "RENAME COLUMN must not alter table set",
+            ["CREATE TABLE foo (id INT); ALTER TABLE foo RENAME COLUMN old_c TO new_c;"],
+            {"foo"},
+        ),
+        (
+            "RENAME INDEX must not alter table set",
+            ["CREATE TABLE foo (id INT); ALTER TABLE foo RENAME INDEX idx_old TO idx_new;"],
+            {"foo"},
+        ),
+        (
+            "RENAME KEY must not alter table set",
+            ["CREATE TABLE foo (id INT); ALTER TABLE foo RENAME KEY k_old TO k_new;"],
+            {"foo"},
+        ),
+        (
+            "ALTER TABLE RENAME TO / AS / bare renames table",
+            [
+                "CREATE TABLE t1 (id INT); ALTER TABLE t1 RENAME TO t2;",
+                "ALTER TABLE t2 RENAME AS t3; ALTER TABLE t3 RENAME t4;",
+            ],
+            {"t4"},
+        ),
+        (
+            "RENAME TABLE and DROP/CREATE order",
+            [
+                "CREATE TABLE a (id INT); CREATE TABLE b (id INT); RENAME TABLE a TO c, b TO d; DROP TABLE c; CREATE TABLE a (id INT);"
+            ],
+            {"a", "d"},
+        ),
+    ]
+    for label, sqls, expected in cases:
+        actual = _extract_tables_from_texts(sqls)
+        if actual != expected:
+            errors.append(f"DDL parser case '{label}' failed: got {sorted(actual)}, expected {sorted(expected)}")
+    return errors
 
 
 def check_db_app_grants(live_tables_file: Path | None = None) -> list[str]:
@@ -348,7 +407,17 @@ def check_db_app_grants(live_tables_file: Path | None = None) -> list[str]:
 
 
 def check_flyway_version_queries() -> list[str]:
+    """Verify single-source-of-truth deploy/sql/flyway-latest-version.sql across all runtime & CI consumers (astra-R2-P3-1)."""
     errors: list[str] = []
+    sql_file = ROOT / "deploy/sql/flyway-latest-version.sql"
+    if not sql_file.is_file():
+        return ["missing single-source-of-truth Flyway SQL file: deploy/sql/flyway-latest-version.sql"]
+    canonical_text = sql_file.read_text(encoding="utf-8").strip()
+    if canonical_text != CANONICAL_FLYWAY_QUERY:
+        errors.append(
+            f"deploy/sql/flyway-latest-version.sql content mismatch: got {canonical_text!r}"
+        )
+
     targets = [
         "scripts/backup/backup-mysql.sh",
         "scripts/backup/restore-drill.sh",
@@ -361,20 +430,18 @@ def check_flyway_version_queries() -> list[str]:
         non_comment = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
         if re.search(r"MAX\s*\(\s*version\s*\)", non_comment, re.I):
             errors.append(f"{rel} must not use string MAX(version) on flyway_schema_history")
-        if CANONICAL_FLYWAY_QUERY not in non_comment:
-            errors.append(f"{rel} is missing the exact canonical Flyway version query")
-        # Ensure no rogue version SELECT on flyway_schema_history bypasses the canonical query.
+        if "flyway-latest-version.sql" not in non_comment:
+            errors.append(f"{rel} must load the Flyway version query from deploy/sql/flyway-latest-version.sql")
         for m in re.finditer(r"SELECT\s+[^;\"'\n]*FROM\s+flyway_schema_history[^;\"'\n]*", non_comment, re.I):
             clause = m.group(0)
             if "COUNT(*)" in clause.upper():
                 continue
-            if "ORDER BY installed_rank DESC LIMIT 1" not in clause or "version IS NOT NULL" not in clause:
-                errors.append(f"{rel} has non-canonical flyway_schema_history query: {clause!r}")
+            errors.append(f"{rel} must not inline its own flyway_schema_history version query: {clause!r}")
     return errors
 
 
 def check_init_db_users_safety() -> list[str]:
-    """Static regression assertions for astra-R2-P0-1 (safe wildcard probe) & astra-R2-P1-1 (no REVOKE ALL)."""
+    """Static regression assertions for init-db-users.sh & staging.sh shared verifier."""
     errors: list[str] = []
     p = ROOT / "deploy/init-db-users.sh"
     text = p.read_text(encoding="utf-8")
@@ -391,15 +458,23 @@ def check_init_db_users_safety() -> list[str]:
     reg_idx = non_comment.find('CREATED_PROBE_DB="$PROBE_DB"')
     if create_idx == -1 or reg_idx == -1 or reg_idx < create_idx:
         errors.append("deploy/init-db-users.sh must register CREATED_PROBE_DB cleanup ONLY AFTER plain CREATE DATABASE succeeds")
-    if 'DROP DATABASE IF EXISTS \\`${CREATED_PROBE_DB}\\`;' not in non_comment:
-        errors.append("deploy/init-db-users.sh cleanup trap must only drop CREATED_PROBE_DB")
+    if 'DROP DATABASE IF EXISTS \\`${db_to_drop}\\`;' not in non_comment:
+        errors.append("deploy/init-db-users.sh probe cleanup must drop only CREATED_PROBE_DB")
     if "REFUSED_PRE_MIGRATE_ALREADY_INITIALIZED" not in non_comment:
         errors.append("deploy/init-db-users.sh must emit stable refusal marker when pre-migrate is rejected")
+    if "verify_db_grants.py" not in non_comment:
+        errors.append("deploy/init-db-users.sh must invoke shared deploy/verify_db_grants.py")
+    if "verify_db_grants.py" not in (ROOT / "deploy/staging.sh").read_text(encoding="utf-8"):
+        errors.append("deploy/staging.sh must invoke shared deploy/verify_db_grants.py")
+
     for var_name, table_name in (
         ("CUR_USER_PRIVS", "information_schema.USER_PRIVILEGES"),
         ("CUR_SCHEMA_PRIVS", "information_schema.SCHEMA_PRIVILEGES"),
         ("CUR_TABLE_PRIVS", "information_schema.TABLE_PRIVILEGES"),
         ("CUR_COL_PRIVS", "information_schema.COLUMN_PRIVILEGES"),
+        ("CUR_GLOBAL_GRANTS", "mysql.global_grants"),
+        ("CUR_ROLE_EDGES", "mysql.role_edges"),
+        ("CUR_DEFAULT_ROLES", "mysql.default_roles"),
     ):
         pattern = rf'{var_name}="\$\(mysql_root\s+(?:-[A-Za-z-]+\s+)*(?:-r|--raw)\b[^\n]*-e\s+"[^"\n]*{re.escape(table_name)}'
         if not re.search(pattern, non_comment):
@@ -410,14 +485,10 @@ def check_init_db_users_safety() -> list[str]:
 
 
 def check_staging_env_validator_tests() -> list[str]:
-    """In-memory unit tests for scripts/ops/validate_staging_env.py (AuthSettings.java + SMTP parity)."""
+    """Unit tests for env_file.py and validate_staging_env.py (astra-R3-P2-5, P2-6, P2-7, P2-12)."""
     errors: list[str] = []
-    mod_path = ROOT / "scripts/ops/validate_staging_env.py"
-    spec = importlib.util.spec_from_file_location("validate_staging_env", mod_path)
-    if spec is None or spec.loader is None:
-        return [f"cannot load {mod_path}"]
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    env_mod = _load_module("env_file", ROOT / "scripts/ops/env_file.py")
+    mod = _load_module("validate_staging_env", ROOT / "scripts/ops/validate_staging_env.py")
 
     base_api = {
         "AUTH_ALLOWED_ORIGINS": "https://staging.largelunch.org, https://staging.largelunch.org",
@@ -449,22 +520,404 @@ def check_staging_env_validator_tests() -> list[str]:
     if '"https://staging.largelunch.org" "https://staging.largelunch.org";' not in cors:
         errors.append("render_cors_snippet did not emit normalized origin mapping")
 
-    bad_cases = [
-        ("short JWT secret", {**base_api, "JWT_SIGNING_SECRET": "short"}, base_ai),
-        ("duplicate service tokens", {**base_api, "JAVA_TO_AI_TOKEN": "c" * 40}, {**base_ai, "JAVA_TO_AI_TOKEN": "c" * 40}),
-        ("token equals JWT secret", {**base_api, "AI_TO_JAVA_TOKEN": "a" * 40}, {**base_ai, "AI_TO_JAVA_TOKEN": "a" * 40}),
-        ("origin with path", {**base_api, "AUTH_ALLOWED_ORIGINS": "https://staging.largelunch.org/app"}, base_ai),
-        ("origin with http", {**base_api, "AUTH_ALLOWED_ORIGINS": "http://staging.largelunch.org"}, base_ai),
-        ("comma-only hostnames", {**base_api, "TURNSTILE_ALLOWED_HOSTNAMES": " , , "}, base_ai),
-        ("cloudflare test key", {**base_api, "TURNSTILE_SECRET_KEY": "2x00000000000000000000AB"}, base_ai),
-        ("missing SMTP_USERNAME", {**base_api, "SMTP_USERNAME": ""}, base_ai),
-        ("bad JWT TTL", {**base_api, "JWT_ACCESS_TTL_SECONDS": "30"}, base_ai),
-        ("AI_PROVIDER mismatch", base_api, {**base_ai, "AI_PROVIDER": "openai"}),
+    # Shared cross-language Java URI / Python hostname fixture (astra-R3-P2-6)
+    fixture_path = ROOT / "deploy/fixtures/staging-origin-hostname-cases.json"
+    if not fixture_path.is_file():
+        return [f"missing shared origin/hostname fixture: {fixture_path}"]
+    fx = json.loads(fixture_path.read_text(encoding="utf-8"))
+
+    for ok_origin in fx["java_and_python_accept_origins"]:
+        c_errs, norm = mod.validate_staging_env_dict({**base_api, "AUTH_ALLOWED_ORIGINS": ok_origin}, base_ai)
+        if c_errs or norm != [ok_origin]:
+            errors.append(f"fixture accepted origin failed: {ok_origin!r} -> errs={c_errs}")
+
+    for group in ("java_and_python_reject_origins", "python_stricter_reject_origins"):
+        for item in fx[group]:
+            val = item["value"]
+            c_errs, _ = mod.validate_staging_env_dict({**base_api, "AUTH_ALLOWED_ORIGINS": val}, base_ai)
+            if not c_errs:
+                errors.append(f"fixture rejected origin ({group}) unexpectedly accepted: {val!r}")
+
+    for ok_host in fx["java_and_python_accept_hostnames"]:
+        c_errs, _ = mod.validate_staging_env_dict({**base_api, "TURNSTILE_ALLOWED_HOSTNAMES": ok_host}, base_ai)
+        if c_errs:
+            errors.append(f"fixture accepted hostname failed: {ok_host!r} -> errs={c_errs}")
+
+    for group in ("java_and_python_reject_hostnames", "python_stricter_reject_hostnames"):
+        for item in fx[group]:
+            val = item["value"]
+            c_errs, _ = mod.validate_staging_env_dict({**base_api, "TURNSTILE_ALLOWED_HOSTNAMES": val}, base_ai)
+            if not c_errs:
+                errors.append(f"fixture rejected hostname ({group}) unexpectedly accepted: {val!r}")
+
+    # Strict env file syntax tests (quoted secrets, '$' expansion, 'export', duplicate keys) + canary redaction
+    canary = "CANARY_SECRET_9F8E7D6C5B4A"
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+        bad_env_files = [
+            ("double-quoted 30B secret", f'JWT_SIGNING_SECRET="{canary}123456"\n'),
+            ("single-quoted secret", f"JWT_SIGNING_SECRET='{canary}1234567890'\n"),
+            ("dollar variable expansion", f"JWT_SIGNING_SECRET=${canary}\n"),
+            ("export prefix", f"export JWT_SIGNING_SECRET={canary}\n"),
+            ("duplicate key", f"DB_NAME=db_one\nDB_NAME={canary}\n"),
+            ("malformed line", f"NOT_A_KV_{canary}\n"),
+        ]
+        for label, content in bad_env_files:
+            fpath = td_path / "test.env"
+            fpath.write_text(content, encoding="utf-8")
+            try:
+                env_mod.parse_strict_env_file(fpath)
+                errors.append(f"env_file unexpectedly accepted invalid file: {label}")
+            except env_mod.EnvFileSyntaxError as exc:
+                if canary in str(exc):
+                    errors.append(f"env_file leaked canary value in error for '{label}': {exc}")
+
+        ai_ok = td_path / "ai.env"
+        ai_ok.write_text('OPENAI_MODEL_ALLOWLIST=["gpt-4.1-mini-2025-04-14"]\nAI_PROVIDER=openai\n', encoding="utf-8")
+        try:
+            parsed_ai = env_mod.parse_strict_env_file(ai_ok)
+            if parsed_ai.get("OPENAI_MODEL_ALLOWLIST") != '["gpt-4.1-mini-2025-04-14"]':
+                errors.append("env_file altered valid OPENAI_MODEL_ALLOWLIST value")
+        except Exception as exc:
+            errors.append(f"env_file rejected valid OPENAI_MODEL_ALLOWLIST: {exc}")
+
+    # Canary redaction tests across validate_staging_env_dict (astra-R3-P2-7)
+    canary_cases = [
+        ("origin with userinfo canary", {**base_api, "AUTH_ALLOWED_ORIGINS": f"https://user:{canary}@staging.largelunch.org"}),
+        ("origin with query canary", {**base_api, "AUTH_ALLOWED_ORIGINS": f"https://staging.largelunch.org?token={canary}"}),
+        ("hostname with canary", {**base_api, "TURNSTILE_ALLOWED_HOSTNAMES": f"bad_{canary}.123"}),
+        ("TTL with canary", {**base_api, "JWT_ACCESS_TTL_SECONDS": canary}),
+        ("SMTP_PORT with canary", {**base_api, "SMTP_PORT": canary}),
+        ("SMTP_HOST with canary", {**base_api, "SMTP_HOST": f"bad_{canary}.123"}),
+        ("MAIL_FROM with canary", {**base_api, "MAIL_FROM_ADDRESS": f"{canary}@example.test"}),
     ]
-    for label, api_case, ai_case in bad_cases:
-        c_errs, _ = mod.validate_staging_env_dict(api_case, ai_case)
+    for label, api_case in canary_cases:
+        c_errs, _ = mod.validate_staging_env_dict(api_case, base_ai)
         if not c_errs:
-            errors.append(f"validate_staging_env unexpectedly accepted invalid case: {label}")
+            errors.append(f"validate_staging_env unexpectedly accepted canary case: {label}")
+        elif any(canary in e for e in c_errs):
+            errors.append(f"validate_staging_env leaked canary in error for '{label}': {c_errs}")
+
+    return errors
+
+
+def check_verify_db_grants_tests() -> list[str]:
+    """In-memory unit tests for shared deploy/verify_db_grants.py (astra-R3-P1-4, P2-2, P2-3)."""
+    errors: list[str] = []
+    mod = _load_module("verify_db_grants", ROOT / "deploy/verify_db_grants.py")
+    grants_file = ROOT / "deploy/db-app-grants.json"
+    doc = json.loads(grants_file.read_text(encoding="utf-8"))
+    db = "large_lunch_ci"
+    db_pat = mod.escape_db_grant_pattern(db)
+
+    app_table_lines = []
+    for tbl, privs in doc["grants"].items():
+        for p in privs:
+            app_table_lines.append(f"{db}\t{tbl}\t{p}\tNO")
+    app_table_raw = "\n".join(app_table_lines)
+
+    base_app_kwargs = dict(
+        role="app",
+        user="llm_app",
+        host="%",
+        db_name=db,
+        db_grant_pattern=db_pat,
+        grants_file=grants_file,
+        apply_table_grants=True,
+        self_current_user="llm_app@%",
+        self_user_privs="USAGE\tNO",
+        self_schema_privs="",
+        self_table_privs=app_table_raw,
+        self_col_privs="",
+        root_user_privs="USAGE\tNO",
+        root_schema_privs="",
+        root_table_privs=app_table_raw,
+        root_col_privs="",
+        root_global_grants="",
+        root_role_edges="",
+        root_default_roles="",
+    )
+    errs = mod.verify_account_grants(**base_app_kwargs)
+    if errs:
+        errors.append(f"valid app grants unexpectedly failed: {errs}")
+
+    neg_app = [
+        ("CURRENT_USER wrong host", {**base_app_kwargs, "self_current_user": "llm_app@127.0.0.1"}),
+        ("extra column grant on self", {**base_app_kwargs, "self_col_privs": f"{db}\tsource\tid\tSELECT\tNO"}),
+        ("extra column grant on root", {**base_app_kwargs, "root_col_privs": f"{db}\tsource\tid\tSELECT\tNO"}),
+        ("granted role edge", {**base_app_kwargs, "root_role_edges": "extra_role\t%\tN"}),
+        ("default role assigned", {**base_app_kwargs, "root_default_roles": "extra_role\t%"}),
+        ("table WITH GRANT OPTION", {**base_app_kwargs, "root_table_privs": app_table_raw.replace(f"{db}\tusers\tSELECT\tNO", f"{db}\tusers\tSELECT\tYES")}),
+    ]
+    for label, kw in neg_app:
+        if not mod.verify_account_grants(**kw):
+            errors.append(f"verify_db_grants unexpectedly accepted '{label}'")
+
+    backup_schema = "\n".join(f"{db_pat}\t{p}\tNO" for p in ("SELECT", "SHOW VIEW", "TRIGGER", "EVENT"))
+    base_bak_kwargs = dict(
+        role="backup",
+        user="llm_backup",
+        host="%",
+        db_name=db,
+        db_grant_pattern=db_pat,
+        grants_file=None,
+        apply_table_grants=True,
+        self_current_user="llm_backup@%",
+        self_user_privs="USAGE\tNO\nSHOW_ROUTINE\tNO",
+        self_schema_privs=backup_schema,
+        self_table_privs="",
+        self_col_privs="",
+        root_user_privs="USAGE\tNO\nSHOW_ROUTINE\tNO",
+        root_schema_privs=backup_schema,
+        root_table_privs="",
+        root_col_privs="",
+        root_global_grants="SHOW_ROUTINE\tN",
+        root_role_edges="",
+        root_default_roles="",
+    )
+    if mod.verify_account_grants(**base_bak_kwargs):
+        errors.append("valid backup grants unexpectedly failed")
+    if not mod.verify_account_grants(**{**base_bak_kwargs, "root_global_grants": ""}):
+        errors.append("verify_db_grants accepted backup missing SHOW_ROUTINE in mysql.global_grants")
+    if not mod.verify_account_grants(**{**base_bak_kwargs, "root_global_grants": "SHOW_ROUTINE\tY"}):
+        errors.append("verify_db_grants accepted backup SHOW_ROUTINE with WITH_GRANT_OPTION=Y")
+
+    return errors
+
+
+def _make_valid_release(releases_dir: Path, name: str) -> Path:
+    d = releases_dir / name
+    d.mkdir(parents=True, exist_ok=True)
+    for f in ("compose.staging.yaml", "nginx.conf", "security-headers.conf", "cors-origins.conf"):
+        (d / f).write_text(f"# {name} {f}\n", encoding="utf-8")
+    sha = "a" * 64
+    (d / "images.env").write_text(
+        f"API_IMAGE=ghcr.io/owner/repo-api@sha256:{sha}\n"
+        f"AI_IMAGE=ghcr.io/owner/repo-ai@sha256:{sha}\n"
+        f"WEB_IMAGE=ghcr.io/owner/repo-web@sha256:{sha}\n",
+        encoding="utf-8",
+    )
+    return d
+
+
+def check_release_manager_tests() -> list[str]:
+    """Unit tests for deploy/release_manager.py covering all 5 required failure/promotion scenarios (astra-R3-P1-5, P1-6, opus-R5-1)."""
+    errors: list[str] = []
+    rm = _load_module("release_manager", ROOT / "deploy/release_manager.py")
+
+    def expect_raises(label: str, fn):
+        try:
+            fn()
+            errors.append(f"release_manager unexpectedly succeeded: {label}")
+        except Exception:
+            pass
+
+    # 0. Preflight rejects non-symlink previous, broken symlink, or marked-failed target
+    with tempfile.TemporaryDirectory() as td:
+        stg = Path(td)
+        rel_root = stg / "releases"
+        rel_root.mkdir()
+        (stg / "previous").mkdir()
+        expect_raises("preflight non-symlink previous dir", lambda: rm.preflight_check_links(stg))
+        (stg / "previous").rmdir()
+        os.symlink("releases/rel-missing", stg / "current")
+        expect_raises("preflight broken current symlink", lambda: rm.preflight_check_links(stg))
+        (stg / "current").unlink()
+        bad_rel = _make_valid_release(rel_root, "rel-20261225T000001Z.bad")
+        (bad_rel / rm.FAILED_MARKER).write_text("{}", encoding="utf-8")
+        os.symlink(f"releases/{bad_rel.name}", stg / "current")
+        expect_raises("preflight current pointing to marked-failed dir", lambda: rm.preflight_check_links(stg))
+
+    # 1. Promotion failure (current switch fails after previous updated -> previous restored; rollback succeeds -> candidate renamed)
+    with tempfile.TemporaryDirectory() as td:
+        stg = Path(td)
+        rel_root = stg / "releases"
+        rel_root.mkdir()
+        r0 = _make_valid_release(rel_root, "rel-20261225T000000Z.000")
+        r1 = _make_valid_release(rel_root, "rel-20261225T000001Z.111")
+        r2 = _make_valid_release(rel_root, "rel-20261225T000002Z.222")
+        rm.atomic_symlink(f"releases/{r0.name}", stg / "previous")
+        rm.atomic_symlink(f"releases/{r1.name}", stg / "current")
+
+        def fail_on_current(target: str, link_path: Path):
+            if link_path.name == "current":
+                raise OSError("simulated rename failure on current")
+            rm.atomic_symlink(target, link_path)
+
+        prev = rm.preflight_check_links(stg)
+        expect_raises("promote failure on current", lambda: rm.promote_release(stg, r2, prev, symlink_fn=fail_on_current))
+        if (stg / "current").resolve() != r1.resolve():
+            errors.append("promotion failure altered current symlink")
+        if (stg / "previous").resolve() != r0.resolve():
+            errors.append("promotion failure did not restore previous symlink")
+        res = rm.handle_failed_candidate(stg, r2, rollout_started=True, rollback_succeeded=True)
+        if res["action"] != "renamed" or not (rel_root / f"failed-{r2.name}").is_dir() or r2.exists():
+            errors.append(f"promotion failure + rollback_succeeded did not rename candidate: {res}")
+
+    # 2. Rollback succeeds -> candidate renamed to failed-rel-*, current/previous intact, failed dir rejected
+    with tempfile.TemporaryDirectory() as td:
+        stg = Path(td)
+        rel_root = stg / "releases"
+        rel_root.mkdir()
+        r1 = _make_valid_release(rel_root, "rel-20261225T000001Z.111")
+        r2 = _make_valid_release(rel_root, "rel-20261225T000002Z.222")
+        rm.atomic_symlink(f"releases/{r1.name}", stg / "current")
+        res = rm.handle_failed_candidate(stg, r2, rollout_started=True, rollback_succeeded=True)
+        failed_p = rel_root / f"failed-{r2.name}"
+        if res["action"] != "renamed" or not failed_p.is_dir() or not (failed_p / rm.FAILED_MARKER).is_file():
+            errors.append(f"rollback succeeded did not produce marked failed-rel-* dir: {res}")
+        if (stg / "current").resolve() != r1.resolve():
+            errors.append("rollback succeeded changed current link")
+        expect_raises("validate_release_dir rejects failed-rel-*", lambda: rm.validate_release_dir(failed_p))
+
+    # 3. Rollback fails -> candidate stays IN PLACE at original rel-* path with .failed-release; prune protects it
+    with tempfile.TemporaryDirectory() as td:
+        stg = Path(td)
+        rel_root = stg / "releases"
+        rel_root.mkdir()
+        r1 = _make_valid_release(rel_root, "rel-20261225T000001Z.111")
+        r2 = _make_valid_release(rel_root, "rel-20261225T000002Z.222")
+        rm.atomic_symlink(f"releases/{r1.name}", stg / "current")
+        res = rm.handle_failed_candidate(stg, r2, rollout_started=True, rollback_succeeded=False)
+        if res["action"] != "marked_in_place" or not r2.is_dir() or not (r2 / rm.FAILED_MARKER).is_file():
+            errors.append(f"rollback failed did not keep candidate in place with marker: {res}")
+        if (rel_root / f"failed-{r2.name}").exists():
+            errors.append("rollback failed must NOT rename candidate to failed-rel-*")
+        if (stg / "current").resolve() != r1.resolve():
+            errors.append("rollback failed changed current link")
+        expect_raises("validate_release_dir rejects marked-in-place dir", lambda: rm.validate_release_dir(r2))
+        rm.prune_releases(stg, keep_healthy=1, keep_failed=0)
+        if not r2.is_dir() or not r1.is_dir():
+            errors.append("prune_releases deleted protected unrecovered failed candidate or current dir")
+
+    # 4. First deploy fails (no current/previous) -> candidate stays IN PLACE with .failed-release; no links created
+    with tempfile.TemporaryDirectory() as td:
+        stg = Path(td)
+        rel_root = stg / "releases"
+        rel_root.mkdir()
+        r1 = _make_valid_release(rel_root, "rel-20261225T000001Z.111")
+        prev = rm.preflight_check_links(stg)
+        if prev is not None:
+            errors.append("first deploy preflight expected None")
+        res = rm.handle_failed_candidate(stg, r1, rollout_started=True, rollback_succeeded=False)
+        if res["action"] != "marked_in_place" or not r1.is_dir() or not (r1 / rm.FAILED_MARKER).is_file():
+            errors.append(f"first deploy failed did not mark candidate in place: {res}")
+        if os.path.lexists(stg / "current") or os.path.lexists(stg / "previous"):
+            errors.append("first deploy failed unexpectedly created current or previous link")
+        expect_raises("validate_release_dir rejects first-deploy failed dir", lambda: rm.validate_release_dir(r1))
+        rm.prune_releases(stg, keep_healthy=1, keep_failed=0)
+        if not r1.is_dir():
+            errors.append("prune_releases deleted first-deploy unrecovered failed dir")
+
+    # 5. Two consecutive failures then one success
+    with tempfile.TemporaryDirectory() as td:
+        stg = Path(td)
+        rel_root = stg / "releases"
+        rel_root.mkdir()
+        r0 = _make_valid_release(rel_root, "rel-20261225T000000Z.000")
+        rm.atomic_symlink(f"releases/{r0.name}", stg / "current")
+
+        r1 = _make_valid_release(rel_root, "rel-20261225T000001Z.111")
+        rm.handle_failed_candidate(stg, r1, rollout_started=True, rollback_succeeded=False)
+        time.sleep(0.01)
+
+        r2 = _make_valid_release(rel_root, "rel-20261225T000002Z.222")
+        rm.handle_failed_candidate(stg, r2, rollout_started=True, rollback_succeeded=False)
+        if not r1.is_dir() or not r2.is_dir() or (stg / "current").resolve() != r0.resolve():
+            errors.append("two consecutive failures corrupted earlier dirs or current link")
+
+        prev = rm.preflight_check_links(stg)
+        if prev is None or prev.resolve() != r0.resolve():
+            errors.append(f"preflight after 2 failures returned {prev} instead of {r0}")
+        r3 = _make_valid_release(rel_root, "rel-20261225T000003Z.333")
+        rm.promote_release(stg, r3, prev)
+        rm.prune_releases(stg, promoted_release=r3)
+        if (stg / "current").resolve() != r3.resolve():
+            errors.append("third attempt did not promote current to r3")
+        if (stg / "previous").resolve() != r0.resolve():
+            errors.append("third attempt did not set previous to last healthy r0")
+        if (stg / rm.UNRECOVERED_POINTER).exists():
+            errors.append("successful promotion did not clear .last-unrecovered-failed guard")
+        expect_raises("r1 remains rejected after r3 success", lambda: rm.validate_release_dir(r1))
+        expect_raises("r2 remains rejected after r3 success", lambda: rm.validate_release_dir(r2))
+
+    return errors
+
+
+def check_backup_config_precedence_tests() -> list[str]:
+    """Regression tests for scripts/backup/backup-mysql.sh backup.env precedence (astra-R3-P1-2)."""
+    errors: list[str] = []
+    script = ROOT / "scripts/backup/backup-mysql.sh"
+
+    def run_cfg(env_dir: Path, root_dir: Path, extra_env: dict[str, str] | None = None) -> dict[str, str]:
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "LUNCH_ROOT": str(root_dir),
+            "LUNCH_ENV_DIR": str(env_dir),
+            "BACKUP_TEST_PRINT_EFFECTIVE_CONFIG": "true",
+            "UNRELATED_CANARY_VAR": "SHOULD_NOT_BE_PRINTED_998877",
+        }
+        if extra_env:
+            env.update(extra_env)
+        proc = subprocess.run(["bash", str(script)], cwd=ROOT, env=env, capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise RuntimeError(f"backup-mysql.sh config test failed (rc={proc.returncode}): {proc.stderr.strip()}")
+        if "UNRELATED_CANARY_VAR" in proc.stdout or "SHOULD_NOT_BE_PRINTED_998877" in proc.stdout:
+            raise RuntimeError("backup-mysql.sh config dump leaked unrelated environment variable")
+        out: dict[str, str] = {}
+        for ln in proc.stdout.splitlines():
+            if "=" in ln:
+                k, v = ln.split("=", 1)
+                out[k] = v
+        return out
+
+    with tempfile.TemporaryDirectory() as td:
+        root_dir = Path(td) / "root"
+        env_dir = Path(td) / "env"
+        root_dir.mkdir(mode=0o700)
+        env_dir.mkdir(mode=0o700)
+        benv = env_dir / "backup.env"
+
+        # Case 1 & 2: Only backup.env sets BACKUP_CRYPTO=age, custom BACKUP_DIR & retention days
+        benv.write_text(
+            f"BACKUP_CRYPTO=age\n"
+            f"BACKUP_PUBLIC_KEY=/tmp/pub.age\n"
+            f"BACKUP_DIR={root_dir}/custom-backups\n"
+            f"LOCAL_RETENTION_DAYS=14\n"
+            f"R2_REMOTE=r2:bucket/mysql\n"
+            f"R2_RETENTION_DAYS=30\n",
+            encoding="utf-8",
+        )
+        os.chmod(benv, 0o600)
+        cfg1 = run_cfg(env_dir, root_dir)
+        if cfg1.get("BACKUP_CRYPTO") != "age":
+            errors.append(f"backup.env BACKUP_CRYPTO=age was masked (got {cfg1.get('BACKUP_CRYPTO')!r})")
+        if cfg1.get("BACKUP_DIR") != f"{root_dir}/custom-backups":
+            errors.append(f"backup.env BACKUP_DIR was masked (got {cfg1.get('BACKUP_DIR')!r})")
+        if cfg1.get("LOCAL_RETENTION_DAYS") != "14" or cfg1.get("R2_RETENTION_DAYS") != "30":
+            errors.append(f"backup.env retention days masked (got local={cfg1.get('LOCAL_RETENTION_DAYS')!r}, r2={cfg1.get('R2_RETENTION_DAYS')!r})")
+
+        # Case 3: Process env overrides backup.env
+        cfg2 = run_cfg(
+            env_dir,
+            root_dir,
+            {"BACKUP_CRYPTO": "openssl-cms", "LOCAL_RETENTION_DAYS": "5", "R2_RETENTION_DAYS": "9"},
+        )
+        if cfg2.get("BACKUP_CRYPTO") != "openssl-cms" or cfg2.get("LOCAL_RETENTION_DAYS") != "5" or cfg2.get("R2_RETENTION_DAYS") != "9":
+            errors.append(f"process env did not override backup.env: {cfg2}")
+        if cfg2.get("BACKUP_DIR") != f"{root_dir}/custom-backups":
+            errors.append(f"unset process env key did not inherit backup.env value: {cfg2}")
+
+        # Case 4: Neither file nor process env sets keys -> defaults apply
+        benv.unlink()
+        cfg3 = run_cfg(env_dir, root_dir)
+        if (
+            cfg3.get("BACKUP_CRYPTO") != "openssl-cms"
+            or cfg3.get("BACKUP_DIR") != f"{root_dir}/backups"
+            or cfg3.get("LOCAL_RETENTION_DAYS") != "3"
+            or cfg3.get("R2_RETENTION_DAYS") != "7"
+        ):
+            errors.append(f"defaults did not apply when neither env nor backup.env set values: {cfg3}")
 
     return errors
 
@@ -472,17 +925,23 @@ def check_staging_env_validator_tests() -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--live-tables-file", type=Path, default=None)
+    parser.add_argument("--skip-compose", action="store_true", help="Skip docker compose config check (for non-Docker jobs)")
     args = parser.parse_args()
 
-    checks = {
-        "compose.staging.yaml": check_compose_staging(),
-        "memory profiles": check_memory_profiles(),
-        "nginx staging/local rules & parity": check_nginx_parity(),
-        "db-app-grants.json vs migrations": check_db_app_grants(args.live_tables_file),
-        "flyway version query consistency": check_flyway_version_queries(),
-        "init-db-users.sh safety assertions": check_init_db_users_safety(),
-        "validate_staging_env.py unit tests": check_staging_env_validator_tests(),
-    }
+    checks: dict[str, list[str]] = {}
+    if not args.skip_compose:
+        checks["compose.staging.yaml"] = check_compose_staging()
+    checks["memory profiles"] = check_memory_profiles()
+    checks["nginx staging/local rules & parity"] = check_nginx_parity()
+    checks["DDL parser RENAME COLUMN/INDEX/KEY tests"] = check_ddl_parser_tests()
+    checks["db-app-grants.json vs migrations"] = check_db_app_grants(args.live_tables_file)
+    checks["flyway version query single-source"] = check_flyway_version_queries()
+    checks["init-db-users.sh & staging.sh safety"] = check_init_db_users_safety()
+    checks["validate_staging_env & env_file tests"] = check_staging_env_validator_tests()
+    checks["verify_db_grants.py unit tests"] = check_verify_db_grants_tests()
+    checks["release_manager.py 5-scenario tests"] = check_release_manager_tests()
+    checks["backup-mysql.sh config precedence tests"] = check_backup_config_precedence_tests()
+
     failed = False
     for name, errs in checks.items():
         print(f"{name}: {'ok' if not errs else f'{len(errs)} error(s)'}")
