@@ -73,3 +73,5 @@ Owner 确认第 11 节后，开了一张小单记下确认，并处理上面 3 �
 | P3-2 | AC-5 没列“自查”，结果列还是合并前的说法 | AC-5 补上“自查”，结果列写明已合进 `main`、New issue 页面由 Owner 顺带确认 | 人工 |
 
 顺带改的：`read()` 也接住不是 UTF-8 的文件（TDD 第 20 项），以前会抛 `UnicodeDecodeError`。审阅之外，Owner 同日提出用 GitHub 自带的看板、原生 Review 和规则集落地流程，作为新需求 #11 另算节点，Spec 第 6 节、AC 末尾和 `CHANGELOG.md` 各加了一句指过去。
+
+复查：审阅方一复查 `0dbf371`，结论批准，没有 P0–P2，原文见 [docs/04-reviews/confirm-workflow-rules-rereview-neon.md](../04-reviews/confirm-workflow-rules-rereview-neon.md)。留下 1 条 P3 建议：[文档索引](../README.md)的「04 评审」补上 PR #10 的审阅和复查链接，并同步 AC-3 和 TDD 里的文件数。合并前顺手改了，根 `README.md` 的协作流程一节也补了确认一句。
