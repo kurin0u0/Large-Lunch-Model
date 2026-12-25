@@ -345,3 +345,40 @@
 | astra-R2-P1-3 | `astra-R5-P1-1`、`astra-R5-P1-2` |
 | astra-P1-3 | `astra-R5-P1-2`、`astra-R5-P1-3`、`astra-R5-P2-1` 至 `P2-3`、`astra-R5-P2-5` |
 | astra-P1-16 | `astra-R5-P2-8` |
+
+## 十、第八轮复查（审阅方二第五次复查与审阅方一第七次复查补充）
+
+审阅方一第七次复查（[staging-deployment-rereview7-opus.md](../04-reviews/staging-deployment-rereview7-opus.md)）初结论为批准；审阅方二第五次复查（[staging-deployment-rereview5-astra.md](../04-reviews/staging-deployment-rereview5-astra.md)）针对 `bdc90ba` 提出 1 条 P1、3 条 P2、6 条 P3，结论需修改（CR）。审阅方一随后发布补充（[staging-deployment-rereview7-addendum-opus.md](../04-reviews/staging-deployment-rereview7-addendum-opus.md)），对上述 10 条编号为 `astra-R6-P1-1`、`astra-R6-P2-1` 至 `P2-3`、`astra-R6-P3-1` 至 `P3-6`，复现 1 条 P1 和 3 条 P2 后撤回批准并定下第八轮范围：本单修复 `astra-R6-P1-1`、`astra-R6-P2-1` 至 `P2-3`、`astra-R6-P3-2` 至 `P3-5` 与 `astra-R6-P3-6` 文档说明；`astra-R6-P3-1`、`astra-R6-P3-6` 完整命令、`opus-R9-1`、`opus-R9-2` 移至第二阶段。
+
+### 10.1 `astra-R6-*` 十条意见逐条处理
+
+| 编号 | 级别 | 问题摘要 | 处理与判断 | 验证与对应测试 |
+| --- | --- | --- | --- | --- |
+| astra-R6-P1-1 | P1 | 候选已带 `.failed-release` 但缺 `.last-unrecovered-failed` 时，preflight 因 `handle_failed_candidate` 返回 `protected_untouched` 而跳过补写指针并删掉 `.deploy-in-progress`；不可读/损坏的 `.deploy-in-progress` 亦被吞错删除 | **已改**：1）`deploy/release_manager.py` 抽取共享严格解析器 `_parse_in_progress_marker` 与原子写+重读确认函数 `_write_and_verify_unrecovered_pointer`；`preflight_check_links` 遇到不可读/非对象/非法候选标记直接写 `.promotion-recovery-needed` 并抛 `PromotionRecoveryError`，**不删 `.deploy-in-progress`、不动任何链接**；对仍在原位的非 `current` 候选（无论 `handle_failed_candidate` 返回 `marked_in_place` 还是 `protected_untouched`）均确保 `.failed-release` 存在并原子补写且重读确认 `.last-unrecovered-failed` 指向该候选（覆盖旧指针），写不上或重读不符则报错退出并保留 `.deploy-in-progress`，确认后再输出准确 WARNING 并删除进行中标记；2）`scripts/ops/health-monitor.sh` 修正 `check_deploy_state_markers` 读取 `.deploy-in-progress` 时吞异常退回 `mtime` 的缺口，损坏/不可读标记立即报 `deploy_in_progress_marker_unreadable` | `check-staging-config.py` → `check_release_manager_tests` 场景 19（19a 注入写指针失败→preflight 失败保标记→恢复后补写并验证指针；19b 覆盖旧指针；19c/19d 损坏与 `000` 不可读标记拒删保链）+ `check_health_monitor_tests` 用例 3/3b（损坏标记立即报 `deploy_in_progress_marker_unreadable`；连续两轮部署+二次 rollout 前失败巡检仍报 `unrecovered_failed_release:<dir>`） |
+| astra-R6-P2-1 | P2 | preflight 未校验进行中标记的候选身份与成对 `prior_*` 字段，仅含 `prior_current:null`/`prior_previous:null` 的坏标记会删除有效双链 | **已改**：`deploy/release_manager.py` 的 `preflight_check_links` 在修改任何链接前统一通过 `_parse_in_progress_marker` 校验：缺合法 `candidate`、仅含单个 `prior_*` 或 `prior_*` 目标不合法均直接写 `.promotion-recovery-needed` 并抛 `PromotionRecoveryError`，不动双链且不删标记；两个 `prior_*` 均缺省的旧格式标记走原有不改链接路径；`_reconcile_links_from_prior` 改链前先校验修复目标目录有效 | `check-staging-config.py` → `check_release_manager_tests` 场景 20（20a 仅含双 `null` prior 缺候选，断言双链完好、保留标记、写恢复标记；20b 仅含单个 `prior_current` 拒改双链；20c 旧格式双缺省标记正常走原路径） |
+| astra-R6-P2-2 | P2 | 独立 `prune` 只保护进行中候选，未保护恢复原始双链所需的 `prior_current`/`prior_previous` | **已改**：`deploy/release_manager.py` 将 `_in_progress_candidate_path` 升级为 `_in_progress_protected_paths`，在 `_protected_paths(..., include_in_progress=True)`、`prune_releases` 与 `_prune_renamed_failed_only` 中一并解析并保护 `candidate`、`prior_current`、`prior_previous`；标记损坏/半套时清理仍直接拒绝 | `check-staging-config.py` → `check_release_manager_tests` 场景 21（模拟 `previous=r0`、`current=r1` 晋升 `r2` 仅改完 `previous->r1` 即 SIGKILL 且 `r0` 落出保留窗口，断言 `prune_releases` 不删 `r0`，随后 `preflight_check_links` 完整恢复 `previous->r0`） |
+| astra-R6-P2-3 | P2 | `backup-mysql.sh` 延后 `STATUS_DIR` 赋值使 `FLYWAY_SQL_FILE`/`RELEASE_MANAGER` 缺失等早期失败不再写失败状态 | **已改**：`scripts/backup/backup-mysql.sh` 保留 `ENV_FILE_TOOL` 与 `BACKUP_CONFIG_SH` 在前，将 `FLYWAY_SQL_FILE` 与 `RELEASE_MANAGER` 两个可读性检查挪到 `resolve_backup_config` 与 `STATUS_DIR="$BACKUP_DIR"` 赋值之后；`BACKUP_DIR` 校验失败时仍零写入 | `check-staging-config.py` → `check_backup_config_precedence_tests` Case 10（临时最小目录树缺失 `deploy/sql/flyway-latest-version.sql`：合法 `BACKUP_DIR` 退出 `2` 并写出 `latest-scheduled-status.json` `status=failed`；含 `..` 的非法 `BACKUP_DIR` 退出 `2` 且零文件写入） |
+| astra-R6-P3-1 | P3 | 非强制一致性模式下缺一致性字段的 v1 manifest 跳过 catalog 比较仍报 `meta_verified=true` | **移至第二阶段**（不改代码，见 §10.2）：输出已标为 `degraded_legacy_manifest`/`db_only_legacy_manifest`，不冒充 `full`；旧格式 v1 备份策略留待第二阶段与实机重做 v2 备份统筹决定 | — |
+| astra-R6-P3-2 | P3 | `source_policy_digest` 等定长正则用 `match` 配 `$` 会放行末尾带 `\n` 的字符串 | **已改**：`scripts/backup/verify_backup_artifact.py` 与 `scripts/backup/verify_restore_manifest.py` 全部定长格式与 digest 正则统一改用 `fullmatch` | `check-staging-config.py` → `check_pre_deploy_backup_verifier_tests` 与 `check_restore_manifest_tests`（各新增 64 位小写 hex + `\n` 负向用例） |
+| astra-R6-P3-3 | P3 | `clear-in-progress --candidate-dir` 只比对 basename，未校验路径归属本 staging `releases/` | **已改**：`deploy/release_manager.py` 的 `clear_deploy_in_progress` 校验 `candidate_dir.resolve().parent == (staging_dir / "releases").resolve()` 且目录名为 `rel-*` 或回滚改名后的 `failed-rel-*`（去除 `failed-` 前缀比对标记内候选名），同候选重复清除保持幂等 | `check-staging-config.py` → `check_release_manager_tests` 场景 18（断言异目录同名候选被拒且保留标记；本 staging 下 `failed-rel-*` 路径可清除且重复调用幂等） |
+| astra-R6-P3-4 | P3 | CI 退出时的通用探测清理 `list_new_probe_dbs ""` 可能删除并发创建的 `largexlunch_ci` | **已改**：`.github/workflows/ci.yml` 的 `cleanup()` 改为调用 `list_new_probe_dbs "largexlunch_ci"`，通用清理永不触碰 sentinel，仅 `CREATED_SENTINEL_DB=true` 分支可删除 | `check-staging-config.py` → `check_init_db_users_safety`（CI `list_new_probe_dbs "largexlunch_ci"` 静态断言）+ YAML/`bash -n` |
+| astra-R6-P3-5 | P3 | CI c6 将 `CREATE USER` 与 `GRANT` 放在同一命令中，授权失败会遗漏清理已建账号 | **已改**：`.github/workflows/ci.yml` c6 拆分为独立 `CREATE USER`、立即置 `CREATED_C6_USER=true`、再执行 `GRANT` | `check-staging-config.py` → `check_init_db_users_safety`（c6 语句顺序静态断言）+ YAML/`bash -n` |
+| astra-R6-P3-6 | P3 | 升级手册提及候选配置目录方案但 2c/2d 命令未对应给出参数 | **本单只改文档，完整命令移至第二阶段**（见 §10.2）：在 `docs/05-delivery/backend-delivery.md` 与 `docs/staging-deployment/lld-neon.md` 明确写明在第二阶段补齐候选配置目录命令之前，旧脚本优先读 `backup-db.env` 时升级一律走「2c 到 2d 之间暂停旧 cron」路线 | `tools/docs/check_workflow_docs.py` |
+
+### 10.2 第八轮移到第二阶段的条目
+
+| 编号 | 理由与承接单 |
+| --- | --- |
+| astra-R6-P3-1 | 仅影响非强制一致性模式下的旧格式 v1 归档（输出已显式降级为 `degraded_legacy_manifest` / `db_only_legacy_manifest`）；第二阶段实机将统一生成 v2 归档，留待第二阶段与旧归档清理策略一并定夺 |
+| astra-R6-P3-6（候选配置目录命令） | 归入第二阶段「既有预发主机升级单」按实机目录布局补齐 `--root`、`LUNCH_ENV_DIR` 与原子切换命令；补齐前已限定可执行路线为「2c–2d 暂停旧 cron」 |
+| opus-R9-1 | `restore-drill.sh` 直接调用 `validate_restore_preconditions` 或补齐 shell 层测试，归入第二阶段灾备演练加固单（当前脚本末尾仍有最终 `META_VERIFIED` 兜底检查，不会误报通过） |
+| opus-R9-2 | `health-monitor.sh` 将 `resolve-compose` / `resolve_backup_config` 首行脱敏错误纳入 JSON，归入第二阶段监控可观测性优化单 |
+
+### 10.3 第八轮关闭审阅方二第五次复查第一节「部分解决」映射
+
+| 原编号 | 关闭条目 | 说明 |
+| --- | --- | --- |
+| astra-R5-P1-3 | `astra-R6-P1-1` | 补齐 `.failed-release` 存在但缺指针时的可重入补写与重读校验、损坏/不可读标记拒删保链，以及巡检立即报 `deploy_in_progress_marker_unreadable` |
+| astra-R5-P2-2 | `astra-R6-P2-1`、`astra-R6-P2-2` | preflight 改链前严格校验候选与成对 `prior_*` 字段，独立清理一并保护 `prior_current`/`prior_previous` |
+| astra-R4-P1-2 | `astra-R6-P1-1` | 承接 `astra-R5-P1-3` 剩余缺口，未恢复状态持久化与巡检告警完整闭合 |
+| astra-P1-3 | `astra-R6-P1-1`、`astra-R6-P2-1`、`astra-R6-P2-2` | 发布中断恢复的指针持久化、坏标记拒改链与清理恢复目标保护全部闭合 |
