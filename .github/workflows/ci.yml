@@ -378,6 +378,8 @@ jobs:
           ENV_DIR="$(mktemp -d)"
           OFFLINE_ENV_DIR=""
           SHADOW_HOST=""
+          CREATED_SENTINEL_DB=false
+          CREATED_C6_USER=false
           PRE_EXISTING_SCHEMAS="$ENV_DIR/pre-existing-schemas.txt"
           chmod 700 "$ENV_DIR"
           mysql_root_ci -N -B -e "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA ORDER BY SCHEMA_NAME;" > "$PRE_EXISTING_SCHEMAS"
@@ -393,30 +395,42 @@ jobs:
           }
 
           list_new_probe_dbs() {
-            local skip_db="${1:-}" schema
+            local skip_db="${1:-}" all_schemas="" query_rc=0 schema
+            all_schemas="$(mysql_root_ci -N -B -e "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA ORDER BY SCHEMA_NAME;")" || query_rc=$?
+            if (( query_rc != 0 )); then
+              echo "ERROR: Failed to enumerate information_schema.SCHEMATA (rc=${query_rc})" >&2
+              return "$query_rc"
+            fi
             while IFS= read -r schema; do
               [[ -z "$schema" ]] && continue
               [[ -n "$skip_db" && "$schema" == "$skip_db" ]] && continue
               if is_probe_candidate "$schema" && ! grep -Fxq "$schema" "$PRE_EXISTING_SCHEMAS"; then
                 printf '%s\n' "$schema"
               fi
-            done < <(mysql_root_ci -N -B -e "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA ORDER BY SCHEMA_NAME;" 2>/dev/null || true)
+            done <<< "$all_schemas"
           }
 
           cleanup() {
-            local stray
+            local stray cleanup_probes=""
             if [[ -n "$OFFLINE_ENV_DIR" ]]; then rm -rf "$OFFLINE_ENV_DIR"; fi
             if [[ -n "$SHADOW_HOST" ]]; then
               mysql_root_ci -e "DROP USER IF EXISTS 'llm_app'@'${SHADOW_HOST}';" >/dev/null 2>&1 || true
             fi
-            mysql_root_ci -e "DROP USER IF EXISTS 'llm_app'@'192.0.2.%';" >/dev/null 2>&1 || true
+            if [[ "$CREATED_C6_USER" == "true" ]]; then
+              mysql_root_ci -e "DROP USER IF EXISTS 'llm_app'@'192.0.2.%';" >/dev/null 2>&1 || true
+            fi
             mysql_root_ci -e "DROP ROLE IF EXISTS 'ci_extra_role'@'%';" >/dev/null 2>&1 || true
             mysql_root_ci -e "DROP DATABASE IF EXISTS large_lunch_ci_offline_only;" >/dev/null 2>&1 || true
+            if [[ "$CREATED_SENTINEL_DB" == "true" ]]; then
+              mysql_root_ci -e "DROP DATABASE IF EXISTS largexlunch_ci;" >/dev/null 2>&1 || true
+            fi
             if [[ -f "$PRE_EXISTING_SCHEMAS" ]]; then
-              while IFS= read -r stray; do
-                [[ -z "$stray" ]] && continue
-                mysql_root_ci -e "DROP DATABASE \`${stray}\`;" >/dev/null 2>&1 || true
-              done < <(list_new_probe_dbs "")
+              if cleanup_probes="$(list_new_probe_dbs "" 2>/dev/null)"; then
+                while IFS= read -r stray; do
+                  [[ -z "$stray" ]] && continue
+                  mysql_root_ci -e "DROP DATABASE \`${stray}\`;" >/dev/null 2>&1 || true
+                done <<< "$cleanup_probes"
+              fi
             fi
             rm -rf "$ENV_DIR"
           }
@@ -482,8 +496,13 @@ jobs:
             done
           }
 
-          # (a) Pre-create the first wildcard probe candidate DB (first '_' -> 'x') with sentinel data.
-          mysql_root_ci -e "DROP DATABASE IF EXISTS largexlunch_ci; CREATE DATABASE largexlunch_ci; CREATE TABLE largexlunch_ci.sentinel_keep (id INT PRIMARY KEY, marker VARCHAR(32) NOT NULL); INSERT INTO largexlunch_ci.sentinel_keep VALUES (42, 'keep-me');"
+          # (a) Pre-create the first wildcard probe candidate DB (first '_' -> 'x') with sentinel data (astra-R5-P2-11).
+          if grep -Fxq "largexlunch_ci" "$PRE_EXISTING_SCHEMAS"; then
+            echo "ERROR: Sentinel test database 'largexlunch_ci' already exists before test; refusing to overwrite or drop it." >&2
+            exit 1
+          fi
+          mysql_root_ci -e "CREATE DATABASE largexlunch_ci; CREATE TABLE largexlunch_ci.sentinel_keep (id INT PRIMARY KEY, marker VARCHAR(32) NOT NULL); INSERT INTO largexlunch_ci.sentinel_keep VALUES (42, 'keep-me');"
+          CREATED_SENTINEL_DB=true
 
           # (b) First post-migrate: verifies all 4 accounts' exact grants, dynamic privileges (SHOW_ROUTINE),
           #     zero column grants, zero roles, and exact CURRENT_USER() via shared deploy/verify_db_grants.py.
@@ -586,11 +605,18 @@ jobs:
             exit 1
           fi
 
-          # (c6) Non-matching specific-host managed account ('llm_app'@'192.0.2.%') must be rejected from root mysql.user view (astra-R4-P1-5).
+          # (c6) Non-matching specific-host managed account ('llm_app'@'192.0.2.%') must be rejected from root mysql.user view (astra-R4-P1-5, astra-R5-P3-2).
+          c6_pre_cnt="$(mysql_root_ci -N -B -e "SELECT COUNT(*) FROM mysql.user WHERE user = 'llm_app' AND host = '192.0.2.%';")"
+          if [[ "$c6_pre_cnt" != "0" ]]; then
+            echo "ERROR: Refusing c6 fixture because account 'llm_app'@'192.0.2.%' already exists." >&2
+            exit 1
+          fi
           mysql_root_ci -e "CREATE USER 'llm_app'@'192.0.2.%' IDENTIFIED BY '${APP_PW}' REQUIRE SSL; GRANT SELECT ON large_lunch_ci.catalog_state TO 'llm_app'@'192.0.2.%';"
+          CREATED_C6_USER=true
           c6_rc=0
           c6_out="$(run_init_direct --phase post-migrate 2>&1)" || c6_rc=$?
-          mysql_root_ci -e "DROP USER IF EXISTS 'llm_app'@'192.0.2.%';"
+          mysql_root_ci -e "DROP USER 'llm_app'@'192.0.2.%';"
+          CREATED_C6_USER=false
           if (( c6_rc == 0 )) || ! grep -q "unexpected non-'%' host for managed account in mysql.user: llm_app@192.0.2.%" <<< "$c6_out"; then
             echo "ERROR: Expected c6 root mysql.user host check to reject 'llm_app'@'192.0.2.%' (got rc=$c6_rc)" >&2
             printf '%s\n' "$c6_out" >&2
@@ -653,12 +679,20 @@ jobs:
             printf '%s\n' "$probe_fail_out" >&2
             exit 1
           fi
+          stray_after_fail=""
+          stray_after_fail="$(list_new_probe_dbs "largexlunch_ci")" || exit 1
           while IFS= read -r stray; do
             [[ -z "$stray" ]] && continue
             mysql_root_ci -e "DROP DATABASE \`${stray}\`;"
-          done < <(list_new_probe_dbs "largexlunch_ci")
+          done <<< "$stray_after_fail"
           run_init_direct --phase post-migrate
-          leftover_probes="$(list_new_probe_dbs "largexlunch_ci")"
+          leftover_probes=""
+          probe_list_rc=0
+          leftover_probes="$(list_new_probe_dbs "largexlunch_ci")" || probe_list_rc=$?
+          if (( probe_list_rc != 0 )); then
+            echo "ERROR: Probe DB cleanup verification failed because schema enumeration exited ${probe_list_rc}." >&2
+            exit 1
+          fi
           if [[ -n "$leftover_probes" ]]; then
             echo "ERROR: Stray wildcard probe DB(s) remained after clean run: $leftover_probes" >&2
             exit 1
@@ -671,6 +705,7 @@ jobs:
             exit 1
           fi
           mysql_root_ci -e "DROP DATABASE largexlunch_ci;"
+          CREATED_SENTINEL_DB=false
           echo "OK: init-db-users.sh live MySQL 8.4 regression assertions passed."
 
       - name: Regression test restore-drill.sh integrity SQL and manifest comparison against MySQL 8.4
@@ -934,7 +969,7 @@ jobs:
           for script in deploy/staging.sh deploy/staging_runtime.sh deploy/init-db-users.sh deploy/bootstrap-vps.sh scripts/backup/backup-mysql.sh scripts/backup/restore-drill.sh scripts/ops/backup_config.sh scripts/ops/health-monitor.sh; do
             bash -n "$script"
           done
-          python3 -m py_compile scripts/ops/check-staging-config.py scripts/ops/validate_staging_env.py scripts/ops/env_file.py scripts/backup/verify_backup_artifact.py deploy/verify_db_grants.py deploy/release_manager.py
+          python3 -m py_compile scripts/ops/check-staging-config.py scripts/ops/validate_staging_env.py scripts/ops/env_file.py scripts/backup/verify_backup_artifact.py scripts/backup/verify_restore_manifest.py deploy/verify_db_grants.py deploy/release_manager.py
           API_IMAGE=local/api AI_IMAGE=local/ai WEB_IMAGE=local/web \
             docker compose -f deploy/compose.staging.yaml --profile migration --profile tunnel config --no-env-resolution --quiet
           python3 scripts/ops/check-staging-config.py

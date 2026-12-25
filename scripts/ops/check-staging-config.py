@@ -1126,7 +1126,8 @@ def check_release_manager_tests() -> list[str]:
         def always_fail_symlink(_t: str, _p: Path):
             raise OSError("disk read-only")
         try:
-            rm.reconcile_promotion(stg, r2, r1, f"releases/{r0.name}", symlink_fn=always_fail_symlink)
+            with contextlib.redirect_stderr(io.StringIO()):
+                rm.reconcile_promotion(stg, r2, r1, f"releases/{r0.name}", symlink_fn=always_fail_symlink)
             errors.append("reconcile_promotion unexpectedly succeeded when symlink restore failed")
         except rm.PromotionRecoveryError as exc:
             if "Manual repair required" not in str(exc):
@@ -1163,8 +1164,12 @@ def check_release_manager_tests() -> list[str]:
 
         if not (stg / rm.PROMOTION_RECOVERY_MARKER).is_file():
             errors.append("promote_release double failure did not write .promotion-recovery-needed")
-        # Prune must protect affected dirs from retention
-        rm.prune_releases(stg, keep_healthy=0, keep_failed=0)
+        # astra-R5-P2-3: prune must REFUSE while .promotion-recovery-needed exists, leaving all dirs intact
+        try:
+            rm.prune_releases(stg, keep_healthy=0, keep_failed=0)
+            errors.append("prune_releases unexpectedly succeeded while .promotion-recovery-needed existed")
+        except rm.PromotionRecoveryError:
+            pass
         for d in (r0, r1, r2):
             if not d.is_dir():
                 errors.append(f"prune_releases deleted protected recovery dir {d.name}")
@@ -1299,6 +1304,281 @@ def check_release_manager_tests() -> list[str]:
         (outside / "compose.staging.yaml").write_text("services: {}\n", encoding="utf-8")
         rm.atomic_symlink("outside-rel", stg / "current")
         expect_raises("resolve_current_compose rejects target outside releases/", lambda: rm.resolve_current_compose(stg))
+
+    # 13. astra-R5-P1-2: reconcile_promotion reads before writing, skips already-correct links, warns on write failure
+    with tempfile.TemporaryDirectory() as td:
+        stg = Path(td)
+        rel_root = stg / "releases"
+        rel_root.mkdir()
+        r0 = _make_valid_release(rel_root, "rel-20261225T000000Z.000")
+        r1 = _make_valid_release(rel_root, "rel-20261225T000001Z.111")
+        r2 = _make_valid_release(rel_root, "rel-20261225T000002Z.222")
+        rm.atomic_symlink(f"releases/{r0.name}", stg / "previous")
+        rm.atomic_symlink(f"releases/{r1.name}", stg / "current")
+
+        # 13a: Both links already correct + symlink_fn raises -> returns not_promoted, 0 calls, no recovery marker
+        calls_13a: list[str] = []
+        def boom_symlink(target: str, link_path: Path):
+            calls_13a.append(f"{link_path.name}->{target}")
+            raise OSError("read-only filesystem")
+
+        st_13a = rm.reconcile_promotion(stg, r2, r1, f"releases/{r0.name}", symlink_fn=boom_symlink)
+        if st_13a != "not_promoted" or calls_13a:
+            errors.append(f"astra-R5-P1-2 (13a): expected not_promoted with 0 symlink calls, got state={st_13a!r}, calls={calls_13a}")
+        if (stg / rm.PROMOTION_RECOVERY_MARKER).exists():
+            errors.append("astra-R5-P1-2 (13a): unexpectedly wrote .promotion-recovery-needed when links were already valid")
+
+        # 13b: Only previous mismatched -> repairs ONLY previous, returns not_promoted, no recovery marker
+        rm.atomic_symlink(f"releases/{r1.name}", stg / "previous")
+        calls_13b: list[str] = []
+        def track_symlink(target: str, link_path: Path):
+            calls_13b.append(link_path.name)
+            rm.atomic_symlink(target, link_path)
+
+        st_13b = rm.reconcile_promotion(stg, r2, r1, f"releases/{r0.name}", symlink_fn=track_symlink)
+        if st_13b != "not_promoted" or calls_13b != ["previous"]:
+            errors.append(f"astra-R5-P1-2 (13b): expected not_promoted with only previous repaired, got state={st_13b!r}, calls={calls_13b}")
+        if (stg / "previous").resolve() != r0.resolve() or (stg / "current").resolve() != r1.resolve():
+            errors.append("astra-R5-P1-2 (13b): links did not match r1/r0 after repair")
+        if (stg / rm.PROMOTION_RECOVERY_MARKER).exists():
+            errors.append("astra-R5-P1-2 (13b): unexpectedly wrote recovery marker after successful repair")
+
+        # 13c: Repair fails and re-read still mismatched -> raises PromotionRecoveryError, warns, writes marker
+        rm.atomic_symlink(f"releases/{r1.name}", stg / "previous")
+        warn_13c = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(warn_13c):
+                rm.reconcile_promotion(stg, r2, r1, f"releases/{r0.name}", symlink_fn=boom_symlink)
+            errors.append("astra-R5-P1-2 (13c): unexpectedly succeeded when repair failed and link stayed mismatched")
+        except rm.PromotionRecoveryError:
+            pass
+        if "WARNING:" not in warn_13c.getvalue():
+            errors.append(f"astra-R5-P1-2 (13c): expected WARNING on write failure, got {warn_13c.getvalue()!r}")
+        if not (stg / rm.PROMOTION_RECOVERY_MARKER).is_file():
+            errors.append("astra-R5-P1-2 (13c): did not write .promotion-recovery-needed after persistent mismatch")
+
+    # 14. astra-R5-P1-3: Two consecutive deploys (interrupted -> next preflight -> fails pre-rollout -> third deploy clears guard)
+    with tempfile.TemporaryDirectory() as td:
+        stg = Path(td)
+        rel_root = stg / "releases"
+        rel_root.mkdir()
+        r0 = _make_valid_release(rel_root, "rel-20261225T000000Z.000")
+        r1 = _make_valid_release(rel_root, "rel-20261225T000001Z.111")
+        r2 = _make_valid_release(rel_root, "rel-20261225T000002Z.222")
+        r3 = _make_valid_release(rel_root, "rel-20261225T000003Z.333")
+        rm.atomic_symlink(f"releases/{r0.name}", stg / "current")
+        rm.mark_deploy_in_progress(stg, r1, r0)
+
+        # Step 1: Next deploy preflight marks r1 in place, writes .last-unrecovered-failed, warns without false guarantee
+        warn_14 = io.StringIO()
+        with contextlib.redirect_stderr(warn_14):
+            cur_14 = rm.preflight_check_links(stg)
+        warn_txt = warn_14.getvalue()
+        if cur_14 is None or cur_14.resolve() != r0.resolve():
+            errors.append(f"astra-R5-P1-3: preflight returned wrong current {cur_14}")
+        if not (r1 / rm.FAILED_MARKER).is_file():
+            errors.append("astra-R5-P1-3: preflight did not mark interrupted candidate r1 with .failed-release")
+        unrec_file = stg / rm.UNRECOVERED_POINTER
+        if not unrec_file.is_file() or unrec_file.read_text(encoding="utf-8").strip() != r1.name:
+            errors.append("astra-R5-P1-3: .last-unrecovered-failed does not point to r1 after preflight")
+        if "will replace all services" in warn_txt.lower() or rm.UNRECOVERED_POINTER not in warn_txt:
+            errors.append(f"astra-R5-P1-3: unexpected preflight WARNING wording: {warn_txt!r}")
+
+        # Step 2: Second deploy fails BEFORE rollout -> r2 removed, .last-unrecovered-failed STILL points to r1
+        res_14 = rm.handle_failed_candidate(stg, r2, rollout_started=False, rollback_succeeded=False)
+        if res_14["action"] != "removed" or r2.exists():
+            errors.append(f"astra-R5-P1-3: pre-rollout failed candidate r2 was not removed: {res_14}")
+        if not unrec_file.is_file() or unrec_file.read_text(encoding="utf-8").strip() != r1.name:
+            errors.append("astra-R5-P1-3: .last-unrecovered-failed lost after second deploy failed pre-rollout")
+
+        # Step 3: Third deploy promotes r3 + prune --promoted-release -> ONLY NOW is .last-unrecovered-failed cleared
+        rm.promote_release(stg, r3, r0)
+        rm.prune_releases(stg, promoted_release=r3)
+        if unrec_file.exists():
+            errors.append("astra-R5-P1-3: .last-unrecovered-failed was not cleared after r3 promotion + prune")
+
+    # 15. astra-R5-P2-1: post-commit exception in promote_release does not revert previous; reconcile_promotion verifies previous + no recovery marker
+    with tempfile.TemporaryDirectory() as td:
+        stg = Path(td)
+        rel_root = stg / "releases"
+        rel_root.mkdir()
+        r0 = _make_valid_release(rel_root, "rel-20261225T000000Z.000")
+        r1 = _make_valid_release(rel_root, "rel-20261225T000001Z.111")
+        r2 = _make_valid_release(rel_root, "rel-20261225T000002Z.222")
+        rm.atomic_symlink(f"releases/{r0.name}", stg / "previous")
+        rm.atomic_symlink(f"releases/{r1.name}", stg / "current")
+
+        def raise_after_current_commit(target: str, link_path: Path):
+            rm.atomic_symlink(target, link_path)
+            if link_path.name == "current":
+                raise OSError("post-commit error after os.replace")
+
+        try:
+            rm.promote_release(stg, r2, r1, symlink_fn=raise_after_current_commit)
+            errors.append("astra-R5-P2-1: promote_release unexpectedly swallowed post-commit exception")
+        except rm.PromotionRecoveryError as exc:
+            errors.append(f"astra-R5-P2-1: promote_release raised PromotionRecoveryError instead of original exception: {exc}")
+        except OSError:
+            pass
+        if (stg / "current").resolve() != r2.resolve() or (stg / "previous").resolve() != r1.resolve():
+            errors.append("astra-R5-P2-1: promote_release reverted previous after current already passed commit point")
+        if (stg / rm.PROMOTION_RECOVERY_MARKER).exists():
+            errors.append("astra-R5-P2-1: promote_release wrongly wrote recovery marker after clean commit")
+
+        # reconcile_promotion accepts promoted when previous==r1 and no recovery marker
+        if rm.reconcile_promotion(stg, r2, r1, f"releases/{r0.name}") != "promoted":
+            errors.append("astra-R5-P2-1: reconcile_promotion did not return promoted when post-commit links matched")
+
+        # Post-commit with mismatched previous (still r0) -> refuses and writes recovery marker
+        rm.atomic_symlink(f"releases/{r0.name}", stg / "previous")
+        try:
+            rm.reconcile_promotion(stg, r2, r1, f"releases/{r0.name}")
+            errors.append("astra-R5-P2-1: reconcile_promotion returned promoted despite wrong previous link")
+        except rm.PromotionRecoveryError:
+            pass
+        if not (stg / rm.PROMOTION_RECOVERY_MARKER).is_file():
+            errors.append("astra-R5-P2-1: reconcile_promotion did not write recovery marker on post-commit previous mismatch")
+
+        # Post-commit with valid previous==r1 but existing .promotion-recovery-needed -> refuses and keeps marker
+        rm.atomic_symlink(f"releases/{r1.name}", stg / "previous")
+        try:
+            rm.reconcile_promotion(stg, r2, r1, f"releases/{r0.name}")
+            errors.append("astra-R5-P2-1: reconcile_promotion returned promoted while .promotion-recovery-needed existed")
+        except rm.PromotionRecoveryError:
+            pass
+        if not (stg / rm.PROMOTION_RECOVERY_MARKER).is_file():
+            errors.append("astra-R5-P2-1: reconcile_promotion unexpectedly removed existing .promotion-recovery-needed")
+
+    # 16. astra-R5-P2-2: mark-in-progress persists prior_current & prior_previous; preflight repairs SIGKILL after updating previous only
+    with tempfile.TemporaryDirectory() as td:
+        stg = Path(td)
+        rel_root = stg / "releases"
+        rel_root.mkdir()
+        r0 = _make_valid_release(rel_root, "rel-20261225T000000Z.000")
+        r1 = _make_valid_release(rel_root, "rel-20261225T000001Z.111")
+        r2 = _make_valid_release(rel_root, "rel-20261225T000002Z.222")
+        rm.atomic_symlink(f"releases/{r0.name}", stg / "previous")
+        rm.atomic_symlink(f"releases/{r1.name}", stg / "current")
+
+        marker = rm.mark_deploy_in_progress(stg, r2, r1)
+        doc = json.loads(marker.read_text(encoding="utf-8"))
+        if doc.get("prior_current") != f"releases/{r1.name}" or doc.get("prior_previous") != f"releases/{r0.name}" or doc.get("previous") != r1.name:
+            errors.append(f"astra-R5-P2-2: unexpected .deploy-in-progress fields: {doc}")
+
+        # Simulate SIGKILL right after promote updated previous->r1 (before switching current->r2)
+        rm.atomic_symlink(f"releases/{r1.name}", stg / "previous")
+        with contextlib.redirect_stderr(io.StringIO()):
+            cur_16 = rm.preflight_check_links(stg)
+        if cur_16 is None or cur_16.resolve() != r1.resolve():
+            errors.append(f"astra-R5-P2-2: preflight returned wrong current after SIGKILL repair: {cur_16}")
+        if (stg / "previous").resolve() != r0.resolve() or (stg / "current").resolve() != r1.resolve():
+            errors.append("astra-R5-P2-2: preflight did not restore previous back to r0 after SIGKILL mid-promotion")
+        if not (r2 / rm.FAILED_MARKER).is_file() or (stg / rm.IN_PROGRESS_MARKER).exists():
+            errors.append("astra-R5-P2-2: preflight did not mark r2 failed or clear stale marker after repair")
+
+        # Same SIGKILL state but repair fails -> writes .promotion-recovery-needed and refuses deploy
+        r3 = _make_valid_release(rel_root, "rel-20261225T000003Z.333")
+        rm.mark_deploy_in_progress(stg, r3, r1)
+        rm.atomic_symlink(f"releases/{r1.name}", stg / "previous")
+        def fail_repair(_t: str, _p: Path):
+            raise OSError("cannot repair link")
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                rm.preflight_check_links(stg, symlink_fn=fail_repair)
+            errors.append("astra-R5-P2-2: preflight unexpectedly succeeded when link repair failed")
+        except rm.PromotionRecoveryError:
+            pass
+        if not (stg / rm.PROMOTION_RECOVERY_MARKER).is_file():
+            errors.append("astra-R5-P2-2: preflight did not write .promotion-recovery-needed on failed link repair")
+
+    # 17. astra-R5-P2-3: absolute symlink target + double failure -> protected_dirs resolved & prune refused
+    with tempfile.TemporaryDirectory() as td:
+        stg = Path(td)
+        rel_root = stg / "releases"
+        rel_root.mkdir()
+        r0 = _make_valid_release(rel_root, "rel-20261225T000000Z.000")
+        r1 = _make_valid_release(rel_root, "rel-20261225T000001Z.111")
+        r2 = _make_valid_release(rel_root, "rel-20261225T000002Z.222")
+        rm.atomic_symlink(str(r0.resolve()), stg / "previous")
+        rm.atomic_symlink(str(r1.resolve()), stg / "current")
+
+        def fail_cur(target: str, link_path: Path):
+            if link_path.name == "current":
+                raise OSError("current switch failed")
+            rm.atomic_symlink(target, link_path)
+
+        def fail_rest(_t: str, _p: Path):
+            raise OSError("previous restore failed")
+
+        try:
+            rm.promote_release(stg, r2, r1, symlink_fn=fail_cur, restore_symlink_fn=fail_rest)
+            errors.append("astra-R5-P2-3: promote_release unexpectedly succeeded on double failure with absolute links")
+        except rm.PromotionRecoveryError:
+            pass
+
+        rec_doc = json.loads((stg / rm.PROMOTION_RECOVERY_MARKER).read_text(encoding="utf-8"))
+        prot_names = set(rec_doc.get("protected_dirs") or [])
+        if not {r0.name, r1.name, r2.name}.issubset(prot_names):
+            errors.append(f"astra-R5-P2-3: absolute symlink target missing from recovery marker protected_dirs: {prot_names}")
+        prot_paths = rm._protected_paths(stg)
+        if r0.resolve() not in prot_paths:
+            errors.append("astra-R5-P2-3: absolute symlink target r0 missing from _protected_paths")
+
+        err_17 = io.StringIO()
+        with contextlib.redirect_stderr(err_17):
+            rc_prune = rm.main(["prune", "--staging-dir", str(stg)])
+        if rc_prune != 6:
+            errors.append(f"astra-R5-P2-3: CLI prune expected exit 6 while .promotion-recovery-needed exists, got {rc_prune}")
+        for d in (r0, r1, r2):
+            if not d.is_dir():
+                errors.append(f"astra-R5-P2-3: directory {d.name} was deleted during refused prune")
+
+    # 18. astra-R5-P2-5 & P2-6: .deploy-in-progress protected in prune, handled normally by handle_failed_candidate, candidate-scoped clear
+    with tempfile.TemporaryDirectory() as td:
+        stg = Path(td)
+        rel_root = stg / "releases"
+        rel_root.mkdir()
+        r0 = _make_valid_release(rel_root, "rel-20261225T000000Z.000")
+        r1 = _make_valid_release(rel_root, "rel-20261225T000001Z.111")
+        r2 = _make_valid_release(rel_root, "rel-20261225T000002Z.222")
+        r3 = _make_valid_release(rel_root, "rel-20261225T000003Z.333")
+        r4 = _make_valid_release(rel_root, "rel-20261225T000004Z.444")
+        rm.atomic_symlink(f"releases/{r4.name}", stg / "current")
+        # Mark r1 (older than keep_healthy=2 window r4/r3) as in-progress
+        rm.mark_deploy_in_progress(stg, r1, r4)
+        res_p = rm.prune_releases(stg, keep_healthy=2, keep_failed=0)
+        if not r1.is_dir() or r1.name in res_p["removed_healthy"]:
+            errors.append(f"astra-R5-P2-5: standalone prune deleted in-progress candidate r1: {res_p}")
+        if r0.is_dir() or r2.is_dir():
+            errors.append(f"astra-R5-P2-5: standalone prune did not remove unprotected old releases r0/r2: {res_p}")
+
+        # Corrupt .deploy-in-progress -> prune refuses any deletion
+        r_old = _make_valid_release(rel_root, "rel-20261224T000000Z.old")
+        (stg / rm.IN_PROGRESS_MARKER).write_text("{corrupt-json", encoding="utf-8")
+        try:
+            rm.prune_releases(stg, keep_healthy=1, keep_failed=0)
+            errors.append("astra-R5-P2-5: prune succeeded despite unreadable .deploy-in-progress")
+        except rm.ReleaseError:
+            pass
+        if not r_old.is_dir():
+            errors.append("astra-R5-P2-5: prune deleted r_old even though .deploy-in-progress was unreadable")
+
+        # handle_failed_candidate MUST still process the in-progress candidate while marker exists
+        rm.mark_deploy_in_progress(stg, r1, r4)
+        res_hf = rm.handle_failed_candidate(stg, r1, rollout_started=True, rollback_succeeded=True)
+        if res_hf["action"] != "renamed" or r1.exists() or not (rel_root / f"failed-{r1.name}").is_dir():
+            errors.append(f"astra-R5-P2-5: handle_failed_candidate skipped in-progress candidate r1: {res_hf}")
+
+        # astra-R5-P2-6: candidate-scoped clear_deploy_in_progress only removes matching candidate & is idempotent
+        rm.mark_deploy_in_progress(stg, r3, r4)
+        with contextlib.redirect_stderr(io.StringIO()):
+            rm.clear_deploy_in_progress(stg, r_old)
+        if not (stg / rm.IN_PROGRESS_MARKER).is_file():
+            errors.append("astra-R5-P2-6: clear_deploy_in_progress removed another candidate's marker")
+        rm.clear_deploy_in_progress(stg, r3)
+        if (stg / rm.IN_PROGRESS_MARKER).exists():
+            errors.append("astra-R5-P2-6: clear_deploy_in_progress did not remove matching candidate marker")
+        rm.clear_deploy_in_progress(stg, r3)  # idempotent second call
 
     return errors
 
@@ -1444,6 +1724,56 @@ def check_backup_config_precedence_tests() -> list[str]:
                     f"backup.env BACKUP_DIR linkage mismatch: backup={cfg_bak.get('BACKUP_DIR')!r}, monitor={mon_dir!r}, r2={mon_r2!r}"
                 )
 
+        # Case 8 (astra-R5-P2-9): BACKUP_DIR containing '..' MUST exit 2 and write NOTHING to either
+        # the traversal target or default $LUNCH_ROOT/backups in the EXIT cleanup trap.
+        benv.unlink()
+        root_dotdot = Path(td) / "root_dotdot"
+        env_dotdot = Path(td) / "env_dotdot"
+        root_dotdot.mkdir(mode=0o700)
+        env_dotdot.mkdir(mode=0o700)
+        traversal_dir = f"{root_dotdot}/sub/../escaped-backups"
+        escaped_resolved = root_dotdot / "escaped-backups"
+        default_dir = root_dotdot / "backups"
+        dotdot_proc = subprocess.run(
+            ["bash", str(script), "--ci-test-mode"],
+            cwd=ROOT,
+            env={
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "LUNCH_ROOT": str(root_dotdot),
+                "LUNCH_ENV_DIR": str(env_dotdot),
+                "BACKUP_DIR": traversal_dir,
+                "BACKUP_TEST_PRINT_EFFECTIVE_CONFIG": "true",
+            },
+            capture_output=True,
+            text=True,
+        )
+        if dotdot_proc.returncode != 2 or ".." not in dotdot_proc.stderr:
+            errors.append(
+                f"astra-R5-P2-9: backup-mysql.sh did not reject '..' BACKUP_DIR with rc=2 "
+                f"(rc={dotdot_proc.returncode}, stderr={dotdot_proc.stderr.strip()!r})"
+            )
+        if escaped_resolved.exists() or (root_dotdot / "sub").exists() or default_dir.exists():
+            errors.append(
+                "astra-R5-P2-9: backup-mysql.sh EXIT trap created directory/status file after BACKUP_DIR validation failed"
+            )
+
+        # Case 9 (astra-R5-P2-7): backup-mysql.sh direct CI_TEST_MODE guard rejects even when compgen fails
+        compgen_fail_proc = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f'compgen() {{ return 1; }}; export -f compgen 2>/dev/null || true; '
+                f'LUNCH_ROOT="{root_dotdot}" LUNCH_ENV_DIR="{env_dotdot}" '
+                f'BACKUP_TEST_PRINT_EFFECTIVE_CONFIG=true bash "{script}"',
+            ],
+            cwd=ROOT,
+            env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")},
+            capture_output=True,
+            text=True,
+        )
+        if compgen_fail_proc.returncode != 2:
+            errors.append(f"astra-R5-P2-7: backup-mysql.sh did not exit 2 without --ci-test-mode (rc={compgen_fail_proc.returncode})")
+
     return errors
 
 
@@ -1483,6 +1813,35 @@ def check_staging_runtime_tests() -> list[str]:
     )
     if clean_proc.returncode != 0:
         errors.append(f"reject_staging_test_env_vars rejected clean env: {clean_proc.stderr.strip()}")
+
+    # 1b. astra-R5-P2-7: non-exported shell variable & failing compgen -e must BOTH exit 2
+    nonexp_proc = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f'set -euo pipefail; source "{runtime_sh}"; BACKUP_TEST_PRINT_EFFECTIVE_CONFIG=true; reject_staging_test_env_vars',
+        ],
+        cwd=ROOT,
+        env=base_env,
+        capture_output=True,
+        text=True,
+    )
+    if nonexp_proc.returncode != 2:
+        errors.append(f"astra-R5-P2-7: reject_staging_test_env_vars allowed non-exported test var (rc={nonexp_proc.returncode})")
+
+    compfail_proc = subprocess.run(
+        [
+            "bash",
+            "-c",
+            f'set -euo pipefail; source "{runtime_sh}"; compgen() {{ return 1; }}; reject_staging_test_env_vars',
+        ],
+        cwd=ROOT,
+        env=base_env,
+        capture_output=True,
+        text=True,
+    )
+    if compfail_proc.returncode != 2:
+        errors.append(f"astra-R5-P2-7: reject_staging_test_env_vars did not return 2 when compgen -e failed (rc={compfail_proc.returncode})")
 
     # 2. astra-R4-P1-2: TERM mid-rollout triggers rollback ONCE, redirects output to deploy log before any output,
     # passes rollback result to handle-failure, and exits 143.
@@ -1567,7 +1926,7 @@ kill -TERM $$
         if p2.returncode != 143 or tr2 != ["ROLLBACK", "HANDLE:true:false"]:
             errors.append(f"TERM mid-rollout (fail+dup signal) unexpected result: rc={p2.returncode}, trace={tr2}")
 
-        # 2c: TERM AFTER PROMOTED=true -> NO rollback, NO handle-failure, exit 143
+        # 2c (astra-R5-P2-6): TERM AFTER PROMOTED=true (before first clear) -> NO rollback, NO handle-failure, CLEAR runs once, exit 143
         cand3 = td_path / "rel-cand3"
         cand3.mkdir()
         trace3 = td_path / "trace3.txt"
@@ -1589,14 +1948,57 @@ do_rollback() {{
 handle_failed_candidate_hook() {{
   echo "HANDLE:$1:$2" >> "{trace3}"
 }}
+clear_deploy_in_progress() {{
+  echo "CLEAR" >> "{trace3}"
+}}
 init_deploy_traps
 kill -TERM $$
 """,
             encoding="utf-8",
         )
         p3 = subprocess.run(["bash", str(s3)], cwd=ROOT, env=base_env, capture_output=True, text=True)
-        if p3.returncode != 143 or trace3.exists():
-            errors.append(f"TERM after PROMOTED=true unexpectedly rolled back or wrong exit: rc={p3.returncode}")
+        tr3 = trace3.read_text(encoding="utf-8").splitlines() if trace3.is_file() else []
+        if p3.returncode != 143 or tr3 != ["CLEAR"]:
+            errors.append(f"TERM after PROMOTED=true expected rc=143 and trace=['CLEAR'], got rc={p3.returncode}, trace={tr3}")
+
+        # 2c2 (astra-R5-P2-6): Clear failure after PROMOTED=true prints ERROR and exits non-zero without rolling back
+        cand3b = td_path / "rel-cand3b"
+        cand3b.mkdir()
+        trace3b = td_path / "trace3b.txt"
+        s3b = td_path / "post_promote_clear_fail.sh"
+        s3b.write_text(
+            f"""#!/usr/bin/env bash
+set -euo pipefail
+source "{runtime_sh}"
+CANDIDATE_DIR="{cand3b}"
+DEPLOY_LOG_FILE="{td_path / 'deploy3b.log'}"
+PROMOTED=true
+ROLLOUT_STARTED=true
+ROLLBACK_ATTEMPTED=false
+ROLLBACK_SUCCEEDED=false
+do_rollback() {{
+  echo "ROLLBACK" >> "{trace3b}"
+  return 0
+}}
+handle_failed_candidate_hook() {{
+  echo "HANDLE:$1:$2" >> "{trace3b}"
+}}
+clear_deploy_in_progress() {{
+  echo "CLEAR_FAIL" >> "{trace3b}"
+  return 5
+}}
+init_deploy_traps
+exit 0
+""",
+            encoding="utf-8",
+        )
+        p3b = subprocess.run(["bash", str(s3b)], cwd=ROOT, env=base_env, capture_output=True, text=True)
+        tr3b = trace3b.read_text(encoding="utf-8").splitlines() if trace3b.is_file() else []
+        if p3b.returncode != 5 or tr3b != ["CLEAR_FAIL"] or "ERROR:" not in p3b.stderr:
+            errors.append(
+                f"astra-R5-P2-6: clear failure after PROMOTED=true expected rc=5, trace=['CLEAR_FAIL'], ERROR stderr; "
+                f"got rc={p3b.returncode}, trace={tr3b}, stderr={p3b.stderr!r}"
+            )
 
         # 2d (opus-R8-1): TERM during promotion when reconcile hook reports promoted -> NO rollback, NO handle-failure, CLEAR runs, exit 143
         cand4 = td_path / "rel-cand4"
@@ -1887,6 +2289,85 @@ kill -TERM $$
         if p10.returncode != 143 or tr10 != ["RECONCILE", "CLEAR"]:
             errors.append(f"TERM with unwritable DEPLOY_LOG_FILE (PROMOTION_STARTED=true, promoted) unexpected result: rc={p10.returncode}, trace={tr10}")
 
+        # 5 (astra-R5-P1-1): DEBUG trap signal-window regression test inside attempt_rollback_once (Bash 3.2 compatible).
+        # Sends TERM right before: (a) 1st state assignment, (b) 2nd state assignment (between the two assignments),
+        # and (c) redirect_deploy_output_to_log. Every position MUST call do_rollback EXACTLY ONCE and exit 143.
+        for pos in ("before_first_assign", "between_assigns", "before_redirect"):
+            cand_p = td_path / f"rel-cand-sig-{pos}"
+            cand_p.mkdir()
+            trace_p = td_path / f"trace-sig-{pos}.txt"
+            log_p = td_path / f"deploy-sig-{pos}.log"
+            sp = td_path / f"sig_window_{pos}.sh"
+            sp.write_text(
+                f"""#!/usr/bin/env bash
+set -euo pipefail
+set -o functrace
+source "{runtime_sh}"
+CANDIDATE_DIR="{cand_p}"
+DEPLOY_LOG_FILE="{log_p}"
+PROMOTED=false
+PROMOTION_STARTED=false
+ROLLOUT_STARTED=true
+ROLLBACK_ATTEMPTED=false
+ROLLBACK_SUCCEEDED=false
+do_rollback() {{
+  echo "ROLLBACK" >> "{trace_p}"
+  return 0
+}}
+handle_failed_candidate_hook() {{
+  echo "HANDLE:$1:$2" >> "{trace_p}"
+}}
+clear_deploy_in_progress() {{
+  echo "CLEAR" >> "{trace_p}"
+}}
+TARGET_POS="{pos}"
+ASSIGN_SEEN=0
+TERM_INJECTED=false
+on_debug_step() {{
+  if [[ "$TERM_INJECTED" == "true" ]]; then
+    return 0
+  fi
+  if [[ "${{FUNCNAME[1]:-}}" != "attempt_rollback_once" ]]; then
+    return 0
+  fi
+  case "$BASH_COMMAND" in
+    ROLLBACK_IN_PROGRESS=true|ROLLBACK_ATTEMPTED=true)
+      ASSIGN_SEEN=$(( ASSIGN_SEEN + 1 ))
+      if [[ "$TARGET_POS" == "before_first_assign" && "$ASSIGN_SEEN" == "1" ]]; then
+        TERM_INJECTED=true
+        echo "INJECTED:before_first_assign" >> "{trace_p}"
+        kill -TERM $$
+      elif [[ "$TARGET_POS" == "between_assigns" && "$ASSIGN_SEEN" == "2" ]]; then
+        TERM_INJECTED=true
+        echo "INJECTED:between_assigns" >> "{trace_p}"
+        kill -TERM $$
+      fi
+      ;;
+    redirect_deploy_output_to_log*)
+      if [[ "$TARGET_POS" == "before_redirect" ]]; then
+        TERM_INJECTED=true
+        echo "INJECTED:before_redirect" >> "{trace_p}"
+        kill -TERM $$
+      fi
+      ;;
+  esac
+}}
+init_deploy_traps
+trap 'on_debug_step' DEBUG
+attempt_rollback_once || true
+exit 1
+""",
+                encoding="utf-8",
+            )
+            pp = subprocess.run(["bash", str(sp)], cwd=ROOT, env=base_env, capture_output=True, text=True)
+            trp = trace_p.read_text(encoding="utf-8").splitlines() if trace_p.is_file() else []
+            rb_cnt = trp.count("ROLLBACK")
+            if pp.returncode != 143 or rb_cnt != 1 or f"INJECTED:{pos}" not in trp or "HANDLE:true:true" not in trp or "CLEAR" not in trp:
+                errors.append(
+                    f"astra-R5-P1-1 ({pos}): expected rc=143, 1 ROLLBACK, INJECTED, HANDLE:true:true, CLEAR; "
+                    f"got rc={pp.returncode}, trace={trp}, stderr={pp.stderr!r}"
+                )
+
     return errors
 
 
@@ -1896,21 +2377,47 @@ def check_pre_deploy_backup_verifier_tests() -> list[str]:
     vb = _load_module("verify_backup_artifact", ROOT / "scripts/backup/verify_backup_artifact.py")
     import hashlib
 
-    def make_bundle(bdir: Path, *, run_id: str = "pre-0123456789abcdef", db: str = "large_lunch_staging"):
-        arch_name = "pre-20261225T000000Z-a1b2c3d4.sql.gz.cms"
+    def make_bundle(
+        bdir: Path,
+        *,
+        run_id: str = "pre-0123456789abcdef",
+        db: str = "large_lunch_staging",
+        arch_name: str = "pre-20261225T000000Z-a1b2c3d4.sql.gz.cms",
+        empty_db_mode: bool = False,
+    ):
         arch = bdir / arch_name
         data = b"encrypted-backup-payload-bytes"
         arch.write_bytes(data)
         digest = hashlib.sha256(data).hexdigest()
         (bdir / f"{arch_name}.sha256").write_text(f"{digest}  {arch_name}\n", encoding="utf-8")
-        meta = {
-            "manifest_version": 2,
-            "archive": arch_name,
-            "sha256": digest,
-            "database": db,
-            "run_id": run_id,
-            "empty_db_mode": False,
-        }
+        if empty_db_mode:
+            meta = {
+                "manifest_version": 2,
+                "archive": arch_name,
+                "sha256": digest,
+                "database": db,
+                "run_id": run_id,
+                "empty_db_mode": True,
+                "catalog_snapshot_consistent": False,
+            }
+        else:
+            meta = {
+                "manifest_version": 2,
+                "archive": arch_name,
+                "sha256": digest,
+                "database": db,
+                "run_id": run_id,
+                "empty_db_mode": False,
+                "flyway_version": "12",
+                "tables": 53,
+                "catalog_snapshot_consistent": True,
+                "active_release_id": None,
+                "catalog_revision": 1,
+                "active_release": None,
+                "source_policy_digest": "a" * 64,
+                "stable_counts": {"catalog_venue": 0, "catalog_offer": 0, "source_policy": 0},
+                "observed_counts": {"users": 0, "auth_session": 0, "ai_request": 0},
+            }
         (bdir / f"{arch_name}.meta.json").write_text(json.dumps(meta) + "\n", encoding="utf-8")
         st = bdir / "latest-pre-success.json"
         st.write_text(
@@ -1991,6 +2498,39 @@ def check_pre_deploy_backup_verifier_tests() -> list[str]:
         (bdir / f"{arch.name}.meta.json").unlink()
         expect_fail("missing manifest file")
 
+        # astra-R5-P3-1: Wrong archive category prefix (mysql-* instead of pre-*) must be rejected
+        arch, st = make_bundle(bdir, arch_name="mysql-20261225T000000Z-a1b2c3d4.sql.gz.cms")
+        expect_fail("wrong archive prefix mysql-* for pre", expected_substrings=("Invalid archive filename",))
+
+        # astra-R5-P3-1: Truncated 4-field manifest (missing manifest_version / v2 fields) must be rejected
+        arch, st = make_bundle(bdir)
+        mp = bdir / f"{arch.name}.meta.json"
+        m_full = json.loads(mp.read_text(encoding="utf-8"))
+        mp.write_text(
+            json.dumps({k: m_full[k] for k in ("archive", "sha256", "run_id", "database")}) + "\n",
+            encoding="utf-8",
+        )
+        expect_fail("4-field manifest without manifest_version", expected_substrings=("manifest_version=2",))
+
+        # astra-R5-P3-1: v2 manifest missing required field (source_policy_digest) must be rejected
+        arch, st = make_bundle(bdir)
+        mp = bdir / f"{arch.name}.meta.json"
+        m_trunc = json.loads(mp.read_text(encoding="utf-8"))
+        m_trunc.pop("source_policy_digest")
+        mp.write_text(json.dumps(m_trunc) + "\n", encoding="utf-8")
+        expect_fail("truncated v2 manifest missing source_policy_digest", expected_substrings=("missing required field",))
+
+        # astra-R5-P3-1: Valid empty_db_mode=true v2 manifest is accepted, but catalog_snapshot_consistent=true is rejected
+        arch, st = make_bundle(bdir, empty_db_mode=True)
+        res_empty = vb.verify_pre_deploy_backup(bdir, st, "pre-0123456789abcdef", "large_lunch_staging")
+        if res_empty["archive"] != arch.name:
+            errors.append(f"astra-R5-P3-1: valid empty_db_mode v2 manifest rejected or unexpected: {res_empty}")
+        mp = bdir / f"{arch.name}.meta.json"
+        m_bad_empty = json.loads(mp.read_text(encoding="utf-8"))
+        m_bad_empty["catalog_snapshot_consistent"] = True
+        mp.write_text(json.dumps(m_bad_empty) + "\n", encoding="utf-8")
+        expect_fail("empty_db_mode=true with consistent=true", expected_substrings=("catalog_snapshot_consistent=false",))
+
     return errors
 
 
@@ -2067,6 +2607,222 @@ def check_no_chained_shell_assertions() -> list[str]:
     return errors
 
 
+
+def check_restore_manifest_tests() -> list[str]:
+    """Unit & static tests for scripts/backup/verify_restore_manifest.py and restore-drill.sh (astra-R5-P2-7, P2-8, P3-3)."""
+    errors: list[str] = []
+    vrm = _load_module("verify_restore_manifest", ROOT / "scripts/backup/verify_restore_manifest.py")
+    rd_text = (ROOT / "scripts/backup/restore-drill.sh").read_text(encoding="utf-8")
+
+    # astra-R5-P3-3: Direct mode usage example must include --ci-test-mode
+    if "--ci-test-mode --verify-existing-db" not in rd_text:
+        errors.append("astra-R5-P3-3: restore-drill.sh Usage example for direct mode is missing --ci-test-mode")
+
+    # astra-R5-P2-8 static check: restore-drill.sh rejects --expected-source-db when manifest is absent and delegates to verify_restore_manifest.py
+    if "verify_restore_manifest.py" not in rd_text:
+        errors.append("astra-R5-P2-8: restore-drill.sh does not delegate manifest verification to verify_restore_manifest.py")
+    if 'EXPECTED_SOURCE_DB" && "$META_VERIFIED" != "true"' not in rd_text:
+        errors.append("astra-R5-P2-8: restore-drill.sh missing final META_VERIFIED guard for --expected-source-db")
+
+    # astra-R5-P2-7 static check: all three scripts capture compgen -e and check CI_TEST_MODE at test branch entries
+    for rel in ("scripts/backup/backup-mysql.sh", "scripts/backup/restore-drill.sh", "deploy/init-db-users.sh"):
+        txt = (ROOT / rel).read_text(encoding="utf-8")
+        if '< <(compgen -e)' in txt:
+            errors.append(f"astra-R5-P2-7: {rel} still uses unchecked process substitution < <(compgen -e)")
+        if 'if ! _exported_vars="$(compgen -e)"; then' not in txt:
+            errors.append(f"astra-R5-P2-7: {rel} must capture compgen -e and exit 2 on failure")
+
+    # Negative Case 1 (astra-R5-P2-8): --expected-source-db + --allow-legacy-no-meta + missing manifest -> MUST fail
+    try:
+        vrm.validate_restore_preconditions(
+            has_meta=False,
+            expected_source_db="large_lunch_staging",
+            require_consistent_snapshot=False,
+            allow_legacy_no_meta=True,
+            direct_mode=False,
+        )
+        errors.append("astra-R5-P2-8: --expected-source-db with --allow-legacy-no-meta and no manifest was allowed")
+    except vrm.RestoreManifestError as exc:
+        if "--expected-source-db" not in str(exc):
+            errors.append(f"astra-R5-P2-8: unexpected precondition error: {exc}")
+
+    valid_sha = "a" * 64
+    valid_digest = "b" * 64
+    arch_name = "mysql-20261225T000000Z-a1b2c3d4.sql.gz.cms"
+
+    def run_vrm(meta_obj: dict, *, req_consistent: bool = False, allow_legacy: bool = True, expected_db: str = ""):
+        with tempfile.TemporaryDirectory() as td:
+            mp = Path(td) / f"{arch_name}.meta.json"
+            mp.write_text(json.dumps(meta_obj) + "\n", encoding="utf-8")
+            return vrm.verify_restore_manifest(
+                mp,
+                actual_sha=valid_sha,
+                base_name=arch_name,
+                flyway_ver="12",
+                table_count=53,
+                catalog_rev=1,
+                venues=0,
+                offers=0,
+                policies=0,
+                policy_digest=valid_digest,
+                require_consistent_snapshot=req_consistent,
+                allow_legacy_manifest=allow_legacy,
+                direct_mode=False,
+                target_db_name="large_lunch_restore_drill",
+                expected_source_db=expected_db,
+                active_rel_is_null=True,
+            )
+
+    base_v1 = {
+        "archive": arch_name,
+        "sha256": valid_sha,
+        "flyway_version": "12",
+        "tables": 53,
+        "active_release_id": None,
+        "catalog_revision": 1,
+        "counts": {"catalog_venue": 0, "catalog_offer": 0, "source_policy": 0},
+    }
+
+    # Negative Case 2 (astra-R5-P2-8): --expected-source-db + --allow-legacy-manifest + v1 missing database -> MUST fail
+    try:
+        run_vrm(dict(base_v1), req_consistent=False, allow_legacy=True, expected_db="large_lunch_staging")
+        errors.append("astra-R5-P2-8: v1 manifest missing database passed despite --expected-source-db")
+    except vrm.RestoreManifestError as exc:
+        if "database" not in str(exc):
+            errors.append(f"astra-R5-P2-8: unexpected v1 missing-database error: {exc}")
+
+    # Negative Case 3a/3b/3c/3d (astra-R5-P2-8): --require-consistent-snapshot + --allow-legacy-manifest
+    # with missing field, string "false", string "true", or boolean false -> ALL MUST fail
+    for label, val in (
+        ("missing", object()),
+        ('string "false"', "false"),
+        ('string "true"', "true"),
+        ("int 1", 1),
+        ("bool False", False),
+    ):
+        m = dict(base_v1)
+        m["database"] = "large_lunch_staging"
+        if isinstance(val, (str, int, bool)):
+            m["catalog_snapshot_consistent"] = val
+        try:
+            run_vrm(m, req_consistent=True, allow_legacy=True, expected_db="large_lunch_staging")
+            errors.append(f"astra-R5-P2-8: v1 manifest with catalog_snapshot_consistent={label} passed --require-consistent-snapshot")
+        except vrm.RestoreManifestError:
+            pass
+
+    # Positive check: v1 manifest with strict JSON boolean True + matching database succeeds
+    m_ok = dict(base_v1)
+    m_ok["database"] = "large_lunch_staging"
+    m_ok["catalog_snapshot_consistent"] = True
+    cons, mver, lvl = run_vrm(m_ok, req_consistent=True, allow_legacy=True, expected_db="large_lunch_staging")
+    if cons is not True or mver != 1 or lvl != "degraded_legacy_manifest":
+        errors.append(f"astra-R5-P2-8: valid v1 manifest returned unexpected tuple {(cons, mver, lvl)}")
+
+    return errors
+
+
+def check_health_monitor_tests() -> list[str]:
+    """Behavioral tests for scripts/ops/health-monitor.sh (astra-R5-P1-3, astra-R5-P2-10)."""
+    errors: list[str] = []
+    hm_sh = ROOT / "scripts/ops/health-monitor.sh"
+    base_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+
+    with tempfile.TemporaryDirectory() as td:
+        td_path = Path(td)
+
+        # 1. astra-R5-P1-3: Source check_deploy_state_markers and verify .last-unrecovered-failed alerts without early exit
+        stg = td_path / "stg1"
+        stg.mkdir()
+        p_clean = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f'set -euo pipefail; source "{hm_sh}"; ALERTS=(); check_deploy_state_markers "{stg}" 30; printf "%s\n" "${{ALERTS[@]:-}}"',
+            ],
+            cwd=ROOT,
+            env=base_env,
+            capture_output=True,
+            text=True,
+        )
+        if p_clean.returncode != 0 or p_clean.stdout.strip() != "":
+            errors.append(f"astra-R5-P1-3: clean staging dir emitted unexpected alerts: rc={p_clean.returncode}, out={p_clean.stdout!r}")
+
+        (stg / ".last-unrecovered-failed").write_text("rel-20261225T000001Z.111\n", encoding="utf-8")
+        (stg / ".promotion-recovery-needed").write_text("{}", encoding="utf-8")
+        p_unrec = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f'set -euo pipefail; source "{hm_sh}"; ALERTS=(); check_deploy_state_markers "{stg}" 30; printf "%s\n" "${{ALERTS[@]:-}}"',
+            ],
+            cwd=ROOT,
+            env=base_env,
+            capture_output=True,
+            text=True,
+        )
+        alerts_1 = [ln.strip() for ln in p_unrec.stdout.splitlines() if ln.strip()]
+        if p_unrec.returncode != 0 or "unrecovered_failed_release:rel-20261225T000001Z.111" not in alerts_1 or "promotion_recovery_needed" not in alerts_1:
+            errors.append(f"astra-R5-P1-3: check_deploy_state_markers failed to alert unrecovered release: rc={p_unrec.returncode}, alerts={alerts_1}")
+
+        # 2. astra-R5-P2-10: End-to-end behavioral test when resolve-compose AND resolve_backup_config both fail:
+        #    health-monitor.sh MUST NOT exit early, MUST emit JSON with release_pointer_invalid, backup_config_invalid,
+        #    promotion_recovery_needed, and unrecovered_failed_release:<dir>, and MUST NOT invoke docker.
+        root2 = td_path / "root2"
+        env2 = root2 / "env"
+        stg2 = root2 / "staging"
+        stub_bin = td_path / "stub-bin"
+        docker_called = td_path / "docker-was-called"
+        env2.mkdir(parents=True, mode=0o700)
+        stg2.mkdir(parents=True, mode=0o700)
+        stub_bin.mkdir(mode=0o700)
+
+        docker_stub = stub_bin / "docker"
+        docker_stub.write_text(f"#!/usr/bin/env bash\ntouch '{docker_called}'\nexit 99\n", encoding="utf-8")
+        os.chmod(docker_stub, 0o755)
+
+        # Broken current symlink -> resolve-compose fails
+        os.symlink("releases/rel-nonexistent", stg2 / "current")
+        (stg2 / ".promotion-recovery-needed").write_text("{}", encoding="utf-8")
+        (stg2 / ".last-unrecovered-failed").write_text("rel-20261225T000002Z.222\n", encoding="utf-8")
+        # Invalid relative BACKUP_DIR in backup.env -> resolve_backup_config fails
+        benv2 = env2 / "backup.env"
+        benv2.write_text("BACKUP_DIR=relative/bad-dir\n", encoding="utf-8")
+        os.chmod(benv2, 0o600)
+
+        p_hm = subprocess.run(
+            ["bash", str(hm_sh)],
+            cwd=ROOT,
+            env={
+                "PATH": f"{stub_bin}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+                "LUNCH_ROOT": str(root2),
+                "LUNCH_ENV_DIR": str(env2),
+                "ALERT_WEBHOOK_URL": "",
+            },
+            capture_output=True,
+            text=True,
+        )
+        if docker_called.exists():
+            errors.append("astra-R5-P2-10: health-monitor.sh invoked docker despite invalid compose pointer")
+        if p_hm.returncode != 1:
+            errors.append(f"astra-R5-P2-10: health-monitor.sh expected exit 1 on alerts, got {p_hm.returncode} (stderr={p_hm.stderr!r})")
+        try:
+            rep = json.loads(p_hm.stdout)
+        except Exception as exc:
+            errors.append(f"astra-R5-P2-10: health-monitor.sh did not emit valid JSON report on helper failures: {exc} (stdout={p_hm.stdout!r}, stderr={p_hm.stderr!r})")
+            rep = {}
+        rep_alerts = set(rep.get("alerts") or [])
+        expected_alerts = {
+            "release_pointer_invalid",
+            "backup_config_invalid",
+            "promotion_recovery_needed",
+            "unrecovered_failed_release:rel-20261225T000002Z.222",
+        }
+        missing_alerts = expected_alerts - rep_alerts
+        if rep.get("status") != "ALERT" or missing_alerts:
+            errors.append(f"astra-R5-P2-10: health-monitor.sh missing expected alerts {sorted(missing_alerts)} (got status={rep.get('status')!r}, alerts={sorted(rep_alerts)})")
+
+    return errors
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--live-tables-file", type=Path, default=None)
@@ -2089,6 +2845,8 @@ def main() -> int:
     checks["backup-mysql.sh config/gating/linkage tests"] = check_backup_config_precedence_tests()
     checks["staging_runtime.sh traps & test-var rejection"] = check_staging_runtime_tests()
     checks["verify_backup_artifact.py pre-deploy tests"] = check_pre_deploy_backup_verifier_tests()
+    checks["verify_restore_manifest.py & restore-drill tests"] = check_restore_manifest_tests()
+    checks["health-monitor.sh marker & helper-failure tests"] = check_health_monitor_tests()
     checks["no chained shell test assertions"] = check_no_chained_shell_assertions()
 
     failed = False
