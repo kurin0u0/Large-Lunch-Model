@@ -1734,6 +1734,87 @@ attempt_rollback_once
         if "direct-rollback-stdout" not in log8_text or "direct-rollback-stderr" not in log8_text:
             errors.append(f"Direct attempt_rollback_once did not write do_rollback output into DEPLOY_LOG_FILE: {log8_text!r}")
 
+        # 4a (opus-R8-4): Unwritable DEPLOY_LOG_FILE (parent is regular file) with PROMOTION_STARTED=false on TERM -> still rolls back, exit 143
+        blocker9 = td_path / "log-parent-file-9"
+        blocker9.write_text("not-a-dir", encoding="utf-8")
+        cand9 = td_path / "rel-cand9"
+        cand9.mkdir()
+        trace9 = td_path / "trace9.txt"
+        s9 = td_path / "unwritable_log_rollout_term.sh"
+        s9.write_text(
+            f"""#!/usr/bin/env bash
+set -euo pipefail
+source "{runtime_sh}"
+CANDIDATE_DIR="{cand9}"
+DEPLOY_LOG_FILE="{blocker9 / 'deploy.log'}"
+PROMOTED=false
+PROMOTION_STARTED=false
+ROLLOUT_STARTED=true
+ROLLBACK_ATTEMPTED=false
+ROLLBACK_SUCCEEDED=false
+do_rollback() {{
+  echo "ROLLBACK" >> "{trace9}"
+  return 0
+}}
+handle_failed_candidate_hook() {{
+  echo "HANDLE:$1:$2" >> "{trace9}"
+}}
+clear_deploy_in_progress() {{
+  echo "CLEAR" >> "{trace9}"
+}}
+init_deploy_traps
+kill -TERM $$
+""",
+            encoding="utf-8",
+        )
+        p9 = subprocess.run(["bash", str(s9)], cwd=ROOT, env=base_env, capture_output=True, text=True)
+        tr9 = trace9.read_text(encoding="utf-8").splitlines() if trace9.is_file() else []
+        if p9.returncode != 143 or tr9 != ["ROLLBACK", "HANDLE:true:true", "CLEAR"]:
+            errors.append(f"TERM with unwritable DEPLOY_LOG_FILE (PROMOTION_STARTED=false) unexpected result: rc={p9.returncode}, trace={tr9}")
+
+        # 4b (opus-R8-4): Unwritable DEPLOY_LOG_FILE with PROMOTION_STARTED=true and reconcile=promoted on TERM -> RECONCILE + CLEAR, exit 143
+        blocker10 = td_path / "log-parent-file-10"
+        blocker10.write_text("not-a-dir", encoding="utf-8")
+        cand10 = td_path / "rel-cand10"
+        cand10.mkdir()
+        trace10 = td_path / "trace10.txt"
+        s10 = td_path / "unwritable_log_promo_term.sh"
+        s10.write_text(
+            f"""#!/usr/bin/env bash
+set -euo pipefail
+source "{runtime_sh}"
+CANDIDATE_DIR="{cand10}"
+DEPLOY_LOG_FILE="{blocker10 / 'deploy.log'}"
+PROMOTED=false
+PROMOTION_STARTED=true
+ROLLOUT_STARTED=true
+ROLLBACK_ATTEMPTED=false
+ROLLBACK_SUCCEEDED=false
+run_reconcile_promotion() {{
+  echo "RECONCILE" >> "{trace10}"
+  echo "promoted"
+  return 0
+}}
+do_rollback() {{
+  echo "ROLLBACK" >> "{trace10}"
+  return 0
+}}
+handle_failed_candidate_hook() {{
+  echo "HANDLE:$1:$2" >> "{trace10}"
+}}
+clear_deploy_in_progress() {{
+  echo "CLEAR" >> "{trace10}"
+}}
+init_deploy_traps
+kill -TERM $$
+""",
+            encoding="utf-8",
+        )
+        p10 = subprocess.run(["bash", str(s10)], cwd=ROOT, env=base_env, capture_output=True, text=True)
+        tr10 = trace10.read_text(encoding="utf-8").splitlines() if trace10.is_file() else []
+        if p10.returncode != 143 or tr10 != ["RECONCILE", "CLEAR"]:
+            errors.append(f"TERM with unwritable DEPLOY_LOG_FILE (PROMOTION_STARTED=true, promoted) unexpected result: rc={p10.returncode}, trace={tr10}")
+
     return errors
 
 

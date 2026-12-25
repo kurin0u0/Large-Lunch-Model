@@ -45,8 +45,11 @@ redirect_deploy_output_to_log() {
   fi
   if [[ -n "${DEPLOY_LOG_FILE:-}" ]]; then
     mkdir -p "$(dirname "$DEPLOY_LOG_FILE")" 2>/dev/null || true
-    exec >>"$DEPLOY_LOG_FILE" 2>&1
-    DEPLOY_LOG_REDIRECTED=true
+    if exec >>"$DEPLOY_LOG_FILE" 2>&1; then
+      DEPLOY_LOG_REDIRECTED=true
+    else
+      return 1
+    fi
   fi
 }
 
@@ -58,7 +61,7 @@ attempt_rollback_once() {
   ROLLBACK_IN_PROGRESS=true
   # FIRST step before ANY rollback output: redirect stdout/stderr to host deploy log once
   # so a severed SSH session (SIGPIPE/EIO) cannot interrupt main-flow or trap rollback.
-  redirect_deploy_output_to_log
+  redirect_deploy_output_to_log || true
   if do_rollback; then
     ROLLBACK_SUCCEEDED=true
     ROLLBACK_IN_PROGRESS=false
@@ -89,6 +92,7 @@ on_deploy_exit() {
     return 0
   fi
   IN_EXIT_TRAP=true
+  set +e
   trap '' INT TERM HUP PIPE
 
   local final_rc="$orig_rc"
