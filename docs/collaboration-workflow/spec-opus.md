@@ -57,7 +57,7 @@
 
 ## 6. Owner 确认
 
-流程文档[第 11 节](../00-workflow/collaboration-process-opus.md#11-本文补充的规则)列了 10 条图里没画、为了落地补上的规则。“节点文档按需求算”由 Owner 在 2026-12-21 选定；2026-12-25 Owner 确认了全部 10 条，本节点验收完成。
+流程文档[第 11 节](../00-workflow/collaboration-process-opus.md#11-本文补充的规则)列了 10 条图里没画、为了落地补上的规则。“节点文档按需求算”由 Owner 在 2026-12-21 选定；2026-12-25 Owner 确认了全部 10 条，本节点验收完成。同一天 Owner 提出用 GitHub 自带的看板、原生 Review 和规则集落地流程，这是新需求 [#11](https://github.com/kurin0u0/Large-Lunch-Model/issues/11)，另算一个节点。
 
 ## 7. 审阅
 

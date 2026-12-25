@@ -172,11 +172,12 @@ def slug(text: str) -> str:
     return text.replace(" ", "-")
 
 
-def anchors(path: Path) -> set[str]:
+def anchors(text: str) -> set[str]:
+    """Heading anchors of a Markdown text, numbered the way GitHub numbers repeats."""
     seen: dict[str, int] = {}
     found: set[str] = set()
     in_fence = False
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in text.splitlines():
         if FENCE.match(line):
             in_fence = not in_fence
             continue
@@ -234,8 +235,8 @@ def read(path: Path, errors: list[str]) -> str | None:
     """File text, or None after recording why it could not be read."""
     try:
         return path.read_text(encoding="utf-8")
-    except OSError as exc:
-        errors.append(f"cannot read {shown(path)}: {exc.strerror or exc}")
+    except (OSError, UnicodeDecodeError) as exc:
+        errors.append(f"cannot read {shown(path)}: {getattr(exc, 'strerror', None) or exc}")
         return None
 
 
@@ -244,10 +245,24 @@ def pairs(entries: list[str | tuple[str, str]]) -> list[tuple[str, str]]:
 
 
 def check_links(files: list[Path]) -> list[str]:
-    errors = []
-    cache: dict[Path, set[str]] = {}
+    errors: list[str] = []
+    texts: dict[Path, str | None] = {}
+    known: dict[Path, set[str] | None] = {}
+
+    def text_of(path: Path) -> str | None:
+        """Read each file once, so an unreadable one is reported once."""
+        if path not in texts:
+            texts[path] = read(path, errors)
+        return texts[path]
+
+    def anchors_of(path: Path) -> set[str] | None:
+        if path not in known:
+            text = text_of(path)
+            known[path] = None if text is None else anchors(text)
+        return known[path]
+
     for md in files:
-        text = read(md, errors)
+        text = text_of(md)
         if text is None:
             continue
         for match in LINK.finditer(strip_code(text)):
@@ -262,8 +277,8 @@ def check_links(files: list[Path]) -> list[str]:
                 errors.append(f"missing file: {where}")
                 continue
             if anchor and dest.suffix == ".md":
-                known = cache.setdefault(dest, anchors(dest))
-                if anchor.lower() not in known:
+                found = anchors_of(dest)
+                if found is not None and anchor.lower() not in found:
                     errors.append(f"missing anchor: {where}")
     return errors
 
@@ -396,17 +411,25 @@ def check_templates(skip_yaml: bool) -> list[str]:
     except ImportError:
         return errors + ["PyYAML is not installed: pip install pyyaml, or pass --skip-yaml"]
 
-    def load(name: str) -> tuple[object, str | None]:
+    def load(name: str) -> tuple[bool, object]:
+        """(True, YAML) once read and parsed; (False, None) after recording why not."""
+        text = read(ROOT / name, errors)
+        if text is None:
+            return False, None
         try:
-            return yaml.safe_load((ROOT / name).read_text(encoding="utf-8")), None
-        except (OSError, yaml.YAMLError) as exc:
-            return None, f"{name}: cannot read or parse: {str(exc).splitlines()[0]}"
+            return True, yaml.safe_load(text)
+        except yaml.YAMLError as exc:
+            first = next(iter(str(exc).splitlines()), type(exc).__name__)
+            errors.append(f"{name}: cannot parse: {first}")
+            return False, None
 
-    config, error = load(ISSUE_CONFIG)
-    errors += [error] if error else check_config(ISSUE_CONFIG, config)
+    loaded, config = load(ISSUE_CONFIG)
+    if loaded:
+        errors += check_config(ISSUE_CONFIG, config)
     for name, (title, ids) in ISSUE_FORMS.items():
-        form, error = load(name)
-        errors += [error] if error else check_form(name, form, title, ids)
+        loaded, form = load(name)
+        if loaded:
+            errors += check_form(name, form, title, ids)
     return errors
 
 
