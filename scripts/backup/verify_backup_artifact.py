@@ -98,7 +98,7 @@ def _validate_manifest_v2_structure(meta_doc: dict, meta_path: Path) -> None:
         raise BackupVerificationError(
             f"Manifest '{meta_path}' v2 catalog_revision must be an integer"
         )
-    if not isinstance(meta_doc["source_policy_digest"], str) or not SHA256_LOWER_RE.match(
+    if not isinstance(meta_doc["source_policy_digest"], str) or not SHA256_LOWER_RE.fullmatch(
         meta_doc["source_policy_digest"]
     ):
         raise BackupVerificationError(
@@ -178,11 +178,11 @@ def verify_pre_deploy_backup(
     *,
     expected_prefix: str = "pre",
 ) -> dict[str, str]:
-    if not PREFIX_RE.match(expected_prefix):
+    if not PREFIX_RE.fullmatch(expected_prefix):
         raise BackupVerificationError(f"Invalid expected_prefix format: {expected_prefix!r}")
-    if not RUN_ID_RE.match(expected_run_id):
+    if not RUN_ID_RE.fullmatch(expected_run_id):
         raise BackupVerificationError(f"Invalid expected_run_id format: {expected_run_id!r}")
-    if not DB_IDENT_RE.match(expected_db):
+    if not DB_IDENT_RE.fullmatch(expected_db):
         raise BackupVerificationError(f"Invalid expected_db identifier: {expected_db!r}")
     if not status_file.is_file():
         raise BackupVerificationError(f"Missing pre-deploy backup success status file: '{status_file}'")
@@ -208,7 +208,7 @@ def verify_pre_deploy_backup(
 
     archive_name = status_doc.get("archive")
     archive_re = re.compile(rf"^{re.escape(expected_prefix)}-\d{{8}}T\d{{6}}Z-[0-9a-f]{{8}}\.sql\.gz\.(age|cms)$")
-    if not isinstance(archive_name, str) or not archive_re.match(archive_name):
+    if not isinstance(archive_name, str) or not archive_re.fullmatch(archive_name):
         raise BackupVerificationError(
             f"Invalid archive filename for prefix {expected_prefix!r} in status file: {archive_name!r}"
         )
@@ -226,7 +226,7 @@ def verify_pre_deploy_backup(
     sha_lines = [ln for ln in sha_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
     if len(sha_lines) != 1:
         raise BackupVerificationError(f"Checksum file '{sha_path}' must contain exactly 1 entry (found {len(sha_lines)})")
-    m = SHA256_LINE_RE.match(sha_lines[0])
+    m = SHA256_LINE_RE.fullmatch(sha_lines[0])
     if not m:
         raise BackupVerificationError(f"Malformed checksum line in '{sha_path}'")
     listed_sha, listed_name = m.group(1).lower(), m.group(2)
@@ -258,7 +258,7 @@ def verify_pre_deploy_backup(
             f"Manifest '{meta_path}' archive mismatch (expected {archive_name!r}, got {meta_doc.get('archive')!r})"
         )
     meta_sha = meta_doc.get("sha256")
-    if not isinstance(meta_sha, str) or not SHA256_HEX_RE.match(meta_sha) or meta_sha.lower() != actual_sha:
+    if not isinstance(meta_sha, str) or not SHA256_HEX_RE.fullmatch(meta_sha) or meta_sha.lower() != actual_sha:
         raise BackupVerificationError(
             f"Manifest '{meta_path}' sha256 does not match computed archive digest {actual_sha}"
         )

@@ -284,12 +284,118 @@ def mark_deploy_in_progress(
     return marker_path
 
 
+def _parse_in_progress_marker(staging_dir: Path) -> dict | None:
+    """Strictly parse and validate `.deploy-in-progress` (astra-R6-P1-1, astra-R6-P2-1, P2-2).
+
+    Returns None when the marker does not exist. Raises ReleaseError on unreadable file,
+    non-object JSON, invalid candidate name, partial `prior_*` fields, or invalid `prior_*` target.
+    Legacy markers lacking both `prior_current` and `prior_previous` are accepted with
+    `has_prior_fields=False`.
+    """
+    in_prog = staging_dir / IN_PROGRESS_MARKER
+    if not os.path.lexists(in_prog):
+        return None
+    try:
+        doc = json.loads(in_prog.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise ReleaseError(f"Unreadable or malformed {IN_PROGRESS_MARKER}: {exc}") from None
+    if not isinstance(doc, dict):
+        raise ReleaseError(f"Malformed {IN_PROGRESS_MARKER} (expected JSON object)")
+
+    cand_name = doc.get("candidate")
+    if (
+        not isinstance(cand_name, str)
+        or not cand_name.startswith("rel-")
+        or "/" in cand_name
+        or ".." in cand_name
+    ):
+        raise ReleaseError(f"Invalid candidate '{cand_name!r}' in {IN_PROGRESS_MARKER}")
+    releases_root = (staging_dir / "releases").resolve()
+    cand_resolved = (releases_root / cand_name).resolve()
+    if cand_resolved.parent != releases_root:
+        raise ReleaseError(f"In-progress candidate '{cand_name}' escapes '{releases_root}'")
+
+    has_pc = "prior_current" in doc
+    has_pp = "prior_previous" in doc
+    if has_pc != has_pp:
+        raise ReleaseError(
+            f"Incomplete prior link fields in {IN_PROGRESS_MARKER}: both 'prior_current' and 'prior_previous' must be present together"
+        )
+
+    prior_current: str | None = None
+    prior_previous: str | None = None
+    if has_pc and has_pp:
+        for field_name in ("prior_current", "prior_previous"):
+            val = doc[field_name]
+            if val is not None:
+                if not isinstance(val, str):
+                    raise ReleaseError(f"Invalid {field_name} in {IN_PROGRESS_MARKER}: {val!r}")
+                dname = _extract_release_dir_name(staging_dir, val)
+                if not dname or not dname.startswith("rel-"):
+                    raise ReleaseError(f"Invalid {field_name} target in {IN_PROGRESS_MARKER}: {val!r}")
+        prior_current = doc["prior_current"]
+        prior_previous = doc["prior_previous"]
+
+    return {
+        "candidate": cand_name,
+        "cand_resolved": cand_resolved,
+        "has_prior_fields": bool(has_pc and has_pp),
+        "prior_current": prior_current,
+        "prior_previous": prior_previous,
+        "started_at": str(doc.get("started_at") or "unknown"),
+    }
+
+
+def _write_and_verify_unrecovered_pointer(
+    staging_dir: Path,
+    cand_name: str,
+    *,
+    replace_fn: Callable[[Path, Path], None] = os.replace,
+) -> None:
+    """Atomically write `.last-unrecovered-failed` and re-read to verify exact persistence (astra-R6-P1-1)."""
+    unrec_path = staging_dir / UNRECOVERED_POINTER
+    unrec_tmp = staging_dir / f".unrecovered.tmp.{secrets.token_hex(4)}"
+    try:
+        unrec_tmp.write_text(cand_name + "\n", encoding="utf-8")
+        os.chmod(unrec_tmp, 0o600)
+        replace_fn(unrec_tmp, unrec_path)
+    except Exception as exc:
+        if os.path.lexists(unrec_tmp):
+            try:
+                unrec_tmp.unlink()
+            except OSError:
+                pass
+        raise ReleaseError(f"Failed to persist {UNRECOVERED_POINTER} for '{cand_name}': {exc}") from None
+
+    try:
+        actual = unrec_path.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise ReleaseError(f"Failed to verify {UNRECOVERED_POINTER} for '{cand_name}': {exc}") from None
+    if actual != cand_name:
+        raise ReleaseError(
+            f"Verification mismatch for {UNRECOVERED_POINTER} (expected={cand_name!r}, actual={actual!r})"
+        )
+
+
 def clear_deploy_in_progress(staging_dir: Path, candidate_dir: Path | None = None) -> None:
+    expected_name: str | None = None
+    if candidate_dir is not None:
+        releases_root = (staging_dir / "releases").resolve()
+        cand_resolved = candidate_dir.resolve()
+        cname = cand_resolved.name
+        if cand_resolved.parent != releases_root or not (
+            cname.startswith("rel-") or cname.startswith("failed-rel-")
+        ):
+            raise ReleaseError(
+                f"Refusing clear-in-progress candidate '{cand_resolved}' "
+                f"(must be a direct 'rel-*' or 'failed-rel-*' child of '{releases_root}')"
+            )
+        expected_name = cname[len("failed-"):] if cname.startswith("failed-rel-") else cname
+
     marker_path = staging_dir / IN_PROGRESS_MARKER
     if not marker_path.exists():
         return
-    if candidate_dir is not None:
-        expected_name = candidate_dir.resolve().name
+    if expected_name is not None:
         try:
             doc = json.loads(marker_path.read_text(encoding="utf-8"))
         except Exception as exc:
@@ -317,6 +423,42 @@ def _reconcile_links_from_prior(
     """Repair mismatched current/previous links against expected pre- or post-promotion targets."""
     current_link = staging_dir / "current"
     previous_link = staging_dir / "previous"
+    releases_root = (staging_dir / "releases").resolve()
+
+    # Validate repair targets exist and are valid release dirs BEFORE mutating symlinks (astra-R6-P2-1/P2-2).
+    pre_errors: list[str] = []
+    for slot_name, target in (("current", expected_current), ("previous", expected_previous)):
+        if target is not None:
+            dname = _extract_release_dir_name(staging_dir, target)
+            if not dname:
+                pre_errors.append(f"invalid {slot_name} target {target!r}")
+            else:
+                try:
+                    validate_release_dir(releases_root / dname)
+                except ReleaseError as exc:
+                    pre_errors.append(f"target for {slot_name} invalid ({exc})")
+
+    if pre_errors:
+        protected_names = [cand_name] if cand_name else []
+        for target in (
+            expected_current,
+            expected_previous,
+            _readlink_or_none(current_link),
+            _readlink_or_none(previous_link),
+        ):
+            dname = _extract_release_dir_name(staging_dir, target)
+            if dname:
+                protected_names.append(dname)
+        _write_promotion_recovery_marker(
+            staging_dir,
+            reason="; ".join(pre_errors),
+            protected_dirs=protected_names,
+        )
+        raise PromotionRecoveryError(
+            f"Preflight refused to repair links because target directory is missing/invalid ({'; '.join(pre_errors)}). "
+            f"Manual repair required; affected directories protected via {PROMOTION_RECOVERY_MARKER}."
+        )
+
     write_warnings: list[str] = []
 
     if not _link_matches_expected(staging_dir, current_link, expected_current):
@@ -385,8 +527,9 @@ def preflight_check_links(
     staging_dir: Path,
     *,
     symlink_fn: Callable[[str, Path], None] | None = None,
+    replace_fn: Callable[[Path, Path], None] = os.replace,
 ) -> Path | None:
-    """Validate `current` and `previous`, check recovery markers, and clean up stale `.deploy-in-progress`."""
+    """Validate `current` and `previous`, check recovery markers, and safely reconcile stale `.deploy-in-progress`."""
     do_symlink = symlink_fn or atomic_symlink
     recovery_marker = staging_dir / PROMOTION_RECOVERY_MARKER
     if recovery_marker.exists():
@@ -404,48 +547,39 @@ def preflight_check_links(
             )
 
     in_prog = staging_dir / IN_PROGRESS_MARKER
-    if in_prog.exists():
-        cand_name = ""
-        started_at = "unknown"
-        doc: dict | None = None
+    if os.path.lexists(in_prog):
+        # Strictly validate marker BEFORE mutating any symlink or deleting the marker (astra-R6-P1-1, P2-1).
         try:
-            parsed = json.loads(in_prog.read_text(encoding="utf-8"))
-            if isinstance(parsed, dict):
-                doc = parsed
-                cand_name = str(doc.get("candidate") or "")
-                started_at = str(doc.get("started_at") or "unknown")
-        except Exception:
-            pass
+            info = _parse_in_progress_marker(staging_dir)
+            assert info is not None
+        except ReleaseError as exc:
+            protected_names: list[str] = []
+            for cur_raw in (_readlink_or_none(staging_dir / "current"), _readlink_or_none(staging_dir / "previous")):
+                dname = _extract_release_dir_name(staging_dir, cur_raw)
+                if dname:
+                    protected_names.append(dname)
+            try:
+                _write_promotion_recovery_marker(
+                    staging_dir,
+                    reason=str(exc),
+                    protected_dirs=protected_names,
+                )
+            except OSError:
+                pass
+            raise PromotionRecoveryError(
+                f"Refusing deploy due to invalid/unreadable {IN_PROGRESS_MARKER} ({exc}); "
+                "symlinks and marker preserved for manual inspection."
+            ) from None
 
-        is_promoted = (
-            current_target is not None
-            and bool(cand_name)
-            and cand_name.startswith("rel-")
-            and "/" not in cand_name
-            and ".." not in cand_name
-            and current_target.name == cand_name
-        )
+        cand_name = info["candidate"]
+        cand_resolved = info["cand_resolved"]
+        started_at = info["started_at"]
+        is_promoted = current_target is not None and current_target.name == cand_name
 
-        # When new prior_current/prior_previous fields are present, verify/repair both links (astra-R5-P2-2).
-        if doc is not None and "prior_current" in doc and "prior_previous" in doc:
-            prior_current = doc["prior_current"]
-            prior_previous = doc["prior_previous"]
-            for field_name, val in (("prior_current", prior_current), ("prior_previous", prior_previous)):
-                if val is not None and (not isinstance(val, str) or not _extract_release_dir_name(staging_dir, val)):
-                    protected_names = [cand_name] if cand_name else []
-                    for cur_raw in (_readlink_or_none(staging_dir / "current"), _readlink_or_none(staging_dir / "previous")):
-                        dname = _extract_release_dir_name(staging_dir, cur_raw)
-                        if dname:
-                            protected_names.append(dname)
-                    _write_promotion_recovery_marker(
-                        staging_dir,
-                        reason=f"invalid {field_name} in {IN_PROGRESS_MARKER}: {val!r}",
-                        protected_dirs=protected_names,
-                    )
-                    raise PromotionRecoveryError(
-                        f"Stale {IN_PROGRESS_MARKER} has invalid {field_name} ({val!r}); manual repair required."
-                    )
-
+        # When new prior_current/prior_previous fields are present, verify/repair both links (astra-R5-P2-2, astra-R6-P2-1).
+        if info["has_prior_fields"]:
+            prior_current = info["prior_current"]
+            prior_previous = info["prior_previous"]
             if is_promoted:
                 expected_cur = _readlink_or_none(staging_dir / "current")
                 expected_prev = prior_current
@@ -471,36 +605,44 @@ def preflight_check_links(
                 "candidate is already active at 'current', clearing stale marker after verifying links.",
                 file=sys.stderr,
             )
+            in_prog.unlink()
         else:
+            # Ensure in-place candidate has BOTH .failed-release and verified .last-unrecovered-failed
+            # BEFORE removing .deploy-in-progress (astra-R6-P1-1).
             marked_unrecovered = False
-            if cand_name and cand_name.startswith("rel-") and "/" not in cand_name and ".." not in cand_name:
-                cand_path = staging_dir / "releases" / cand_name
-                if cand_path.is_dir():
-                    cand_resolved = cand_path.resolve()
-                    releases_root = (staging_dir / "releases").resolve()
-                    is_current = current_target is not None and cand_resolved == current_target.resolve()
-                    if cand_resolved.parent == releases_root and not is_current:
-                        handle_failed_candidate(
+            if cand_resolved.is_dir():
+                is_current = current_target is not None and cand_resolved == current_target.resolve()
+                if not is_current:
+                    handle_failed_candidate(
+                        staging_dir,
+                        cand_resolved,
+                        rollout_started=True,
+                        rollback_succeeded=False,
+                        replace_fn=replace_fn,
+                    )
+                    if cand_resolved.is_dir():
+                        if not (cand_resolved / FAILED_MARKER).exists():
+                            _write_failed_marker(cand_resolved, "unrecovered_failure")
+                        _write_and_verify_unrecovered_pointer(
                             staging_dir,
-                            cand_resolved,
-                            rollout_started=True,
-                            rollback_succeeded=False,
+                            cand_resolved.name,
+                            replace_fn=replace_fn,
                         )
                         marked_unrecovered = True
             if marked_unrecovered:
                 print(
                     f"WARNING: Found stale {IN_PROGRESS_MARKER} marker (candidate={cand_name}, started_at={started_at}); "
-                    f"previous candidate may still be running and has been recorded in {UNRECOVERED_POINTER} "
-                    "(it will remain flagged until a newer release promotion succeeds).",
+                    f"previous candidate may still be running, marked in place with {FAILED_MARKER} and verified in "
+                    f"{UNRECOVERED_POINTER} (it will remain flagged until a newer release promotion succeeds).",
                     file=sys.stderr,
                 )
             else:
                 print(
-                    f"WARNING: Found stale {IN_PROGRESS_MARKER} marker (candidate={cand_name or 'unknown'}, started_at={started_at}); "
-                    "previous deployment may have been interrupted before completion and prior candidate containers may still be running.",
+                    f"WARNING: Found stale {IN_PROGRESS_MARKER} marker (candidate={cand_name}, started_at={started_at}); "
+                    "candidate directory is absent on disk, clearing stale marker.",
                     file=sys.stderr,
                 )
-        in_prog.unlink()
+            in_prog.unlink()
 
     return current_target
 
@@ -743,29 +885,19 @@ def _write_failed_marker(dir_path: Path, status: str) -> None:
     _write_json_atomic(dir_path / FAILED_MARKER, payload)
 
 
-def _in_progress_candidate_path(staging_dir: Path) -> Path | None:
-    in_prog = staging_dir / IN_PROGRESS_MARKER
-    if not os.path.lexists(in_prog):
-        return None
-    try:
-        doc = json.loads(in_prog.read_text(encoding="utf-8"))
-    except Exception as exc:
-        raise ReleaseError(f"Unreadable or malformed {IN_PROGRESS_MARKER}; refusing destructive prune: {exc}") from None
-    if not isinstance(doc, dict):
-        raise ReleaseError(f"Malformed {IN_PROGRESS_MARKER} (expected JSON object); refusing destructive prune")
-    cand_name = doc.get("candidate")
-    if (
-        not isinstance(cand_name, str)
-        or not cand_name.startswith("rel-")
-        or "/" in cand_name
-        or ".." in cand_name
-    ):
-        raise ReleaseError(f"Invalid candidate '{cand_name!r}' in {IN_PROGRESS_MARKER}; refusing destructive prune")
+def _in_progress_protected_paths(staging_dir: Path) -> set[Path]:
+    """Return resolved paths protected by `.deploy-in-progress` (candidate + prior_current + prior_previous, astra-R6-P2-2)."""
+    info = _parse_in_progress_marker(staging_dir)
+    if info is None:
+        return set()
     releases_root = (staging_dir / "releases").resolve()
-    cand_resolved = (releases_root / cand_name).resolve()
-    if cand_resolved.parent != releases_root:
-        raise ReleaseError(f"In-progress candidate '{cand_name}' escapes '{releases_root}'; refusing destructive prune")
-    return cand_resolved
+    paths: set[Path] = {info["cand_resolved"]}
+    if info["has_prior_fields"]:
+        for target in (info["prior_current"], info["prior_previous"]):
+            dname = _extract_release_dir_name(staging_dir, target)
+            if dname:
+                paths.add((releases_root / dname).resolve())
+    return paths
 
 
 def _protected_paths(staging_dir: Path, *, include_in_progress: bool = False) -> set[Path]:
@@ -781,9 +913,7 @@ def _protected_paths(staging_dir: Path, *, include_in_progress: bool = False) ->
                 current_resolved = res
 
     if include_in_progress:
-        in_prog_cand = _in_progress_candidate_path(staging_dir)
-        if in_prog_cand is not None:
-            protected.add(in_prog_cand)
+        protected.update(_in_progress_protected_paths(staging_dir))
 
     unrec_file = staging_dir / UNRECOVERED_POINTER
     if unrec_file.is_file():
@@ -834,6 +964,7 @@ def handle_failed_candidate(
     *,
     rollout_started: bool,
     rollback_succeeded: bool,
+    replace_fn: Callable[[Path, Path], None] = os.replace,
 ) -> dict[str, str]:
     releases_root = (staging_dir / "releases").resolve()
     cand_resolved = candidate_dir.resolve()
@@ -867,10 +998,7 @@ def handle_failed_candidate(
     # Rollback failed or no previous release existed: running containers may still bind-mount
     # files under cand_resolved. NEVER rename or delete it; mark it in place instead.
     _write_failed_marker(cand_resolved, "unrecovered_failure")
-    unrec_tmp = staging_dir / f".unrecovered.tmp.{secrets.token_hex(4)}"
-    unrec_tmp.write_text(cand_resolved.name + "\n", encoding="utf-8")
-    os.chmod(unrec_tmp, 0o600)
-    os.replace(unrec_tmp, staging_dir / UNRECOVERED_POINTER)
+    _write_and_verify_unrecovered_pointer(staging_dir, cand_resolved.name, replace_fn=replace_fn)
     return {"action": "marked_in_place", "path": str(cand_resolved)}
 
 
@@ -926,8 +1054,8 @@ def prune_releases(
     if not releases_dir.is_dir():
         return {"removed_healthy": [], "removed_failed": []}
 
-    # Validate and include .deploy-in-progress candidate before clearing any guard or deleting (astra-R5-P2-5).
-    protected_in_progress = _in_progress_candidate_path(staging_dir)
+    # Validate and include .deploy-in-progress candidate + prior_current/prior_previous before clearing or deleting (astra-R5-P2-5, astra-R6-P2-2).
+    protected_in_progress = _in_progress_protected_paths(staging_dir)
 
     current_link = staging_dir / "current"
     current_resolved = current_link.resolve() if (os.path.lexists(current_link) and current_link.exists()) else None
@@ -943,8 +1071,7 @@ def prune_releases(
                 unrec_file.unlink()
 
     protected = _protected_paths(staging_dir, include_in_progress=True)
-    if protected_in_progress is not None:
-        protected.add(protected_in_progress)
+    protected.update(protected_in_progress)
     if promoted_release is not None and promoted_release.exists():
         protected.add(promoted_release.resolve())
 

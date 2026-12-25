@@ -39,7 +39,7 @@ def validate_restore_preconditions(
     allow_legacy_no_meta: bool = False,
     direct_mode: bool = False,
 ) -> None:
-    if expected_source_db and not DB_IDENT_RE.match(expected_source_db):
+    if expected_source_db and not DB_IDENT_RE.fullmatch(expected_source_db):
         raise RestoreManifestError(f"Invalid --expected-source-db: {expected_source_db}")
     if require_consistent_snapshot and not has_meta:
         raise RestoreManifestError(
@@ -87,12 +87,12 @@ def verify_restore_manifest(
 
     # Always validate archive and sha256 types & strict formats even in direct mode (astra-R4-P2-9).
     meta_archive = meta.get("archive")
-    if not isinstance(meta_archive, str) or not ARCHIVE_RE.match(meta_archive):
+    if not isinstance(meta_archive, str) or not ARCHIVE_RE.fullmatch(meta_archive):
         raise RestoreManifestError(
             f"Manifest archive must be a valid encrypted backup filename (got {meta_archive!r})"
         )
     meta_sha = meta.get("sha256")
-    if not isinstance(meta_sha, str) or not SHA256_RE.match(meta_sha):
+    if not isinstance(meta_sha, str) or not SHA256_RE.fullmatch(meta_sha):
         raise RestoreManifestError(f"Manifest sha256 must be a 64-char hex digest (got {meta_sha!r})")
 
     if not direct_mode:
@@ -122,7 +122,7 @@ def verify_restore_manifest(
     # When --expected-source-db is explicitly specified, legacy v1 manifests MUST also provide a valid matching `database`.
     if manifest_ver == 2 or expected_source_db or "database" in meta:
         meta_db = meta.get("database")
-        if not isinstance(meta_db, str) or not DB_IDENT_RE.match(meta_db):
+        if not isinstance(meta_db, str) or not DB_IDENT_RE.fullmatch(meta_db):
             raise RestoreManifestError(
                 f"Manifest database must be a valid MySQL schema identifier string (got {meta_db!r})"
             )
@@ -167,7 +167,7 @@ def verify_restore_manifest(
             raise RestoreManifestError("Manifest v2 tables must be a positive integer")
         if not _is_strict_int(meta["catalog_revision"]):
             raise RestoreManifestError("Manifest v2 catalog_revision must be an integer")
-        if not isinstance(meta["source_policy_digest"], str) or not SHA256_LOWER_RE.match(meta["source_policy_digest"]):
+        if not isinstance(meta["source_policy_digest"], str) or not SHA256_LOWER_RE.fullmatch(meta["source_policy_digest"]):
             raise RestoreManifestError(
                 "Manifest v2 source_policy_digest must be a 64-char lowercase hex SHA-256 digest"
             )

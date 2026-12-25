@@ -33,14 +33,16 @@ check_deploy_state_markers() {
     dep_age_min="$(python3 - "${staging_dir}/.deploy-in-progress" <<'INNER_PY' 2>/dev/null || echo "-1"
 import json, os, sys, time
 p = sys.argv[1]
-started = None
-try:
-    doc = json.loads(open(p, encoding="utf-8").read())
-    if isinstance(doc, dict) and isinstance(doc.get("started_epoch"), (int, float)):
-        started = float(doc["started_epoch"])
-except Exception:
-    pass
-if started is None:
+doc = json.loads(open(p, encoding="utf-8").read())
+if not isinstance(doc, dict):
+    sys.exit(1)
+cand = doc.get("candidate")
+if not isinstance(cand, str) or not cand.startswith("rel-") or "/" in cand or ".." in cand:
+    sys.exit(1)
+started_raw = doc.get("started_epoch")
+if isinstance(started_raw, (int, float)) and not isinstance(started_raw, bool):
+    started = float(started_raw)
+else:
     started = os.path.getmtime(p)
 print(int(max(0, (time.time() - started) // 60)))
 INNER_PY

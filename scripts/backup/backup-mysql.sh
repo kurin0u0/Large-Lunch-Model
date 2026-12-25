@@ -153,8 +153,6 @@ cleanup() {
 trap cleanup EXIT
 
 [[ -r "$ENV_FILE_TOOL" ]] || { echo "ERROR: Missing readable env parser: $ENV_FILE_TOOL" >&2; exit 2; }
-[[ -r "$FLYWAY_SQL_FILE" ]] || { echo "ERROR: Missing readable Flyway SQL file: $FLYWAY_SQL_FILE" >&2; exit 2; }
-[[ -r "$RELEASE_MANAGER" ]] || { echo "ERROR: Missing readable release manager: $RELEASE_MANAGER" >&2; exit 2; }
 [[ -r "$BACKUP_CONFIG_SH" ]] || { echo "ERROR: Missing readable backup config helper: $BACKUP_CONFIG_SH" >&2; exit 2; }
 # shellcheck source=scripts/ops/backup_config.sh
 source "$BACKUP_CONFIG_SH"
@@ -206,6 +204,8 @@ STAGE="load_config"
 # Shared precedence (process env > backup.env > defaults) + strict absolute BACKUP_DIR check (astra-R4-P2-7, P2-8, astra-R5-P2-9).
 resolve_backup_config "$ENV_FILE_TOOL" "$LUNCH_ROOT" "$LUNCH_ENV_DIR"
 STATUS_DIR="$BACKUP_DIR"
+[[ -r "$FLYWAY_SQL_FILE" ]] || { echo "ERROR: Missing readable Flyway SQL file: $FLYWAY_SQL_FILE" >&2; exit 2; }
+[[ -r "$RELEASE_MANAGER" ]] || { echo "ERROR: Missing readable release manager: $RELEASE_MANAGER" >&2; exit 2; }
 BACKUP_SKIP_R2="${BACKUP_SKIP_R2:-false}"
 BACKUP_ALLOW_ROOT_FALLBACK="${BACKUP_ALLOW_ROOT_FALLBACK:-false}"
 BACKUP_ALLOW_EMPTY_DB="${BACKUP_ALLOW_EMPTY_DB:-false}"
