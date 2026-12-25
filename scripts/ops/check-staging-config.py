@@ -462,6 +462,75 @@ def check_flyway_version_queries() -> list[str]:
     return errors
 
 
+def _check_staging_state_markers(stg_text: str) -> list[str]:
+    """Static assertions for trap state markers and hook ordering in deploy/staging.sh (opus-R8-5)."""
+    errors: list[str] = []
+    code_lines = [
+        (lineno, ln.strip())
+        for lineno, ln in enumerate(stg_text.splitlines(), start=1)
+        if ln.strip() and not ln.lstrip().startswith("#")
+    ]
+
+    # 1. ROLLOUT_STARTED=true appears exactly once, after mark-in-progress and before first candidate rollout call
+    mark_idxs = [i for i, (_, s) in enumerate(code_lines) if "mark-in-progress" in s and "RELEASE_MANAGER" in s]
+    rollout_flag_idxs = [i for i, (_, s) in enumerate(code_lines) if s == "ROLLOUT_STARTED=true"]
+    rollout_call_idxs = [i for i, (_, s) in enumerate(code_lines) if re.search(r'\brollout\s+"\$CANDIDATE_DIR"', s)]
+    if len(rollout_flag_idxs) != 1:
+        errors.append(
+            f"deploy/staging.sh must contain ROLLOUT_STARTED=true exactly once (found {len(rollout_flag_idxs)})"
+        )
+    elif len(mark_idxs) != 1 or len(rollout_call_idxs) != 1:
+        errors.append(
+            f"deploy/staging.sh missing unique mark-in-progress ({len(mark_idxs)}) or rollout call ({len(rollout_call_idxs)})"
+        )
+    else:
+        mark_i, flag_i, call_i = mark_idxs[0], rollout_flag_idxs[0], rollout_call_idxs[0]
+        if not (mark_i < flag_i < call_i):
+            errors.append(
+                f"deploy/staging.sh ROLLOUT_STARTED=true (line {code_lines[flag_i][0]}) must appear after "
+                f"mark-in-progress (line {code_lines[mark_i][0]}) and before rollout (line {code_lines[call_i][0]})"
+            )
+        elif any(re.search(r"\brollout\b", s) for _, s in code_lines[mark_i + 1 : flag_i]):
+            errors.append("deploy/staging.sh must set ROLLOUT_STARTED=true before the first rollout invocation")
+
+    # 2. PROMOTION_STARTED=true appears exactly once, after PRIOR_PREVIOUS_TARGET="$(readlink and immediately before if ! python3 "$RELEASE_MANAGER" promote
+    prior_prev_idxs = [i for i, (_, s) in enumerate(code_lines) if s.startswith('PRIOR_PREVIOUS_TARGET="$(readlink')]
+    promo_flag_idxs = [i for i, (_, s) in enumerate(code_lines) if s == "PROMOTION_STARTED=true"]
+    promote_if_idxs = [i for i, (_, s) in enumerate(code_lines) if s.startswith('if ! python3 "$RELEASE_MANAGER" promote')]
+    if len(promo_flag_idxs) != 1:
+        errors.append(
+            f"deploy/staging.sh must contain PROMOTION_STARTED=true exactly once (found {len(promo_flag_idxs)})"
+        )
+    elif len(prior_prev_idxs) != 1 or len(promote_if_idxs) != 1:
+        errors.append(
+            f"deploy/staging.sh missing unique PRIOR_PREVIOUS_TARGET readlink ({len(prior_prev_idxs)}) or promote check ({len(promote_if_idxs)})"
+        )
+    else:
+        prior_i, promo_i, if_i = prior_prev_idxs[0], promo_flag_idxs[0], promote_if_idxs[0]
+        if not (prior_i < promo_i and promo_i + 1 == if_i):
+            errors.append(
+                f"deploy/staging.sh PROMOTION_STARTED=true (line {code_lines[promo_i][0]}) must appear after "
+                f'PRIOR_PREVIOUS_TARGET="$(readlink (line {code_lines[prior_i][0]}) and immediately before '
+                f'if ! python3 "$RELEASE_MANAGER" promote (line {code_lines[if_i][0]})'
+            )
+
+    # 3. run_reconcile_promotion() { definition appears before init_deploy_traps invocation
+    reconcile_def_idxs = [i for i, (_, s) in enumerate(code_lines) if s == "run_reconcile_promotion() {"]
+    init_traps_idxs = [i for i, (_, s) in enumerate(code_lines) if s == "init_deploy_traps"]
+    if len(reconcile_def_idxs) != 1 or len(init_traps_idxs) != 1:
+        errors.append(
+            f"deploy/staging.sh missing unique run_reconcile_promotion() definition ({len(reconcile_def_idxs)}) "
+            f"or init_deploy_traps call ({len(init_traps_idxs)})"
+        )
+    elif not (reconcile_def_idxs[0] < init_traps_idxs[0]):
+        errors.append(
+            f"deploy/staging.sh run_reconcile_promotion() (line {code_lines[reconcile_def_idxs[0]][0]}) "
+            f"must be defined before init_deploy_traps (line {code_lines[init_traps_idxs[0]][0]})"
+        )
+
+    return errors
+
+
 def check_init_db_users_safety() -> list[str]:
     """Static regression assertions for init-db-users.sh & staging.sh shared verifier."""
     errors: list[str] = []
@@ -506,6 +575,9 @@ def check_init_db_users_safety() -> list[str]:
     mig_idx = stg_non_comment.find("run_migration()")
     if vb_idx == -1 or mig_idx == -1 or vb_idx > mig_idx:
         errors.append("deploy/staging.sh must verify pre-deploy backup artifacts BEFORE run_migration")
+
+    # opus-R8-5: verify ROLLOUT_STARTED=true, PROMOTION_STARTED=true, and run_reconcile_promotion ordering in deploy/staging.sh
+    errors.extend(_check_staging_state_markers(stg_text))
 
     # astra-R4-P1-5: both init-db-users.sh and staging.sh must pass --managed-users and ROOT_MYSQL_USERS
     for rel, txt in (("deploy/init-db-users.sh", non_comment), ("deploy/staging.sh", stg_non_comment)):
