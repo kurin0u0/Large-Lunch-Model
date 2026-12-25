@@ -13,6 +13,7 @@
 - **发布**：预发冒烟，高危操作（改库、动防火墙、删数据）由 Owner 手动批准，任何时候都不能跳过；Owner 在预发上验收，然后灰度、全量、核实线上，最后交发布报告。
 - **节点文档**改为按需求算（[规则 4](docs/00-workflow/agent-workflow.md#规则-4开发节点按需求算)）。需求、数据需求单和派活单用 GitHub Issue 模板开，PR 用 [PR 模板](.github/pull_request_template.md)。
 - **审阅**：合入前由 Antigravity（Gemini，审阅方一）审阅。第一轮 15 条意见全部处理，第二轮复查批准，见[审阅处理记录](docs/collaboration-workflow/review-resolution-opus.md)；文档检查脚本 `tools/docs/check_workflow_docs.py` 逐字核对原图的 132 处文字。
+- **确认**：2026-12-25 Owner 确认流程文档第 11 节的 10 条补充规则，本节点完成。用 GitHub 自带的看板、原生 Review 和规则集落地流程，另开需求 [#11](https://github.com/kurin0u0/Large-Lunch-Model/issues/11)。
 - 安全扫描、评测集回归、灰度和监控等还没有，缺口清单在流程文档的 6.4 和 7.1。节点文档：[docs/collaboration-workflow/](docs/collaboration-workflow/spec-opus.md)。
 
 ## 2026-12-20 · React 前端应用（Opus）

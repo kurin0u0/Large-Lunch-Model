@@ -145,7 +145,7 @@ RETIRED_PHRASES = [
 PR_TEMPLATE = ".github/pull_request_template.md"
 PR_TEMPLATE_HEADINGS = [
     "## 关联", "## 改了什么", "## 怎么测的", "## 风险等级", "## 高危操作",
-    "## 功能开关", "## 节点文档", "## 审阅",
+    "## 功能开关", "## 节点文档", "## 审阅", "## 自查",
 ]
 ISSUE_CONFIG = ".github/ISSUE_TEMPLATE/config.yml"
 ISSUE_FORMS = {  # form -> (title prefix, ids of the fields the process relies on)
@@ -172,11 +172,12 @@ def slug(text: str) -> str:
     return text.replace(" ", "-")
 
 
-def anchors(path: Path) -> set[str]:
+def anchors(text: str) -> set[str]:
+    """Heading anchors of a Markdown text, numbered the way GitHub numbers repeats."""
     seen: dict[str, int] = {}
     found: set[str] = set()
     in_fence = False
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in text.splitlines():
         if FENCE.match(line):
             in_fence = not in_fence
             continue
@@ -222,28 +223,62 @@ def mermaid_sections(text: str) -> dict[str, str]:
     return found
 
 
+def shown(path: Path) -> str:
+    """Path relative to the repository root, or as given when it lies outside."""
+    try:
+        return str(path.relative_to(ROOT))
+    except ValueError:
+        return str(path)
+
+
+def read(path: Path, errors: list[str]) -> str | None:
+    """File text, or None after recording why it could not be read."""
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        errors.append(f"cannot read {shown(path)}: {getattr(exc, 'strerror', None) or exc}")
+        return None
+
+
 def pairs(entries: list[str | tuple[str, str]]) -> list[tuple[str, str]]:
     return [(e, e) if isinstance(e, str) else e for e in entries]
 
 
 def check_links(files: list[Path]) -> list[str]:
-    errors = []
-    cache: dict[Path, set[str]] = {}
+    errors: list[str] = []
+    texts: dict[Path, str | None] = {}
+    known: dict[Path, set[str] | None] = {}
+
+    def text_of(path: Path) -> str | None:
+        """Read each file once, so an unreadable one is reported once."""
+        if path not in texts:
+            texts[path] = read(path, errors)
+        return texts[path]
+
+    def anchors_of(path: Path) -> set[str] | None:
+        if path not in known:
+            text = text_of(path)
+            known[path] = None if text is None else anchors(text)
+        return known[path]
+
     for md in files:
-        for match in LINK.finditer(strip_code(md.read_text(encoding="utf-8"))):
+        text = text_of(md)
+        if text is None:
+            continue
+        for match in LINK.finditer(strip_code(text)):
             target = match.group(1) or match.group(2)
             if re.match(r"^[a-z][a-z0-9+.-]*:", target, re.I):
                 continue
             path_part, _, anchor = target.partition("#")
             path_part, anchor = unquote(path_part), unquote(anchor)
             dest = (md.parent / path_part).resolve() if path_part else md
-            where = f"{md.relative_to(ROOT)} -> {target}"
+            where = f"{shown(md)} -> {target}"
             if not dest.exists():
                 errors.append(f"missing file: {where}")
                 continue
             if anchor and dest.suffix == ".md":
-                known = cache.setdefault(dest, anchors(dest))
-                if anchor.lower() not in known:
+                found = anchors_of(dest)
+                if found is not None and anchor.lower() not in found:
                     errors.append(f"missing anchor: {where}")
     return errors
 
@@ -256,8 +291,11 @@ def chart_entries() -> list[tuple[str, str]]:
 
 
 def check_flow_prose() -> list[str]:
-    seen = prose(PROCESS_DOC.read_text(encoding="utf-8"))
-    errors = []
+    errors: list[str] = []
+    text = read(PROCESS_DOC, errors)
+    if text is None:
+        return errors
+    seen = prose(text)
     for text, phrase in chart_entries():
         if text not in phrase:
             errors.append(f"bad entry in CHART/BANDS: {phrase!r} does not contain {text!r}")
@@ -267,8 +305,11 @@ def check_flow_prose() -> list[str]:
 
 
 def check_flow_diagrams() -> list[str]:
-    sections = mermaid_sections(PROCESS_DOC.read_text(encoding="utf-8"))
-    errors = []
+    errors: list[str] = []
+    text = read(PROCESS_DOC, errors)
+    if text is None:
+        return errors
+    sections = mermaid_sections(text)
     for prefix, group in BANDS.values():
         code = "".join(c for heading, c in sections.items() if heading.startswith(prefix))
         code = re.sub(r"<br\s*/?>", "", code)  # a line break inside a label is not text
@@ -282,8 +323,9 @@ def check_flow_diagrams() -> list[str]:
 def check_retired() -> list[str]:
     errors = []
     for name in RULE_FILES:
-        text = (ROOT / name).read_text(encoding="utf-8")
-        errors += [f"retired rule still in {name}: {p}" for p in RETIRED_PHRASES if p in text]
+        text = read(ROOT / name, errors)
+        if text is not None:
+            errors += [f"retired rule still in {name}: {p}" for p in RETIRED_PHRASES if p in text]
     return errors
 
 
@@ -357,8 +399,10 @@ def check_config(name: str, config: object) -> list[str]:
 
 
 def check_templates(skip_yaml: bool) -> list[str]:
-    pr = (ROOT / PR_TEMPLATE).read_text(encoding="utf-8")
-    errors = [f"PR template lacks {h}" for h in PR_TEMPLATE_HEADINGS if h not in pr]
+    errors: list[str] = []
+    pr = read(ROOT / PR_TEMPLATE, errors)
+    if pr is not None:
+        errors += [f"PR template lacks {h}" for h in PR_TEMPLATE_HEADINGS if h not in pr]
     if skip_yaml:
         print("warning: --skip-yaml given, issue template config and forms not checked")
         return errors
@@ -367,17 +411,25 @@ def check_templates(skip_yaml: bool) -> list[str]:
     except ImportError:
         return errors + ["PyYAML is not installed: pip install pyyaml, or pass --skip-yaml"]
 
-    def load(name: str) -> tuple[object, str | None]:
+    def load(name: str) -> tuple[bool, object]:
+        """(True, YAML) once read and parsed; (False, None) after recording why not."""
+        text = read(ROOT / name, errors)
+        if text is None:
+            return False, None
         try:
-            return yaml.safe_load((ROOT / name).read_text(encoding="utf-8")), None
-        except (OSError, yaml.YAMLError) as exc:
-            return None, f"{name}: cannot read or parse: {str(exc).splitlines()[0]}"
+            return True, yaml.safe_load(text)
+        except yaml.YAMLError as exc:
+            first = next(iter(str(exc).splitlines()), type(exc).__name__)
+            errors.append(f"{name}: cannot parse: {first}")
+            return False, None
 
-    config, error = load(ISSUE_CONFIG)
-    errors += [error] if error else check_config(ISSUE_CONFIG, config)
+    loaded, config = load(ISSUE_CONFIG)
+    if loaded:
+        errors += check_config(ISSUE_CONFIG, config)
     for name, (title, ids) in ISSUE_FORMS.items():
-        form, error = load(name)
-        errors += [error] if error else check_form(name, form, title, ids)
+        loaded, form = load(name)
+        if loaded:
+            errors += check_form(name, form, title, ids)
     return errors
 
 
