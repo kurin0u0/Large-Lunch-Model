@@ -1703,6 +1703,37 @@ kill -TERM $$
         if p7.returncode != 143 or tr7 != ["ROLLBACK", "HANDLE:true:true", "CLEAR"]:
             errors.append(f"TERM with PROMOTION_STARTED=false unexpected result: rc={p7.returncode}, trace={tr7}")
 
+        # 3 (opus-R8-2): Direct main-flow attempt_rollback_once (no signal) redirects stdout/stderr to DEPLOY_LOG_FILE
+        trace8 = td_path / "trace8.txt"
+        log8 = td_path / "deploy8.log"
+        s8 = td_path / "direct_rollback_redirect.sh"
+        s8.write_text(
+            f"""#!/usr/bin/env bash
+set -euo pipefail
+source "{runtime_sh}"
+DEPLOY_LOG_FILE="{log8}"
+ROLLBACK_ATTEMPTED=false
+ROLLBACK_SUCCEEDED=false
+do_rollback() {{
+  echo "ROLLBACK" >> "{trace8}"
+  echo "direct-rollback-stdout"
+  echo "direct-rollback-stderr" >&2
+  return 0
+}}
+attempt_rollback_once
+""",
+            encoding="utf-8",
+        )
+        p8 = subprocess.run(["bash", str(s8)], cwd=ROOT, env=base_env, capture_output=True, text=True)
+        tr8 = trace8.read_text(encoding="utf-8").splitlines() if trace8.is_file() else []
+        log8_text = log8.read_text(encoding="utf-8") if log8.is_file() else ""
+        if p8.returncode != 0 or tr8 != ["ROLLBACK"]:
+            errors.append(f"Direct attempt_rollback_once unexpected result: rc={p8.returncode}, trace={tr8}")
+        if p8.stdout != "" or p8.stderr != "":
+            errors.append(f"Direct attempt_rollback_once leaked output instead of redirecting: stdout={p8.stdout!r} stderr={p8.stderr!r}")
+        if "direct-rollback-stdout" not in log8_text or "direct-rollback-stderr" not in log8_text:
+            errors.append(f"Direct attempt_rollback_once did not write do_rollback output into DEPLOY_LOG_FILE: {log8_text!r}")
+
     return errors
 
 

@@ -37,6 +37,18 @@ reject_staging_test_env_vars() {
 CAUGHT_SIGNAL=0
 IN_EXIT_TRAP=false
 ROLLBACK_IN_PROGRESS=false
+DEPLOY_LOG_REDIRECTED=false
+
+redirect_deploy_output_to_log() {
+  if [[ "${DEPLOY_LOG_REDIRECTED:-false}" == "true" ]]; then
+    return 0
+  fi
+  if [[ -n "${DEPLOY_LOG_FILE:-}" ]]; then
+    mkdir -p "$(dirname "$DEPLOY_LOG_FILE")" 2>/dev/null || true
+    exec >>"$DEPLOY_LOG_FILE" 2>&1
+    DEPLOY_LOG_REDIRECTED=true
+  fi
+}
 
 attempt_rollback_once() {
   if [[ "${ROLLBACK_ATTEMPTED:-false}" == "true" ]]; then
@@ -44,6 +56,9 @@ attempt_rollback_once() {
   fi
   ROLLBACK_ATTEMPTED=true
   ROLLBACK_IN_PROGRESS=true
+  # FIRST step before ANY rollback output: redirect stdout/stderr to host deploy log once
+  # so a severed SSH session (SIGPIPE/EIO) cannot interrupt main-flow or trap rollback.
+  redirect_deploy_output_to_log
   if do_rollback; then
     ROLLBACK_SUCCEEDED=true
     ROLLBACK_IN_PROGRESS=false
@@ -85,10 +100,7 @@ on_deploy_exit() {
     if [[ "${ROLLOUT_STARTED:-false}" == "true" && "${ROLLBACK_ATTEMPTED:-false}" != "true" ]]; then
       # FIRST step before ANY output: redirect stdout/stderr to host deploy log so a severed
       # SSH session (SIGPIPE) cannot interrupt reconciliation or rollback.
-      if [[ -n "${DEPLOY_LOG_FILE:-}" ]]; then
-        mkdir -p "$(dirname "$DEPLOY_LOG_FILE")" 2>/dev/null || true
-        exec >>"$DEPLOY_LOG_FILE" 2>&1
-      fi
+      redirect_deploy_output_to_log
       if [[ "${PROMOTION_STARTED:-false}" == "true" ]] && declare -F run_reconcile_promotion >/dev/null 2>&1; then
         local reconcile_rc=0 reconcile_state=""
         reconcile_state="$(run_reconcile_promotion)" || reconcile_rc=$?
@@ -130,6 +142,7 @@ init_deploy_traps() {
   CAUGHT_SIGNAL=0
   IN_EXIT_TRAP=false
   ROLLBACK_IN_PROGRESS=false
+  DEPLOY_LOG_REDIRECTED=false
   trap 'on_deploy_signal 2' INT
   trap 'on_deploy_signal 15' TERM
   trap 'on_deploy_signal 1' HUP
