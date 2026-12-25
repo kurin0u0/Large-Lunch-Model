@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
-# Sourceable runtime helpers for deploy/staging.sh (astra-R4-P1-2, astra-R4-P1-3).
+# Sourceable runtime helpers for deploy/staging.sh (astra-R4-P1-2, astra-R4-P1-3, astra-R5-P1-1, P2-6, P2-7).
 # Contains zero top-level side effects so unit tests can source this file directly without Docker.
 
-# Reject any test-only environment variables before any Docker or backup action runs (astra-R4-P1-3).
+# Reject any test-only environment variables before any Docker or backup action runs (astra-R4-P1-3, astra-R5-P2-7).
 reject_staging_test_env_vars() {
-  local var val
+  local exported_vars var val
+  if ! exported_vars="$(compgen -e)"; then
+    echo "ERROR: Failed to enumerate exported environment variables (compgen -e)." >&2
+    return 2
+  fi
   while IFS= read -r var; do
+    [[ -z "$var" ]] && continue
     case "$var" in
       BACKUP_TEST_*|BACKUP_DIRECT_MYSQL_*|RESTORE_DRILL_DIRECT_MYSQL_*|INIT_DB_DIRECT_MYSQL_*|INIT_DB_TEST_*)
         val="${!var:-}"
@@ -15,15 +20,37 @@ reject_staging_test_env_vars() {
         fi
         ;;
     esac
-  done < <(compgen -e)
+  done <<< "$exported_vars"
+  for var in \
+    BACKUP_TEST_PRINT_EFFECTIVE_CONFIG \
+    BACKUP_TEST_EMIT_SNAPSHOT_ONLY \
+    BACKUP_TEST_MANIFEST_OUT \
+    BACKUP_TEST_ARCHIVE_NAME \
+    BACKUP_TEST_ARCHIVE_SHA256 \
+    BACKUP_DIRECT_MYSQL_HOST \
+    BACKUP_DIRECT_MYSQL_PORT \
+    BACKUP_DIRECT_MYSQL_USER \
+    BACKUP_DIRECT_MYSQL_DB \
+    RESTORE_DRILL_DIRECT_MYSQL_HOST \
+    RESTORE_DRILL_DIRECT_MYSQL_PORT \
+    RESTORE_DRILL_DIRECT_MYSQL_USER \
+    INIT_DB_DIRECT_MYSQL_HOST \
+    INIT_DB_DIRECT_MYSQL_PORT \
+    INIT_DB_TEST_FAIL_PROBE_CLEANUP; do
+    val="${!var:-}"
+    if [[ -n "$val" ]]; then
+      echo "ERROR: Refusing staging deployment with test-only shell variable '${var}' set." >&2
+      return 2
+    fi
+  done
   return 0
 }
 
-# Signal and EXIT trap lifecycle for rollout rollback (astra-R4-P1-2).
+# Signal and EXIT trap lifecycle for rollout rollback (astra-R4-P1-2, astra-R5-P1-1, astra-R5-P2-6).
 # Caller defines:
 #   - do_rollback()                 (returns 0 on rollback success, non-0 on failure)
 #   - handle_failed_candidate_hook() (args: <rollout_started> <rollback_succeeded>)
-#   - clear_deploy_in_progress()    (optional; removes persistent .deploy-in-progress marker)
+#   - clear_deploy_in_progress()    (optional; removes persistent .deploy-in-progress marker for current candidate)
 #   - run_reconcile_promotion()     (optional; prints "promoted" or "not_promoted", non-0 on failure)
 # Caller initializes:
 #   PROMOTED=false
@@ -38,6 +65,7 @@ CAUGHT_SIGNAL=0
 IN_EXIT_TRAP=false
 ROLLBACK_IN_PROGRESS=false
 DEPLOY_LOG_REDIRECTED=false
+IN_PROGRESS_CLEARED=false
 
 redirect_deploy_output_to_log() {
   if [[ "${DEPLOY_LOG_REDIRECTED:-false}" == "true" ]]; then
@@ -53,12 +81,31 @@ redirect_deploy_output_to_log() {
   fi
 }
 
+clear_deploy_in_progress_once() {
+  if [[ "${IN_PROGRESS_CLEARED:-false}" == "true" ]]; then
+    return 0
+  fi
+  if declare -F clear_deploy_in_progress >/dev/null 2>&1; then
+    local clear_rc=0
+    clear_deploy_in_progress || clear_rc=$?
+    if (( clear_rc == 0 )); then
+      IN_PROGRESS_CLEARED=true
+      return 0
+    fi
+    echo "ERROR: Failed to clear .deploy-in-progress marker (rc=${clear_rc}); manual check required." >&2
+    return "$clear_rc"
+  fi
+  return 0
+}
+
 attempt_rollback_once() {
   if [[ "${ROLLBACK_ATTEMPTED:-false}" == "true" ]]; then
     return 0
   fi
-  ROLLBACK_ATTEMPTED=true
+  # Enter signal-protected state BEFORE marking ROLLBACK_ATTEMPTED so a signal landing between
+  # the two assignments can never skip rollback (astra-R5-P1-1).
   ROLLBACK_IN_PROGRESS=true
+  ROLLBACK_ATTEMPTED=true
   # FIRST step before ANY rollback output: redirect stdout/stderr to host deploy log once
   # so a severed SSH session (SIGPIPE/EIO) cannot interrupt main-flow or trap rollback.
   redirect_deploy_output_to_log || true
@@ -100,6 +147,7 @@ on_deploy_exit() {
     final_rc=$(( 128 + CAUGHT_SIGNAL ))
   fi
 
+  local clear_rc=0
   if [[ "${PROMOTED:-false}" != "true" ]]; then
     if [[ "${ROLLOUT_STARTED:-false}" == "true" && "${ROLLBACK_ATTEMPTED:-false}" != "true" ]]; then
       # FIRST step before ANY output: redirect stdout/stderr to host deploy log so a severed
@@ -111,9 +159,6 @@ on_deploy_exit() {
         if (( reconcile_rc == 0 )) && [[ "$reconcile_state" == "promoted" ]]; then
           echo "WARNING: Deployment interrupted during promotion, but 'current' already points to candidate release; skipping rollback." >&2
           PROMOTED=true
-          if declare -F clear_deploy_in_progress >/dev/null 2>&1; then
-            clear_deploy_in_progress || true
-          fi
         elif (( reconcile_rc == 0 )) && [[ "$reconcile_state" == "not_promoted" ]]; then
           attempt_rollback_once || true
         else
@@ -132,10 +177,21 @@ on_deploy_exit() {
       fi
 
       if [[ "${ROLLBACK_SUCCEEDED:-false}" == "true" || "${ROLLOUT_STARTED:-false}" != "true" ]]; then
-        if declare -F clear_deploy_in_progress >/dev/null 2>&1; then
-          clear_deploy_in_progress || true
+        clear_rc=0
+        clear_deploy_in_progress_once || clear_rc=$?
+        if (( clear_rc != 0 && final_rc == 0 )); then
+          final_rc="$clear_rc"
         fi
       fi
+    fi
+  fi
+
+  # Unified post-promotion marker cleanup (closes PROMOTED=true -> clear window, astra-R5-P2-6).
+  if [[ "${PROMOTED:-false}" == "true" ]]; then
+    clear_rc=0
+    clear_deploy_in_progress_once || clear_rc=$?
+    if (( clear_rc != 0 && final_rc == 0 )); then
+      final_rc="$clear_rc"
     fi
   fi
 
@@ -147,6 +203,7 @@ init_deploy_traps() {
   IN_EXIT_TRAP=false
   ROLLBACK_IN_PROGRESS=false
   DEPLOY_LOG_REDIRECTED=false
+  IN_PROGRESS_CLEARED=false
   trap 'on_deploy_signal 2' INT
   trap 'on_deploy_signal 15' TERM
   trap 'on_deploy_signal 1' HUP

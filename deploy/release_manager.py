@@ -2,24 +2,31 @@
 """Testable release directory and symlink lifecycle manager for deploy/staging.sh.
 
 Enforces safety invariants for immutable staging releases (astra-R3-P1-5/P1-6, opus-R5-1,
-astra-R4-P1-1/P1-2/P2-1/P2-2/P2-3/P3-4/P3-5):
+astra-R4-P1-1/P1-2/P2-1/P2-2/P2-3/P3-4/P3-5, astra-R5-P1-2/P1-3/P2-1/P2-2/P2-3/P2-5/P2-6):
   1. Pre-flight link check BEFORE rollout:
      - Fails if `.promotion-recovery-needed` exists (manual repair required).
      - `current` and `previous` must either not exist or be symlinks pointing to valid,
        normal `rel-*` directories inside `releases/` without `.failed-release`.
-     - If stale `.deploy-in-progress` exists (e.g. after SIGKILL), prints WARNING, marks the
-       interrupted candidate directory in-place if it is not `current`, deletes the marker,
-       and continues so the new rollout replaces all services.
+     - If stale `.deploy-in-progress` exists (e.g. after SIGKILL):
+       * When `prior_current`/`prior_previous` fields are present, reconciles `current` and
+         `previous` against the commit point and writes `.promotion-recovery-needed` (refusing
+         deploy) if repair/re-read fails.
+       * Marks any non-`current` interrupted candidate directory in place (recording
+         `.last-unrecovered-failed`), emits a WARNING noting that the previous candidate may
+         still be running until the next successful promotion, and removes the stale marker.
   2. Atomic promotion & commit-point reconciliation:
      - `promote_release` updates `previous` and `current` via POSIX rename(2) (`os.replace`).
-       If updating `current` fails after updating `previous`, restores `previous` and re-reads
-       both symlinks; if recovery fails or is incomplete, preserves both errors, writes
-       `.promotion-recovery-needed` (protecting affected dirs from retention), and raises
-       `PromotionRecoveryError` (CLI exit code 6).
-     - `reconcile_promotion` checks actual post-failure symlink state: returns `"promoted"` if
-       `current` already points to candidate; otherwise restores and re-verifies `current` and
-       `previous` to pre-promotion targets and returns `"not_promoted"` (or raises
-       `PromotionRecoveryError` if restoration fails).
+       On exception, checks `current` first: if already pointing to candidate (commit point
+       passed), does NOT revert `previous` and re-raises the original exception. Otherwise
+       restores `previous`, re-reads both links, and on incomplete recovery writes
+       `.promotion-recovery-needed` (protecting resolved dirs) and raises `PromotionRecoveryError` (rc=6).
+     - `reconcile_promotion` checks actual symlink state:
+       * If `current` already points to candidate, verifies `previous` matches pre-promotion
+         `current` (or original first-deploy rule) and `.promotion-recovery-needed` is absent
+         before returning `"promoted"`.
+       * Otherwise reads both links first, repairs ONLY mismatched links, logs WARNING on write
+         failure, and re-reads both links; returns `"not_promoted"` if final links match, or
+         writes `.promotion-recovery-needed` and raises `PromotionRecoveryError` if still mismatched.
   3. Failed candidate directory handling:
      - Pre-rollout failure: removes the candidate directory (only after confirming neither
        `current` nor `previous` points to it).
@@ -28,10 +35,12 @@ astra-R4-P1-1/P1-2/P2-1/P2-2/P2-3/P3-4/P3-5):
      - Post-rollout failure + rollback FAILED or NO previous release: leaves candidate IN PLACE
        at its original `rel-*` path, writes `.failed-release`, and records `.last-unrecovered-failed`.
   4. Release-order prune protection & strict deletion:
-     - Protects `current`, `previous`, any `.promotion-recovery-needed` directories, and EVERY
-       in-place failed directory (`rel-*` with `.failed-release`) created later than `current`
-       (or all of them when `current` is absent), because no newer successful rollout has
-       recreated `web` yet.
+     - Standalone/post-promote `prune` refuses with `PromotionRecoveryError` (rc=6) whenever
+       `.promotion-recovery-needed` exists.
+     - Protects `current`, `previous`, `.deploy-in-progress` candidate (in prune paths only;
+       unreadable/invalid `.deploy-in-progress` refuses destructive prune), any
+       `.promotion-recovery-needed` directories, and EVERY in-place failed directory (`rel-*`
+       with `.failed-release`) created later than `current` (or all when `current` is absent).
      - Clears `.last-unrecovered-failed` ONLY when `promoted_release == current` AND `current`
        is strictly newer than the protected directory.
      - Reports actual `shutil.rmtree` errors and records removal ONLY after confirming the
@@ -131,6 +140,36 @@ def _readlink_or_none(link_path: Path) -> str | None:
     return f"<non-symlink:{link_path}>"
 
 
+def _extract_release_dir_name(staging_dir: Path, target: str | None) -> str | None:
+    """Resolve a relative or absolute symlink target and return its directory name if directly under releases/."""
+    if not target or not isinstance(target, str) or target.startswith("<non-symlink:"):
+        return None
+    releases_root = (staging_dir / "releases").resolve()
+    raw = Path(target)
+    cand = raw if raw.is_absolute() else (staging_dir / raw)
+    try:
+        resolved = cand.resolve()
+        resolved.relative_to(releases_root)
+    except (OSError, ValueError):
+        return None
+    if resolved.parent != releases_root:
+        return None
+    return resolved.name
+
+
+def _link_matches_expected(staging_dir: Path, link_path: Path, expected_target: str | None) -> bool:
+    if expected_target is None:
+        return not os.path.lexists(link_path)
+    if not link_path.is_symlink() or not link_path.exists():
+        return False
+    actual_raw = os.readlink(link_path)
+    if actual_raw == expected_target:
+        return True
+    exp_name = _extract_release_dir_name(staging_dir, expected_target)
+    act_name = _extract_release_dir_name(staging_dir, actual_raw)
+    return exp_name is not None and exp_name == act_name
+
+
 def _write_json_atomic(path: Path, payload: dict, mode: int = 0o600) -> None:
     tmp_path = path.parent / f".{path.name}.tmp.{secrets.token_hex(4)}"
     tmp_path.write_text(json.dumps(payload, separators=(",", ":")) + "\n", encoding="utf-8")
@@ -220,11 +259,23 @@ def mark_deploy_in_progress(
     cand_resolved = candidate_dir.resolve()
     if cand_resolved.parent != releases_root or not cand_resolved.name.startswith("rel-"):
         raise ReleaseError(f"Invalid in-progress candidate directory '{cand_resolved}'")
+
+    current_link = staging_dir / "current"
+    previous_link = staging_dir / "previous"
+    if os.path.lexists(current_link) and not current_link.is_symlink():
+        raise ReleaseError(f"Cannot mark in-progress: '{current_link}' is not a symlink")
+    if os.path.lexists(previous_link) and not previous_link.is_symlink():
+        raise ReleaseError(f"Cannot mark in-progress: '{previous_link}' is not a symlink")
+    prior_current = os.readlink(current_link) if current_link.is_symlink() else None
+    prior_previous = os.readlink(previous_link) if previous_link.is_symlink() else None
+
     prev_name = prev_release_dir.resolve().name if prev_release_dir is not None else None
     now = time.time()
     payload = {
         "candidate": cand_resolved.name,
         "previous": prev_name,
+        "prior_current": prior_current,
+        "prior_previous": prior_previous,
         "started_at": datetime.datetime.fromtimestamp(now, tz=datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "started_epoch": int(now),
     }
@@ -233,14 +284,110 @@ def mark_deploy_in_progress(
     return marker_path
 
 
-def clear_deploy_in_progress(staging_dir: Path) -> None:
+def clear_deploy_in_progress(staging_dir: Path, candidate_dir: Path | None = None) -> None:
     marker_path = staging_dir / IN_PROGRESS_MARKER
-    if marker_path.exists():
-        marker_path.unlink()
+    if not marker_path.exists():
+        return
+    if candidate_dir is not None:
+        expected_name = candidate_dir.resolve().name
+        try:
+            doc = json.loads(marker_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            raise ReleaseError(f"Cannot verify ownership of unreadable {IN_PROGRESS_MARKER}: {exc}") from None
+        if not isinstance(doc, dict) or not isinstance(doc.get("candidate"), str):
+            raise ReleaseError(f"Cannot verify ownership of malformed {IN_PROGRESS_MARKER}")
+        if doc["candidate"] != expected_name:
+            print(
+                f"WARNING: Skipping {IN_PROGRESS_MARKER} removal because marker belongs to "
+                f"'{doc['candidate']}', not '{expected_name}'.",
+                file=sys.stderr,
+            )
+            return
+    marker_path.unlink()
 
 
-def preflight_check_links(staging_dir: Path) -> Path | None:
+def _reconcile_links_from_prior(
+    staging_dir: Path,
+    *,
+    cand_name: str,
+    expected_current: str | None,
+    expected_previous: str | None,
+    do_symlink: Callable[[str, Path], None],
+) -> Path | None:
+    """Repair mismatched current/previous links against expected pre- or post-promotion targets."""
+    current_link = staging_dir / "current"
+    previous_link = staging_dir / "previous"
+    write_warnings: list[str] = []
+
+    if not _link_matches_expected(staging_dir, current_link, expected_current):
+        try:
+            if expected_current is not None:
+                do_symlink(expected_current, current_link)
+            elif current_link.is_symlink():
+                current_link.unlink()
+        except Exception as exc:
+            msg = f"preflight restore current failed: {exc}"
+            write_warnings.append(msg)
+            print(f"WARNING: {msg}", file=sys.stderr)
+
+    if not _link_matches_expected(staging_dir, previous_link, expected_previous):
+        try:
+            if expected_previous is not None:
+                do_symlink(expected_previous, previous_link)
+            elif previous_link.is_symlink():
+                previous_link.unlink()
+        except Exception as exc:
+            msg = f"preflight restore previous failed: {exc}"
+            write_warnings.append(msg)
+            print(f"WARNING: {msg}", file=sys.stderr)
+
+    verification_errors: list[str] = []
+    actual_current = _readlink_or_none(current_link)
+    actual_previous = _readlink_or_none(previous_link)
+    if not _link_matches_expected(staging_dir, current_link, expected_current):
+        verification_errors.append(
+            f"current verification failed (expected={expected_current!r}, actual={actual_current!r})"
+        )
+    if not _link_matches_expected(staging_dir, previous_link, expected_previous):
+        verification_errors.append(
+            f"previous verification failed (expected={expected_previous!r}, actual={actual_previous!r})"
+        )
+
+    validated_current: Path | None = None
+    if not verification_errors:
+        try:
+            validated_current = _validate_link_slot(staging_dir, "current")
+            _validate_link_slot(staging_dir, "previous")
+        except ReleaseError as exc:
+            verification_errors.append(f"repaired link validation failed: {exc}")
+
+    if verification_errors:
+        all_reasons = write_warnings + verification_errors
+        protected_names = [cand_name] if cand_name else []
+        for target in (expected_current, expected_previous, actual_current, actual_previous):
+            dname = _extract_release_dir_name(staging_dir, target)
+            if dname:
+                protected_names.append(dname)
+        _write_promotion_recovery_marker(
+            staging_dir,
+            reason="; ".join(all_reasons),
+            protected_dirs=protected_names,
+        )
+        raise PromotionRecoveryError(
+            f"Preflight recovery of interrupted promotion links failed ({'; '.join(all_reasons)}). "
+            f"Manual repair required; affected directories protected via {PROMOTION_RECOVERY_MARKER}."
+        )
+
+    return validated_current
+
+
+def preflight_check_links(
+    staging_dir: Path,
+    *,
+    symlink_fn: Callable[[str, Path], None] | None = None,
+) -> Path | None:
     """Validate `current` and `previous`, check recovery markers, and clean up stale `.deploy-in-progress`."""
+    do_symlink = symlink_fn or atomic_symlink
     recovery_marker = staging_dir / PROMOTION_RECOVERY_MARKER
     if recovery_marker.exists():
         raise PromotionRecoveryError(
@@ -260,31 +407,99 @@ def preflight_check_links(staging_dir: Path) -> Path | None:
     if in_prog.exists():
         cand_name = ""
         started_at = "unknown"
+        doc: dict | None = None
         try:
-            doc = json.loads(in_prog.read_text(encoding="utf-8"))
-            if isinstance(doc, dict):
+            parsed = json.loads(in_prog.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict):
+                doc = parsed
                 cand_name = str(doc.get("candidate") or "")
                 started_at = str(doc.get("started_at") or "unknown")
         except Exception:
             pass
-        print(
-            f"WARNING: Found stale {IN_PROGRESS_MARKER} marker (candidate={cand_name or 'unknown'}, started_at={started_at}); "
-            "a previous rollout may have been killed mid-flight. Continuing because the new rollout will replace all services.",
-            file=sys.stderr,
+
+        is_promoted = (
+            current_target is not None
+            and bool(cand_name)
+            and cand_name.startswith("rel-")
+            and "/" not in cand_name
+            and ".." not in cand_name
+            and current_target.name == cand_name
         )
-        if cand_name and cand_name.startswith("rel-") and "/" not in cand_name and ".." not in cand_name:
-            cand_path = (staging_dir / "releases" / cand_name)
-            if cand_path.is_dir():
-                cand_resolved = cand_path.resolve()
-                releases_root = (staging_dir / "releases").resolve()
-                is_current = current_target is not None and cand_resolved == current_target.resolve()
-                if cand_resolved.parent == releases_root and not is_current:
-                    handle_failed_candidate(
+
+        # When new prior_current/prior_previous fields are present, verify/repair both links (astra-R5-P2-2).
+        if doc is not None and "prior_current" in doc and "prior_previous" in doc:
+            prior_current = doc["prior_current"]
+            prior_previous = doc["prior_previous"]
+            for field_name, val in (("prior_current", prior_current), ("prior_previous", prior_previous)):
+                if val is not None and (not isinstance(val, str) or not _extract_release_dir_name(staging_dir, val)):
+                    protected_names = [cand_name] if cand_name else []
+                    for cur_raw in (_readlink_or_none(staging_dir / "current"), _readlink_or_none(staging_dir / "previous")):
+                        dname = _extract_release_dir_name(staging_dir, cur_raw)
+                        if dname:
+                            protected_names.append(dname)
+                    _write_promotion_recovery_marker(
                         staging_dir,
-                        cand_resolved,
-                        rollout_started=True,
-                        rollback_succeeded=False,
+                        reason=f"invalid {field_name} in {IN_PROGRESS_MARKER}: {val!r}",
+                        protected_dirs=protected_names,
                     )
+                    raise PromotionRecoveryError(
+                        f"Stale {IN_PROGRESS_MARKER} has invalid {field_name} ({val!r}); manual repair required."
+                    )
+
+            if is_promoted:
+                expected_cur = _readlink_or_none(staging_dir / "current")
+                expected_prev = prior_current
+                current_target = _reconcile_links_from_prior(
+                    staging_dir,
+                    cand_name=cand_name,
+                    expected_current=expected_cur,
+                    expected_previous=expected_prev,
+                    do_symlink=do_symlink,
+                )
+            else:
+                current_target = _reconcile_links_from_prior(
+                    staging_dir,
+                    cand_name=cand_name,
+                    expected_current=prior_current,
+                    expected_previous=prior_previous,
+                    do_symlink=do_symlink,
+                )
+
+        if is_promoted:
+            print(
+                f"WARNING: Found stale {IN_PROGRESS_MARKER} marker (candidate={cand_name}, started_at={started_at}); "
+                "candidate is already active at 'current', clearing stale marker after verifying links.",
+                file=sys.stderr,
+            )
+        else:
+            marked_unrecovered = False
+            if cand_name and cand_name.startswith("rel-") and "/" not in cand_name and ".." not in cand_name:
+                cand_path = staging_dir / "releases" / cand_name
+                if cand_path.is_dir():
+                    cand_resolved = cand_path.resolve()
+                    releases_root = (staging_dir / "releases").resolve()
+                    is_current = current_target is not None and cand_resolved == current_target.resolve()
+                    if cand_resolved.parent == releases_root and not is_current:
+                        handle_failed_candidate(
+                            staging_dir,
+                            cand_resolved,
+                            rollout_started=True,
+                            rollback_succeeded=False,
+                        )
+                        marked_unrecovered = True
+            if marked_unrecovered:
+                print(
+                    f"WARNING: Found stale {IN_PROGRESS_MARKER} marker (candidate={cand_name}, started_at={started_at}); "
+                    f"previous candidate may still be running and has been recorded in {UNRECOVERED_POINTER} "
+                    "(it will remain flagged until a newer release promotion succeeds).",
+                    file=sys.stderr,
+                )
+            else:
+                print(
+                    f"WARNING: Found stale {IN_PROGRESS_MARKER} marker (candidate={cand_name or 'unknown'}, started_at={started_at}); "
+                    "previous deployment may have been interrupted before completion and prior candidate containers may still be running.",
+                    file=sys.stderr,
+                )
         in_prog.unlink()
 
     return current_target
@@ -314,9 +529,10 @@ def promote_release(
 ) -> None:
     """Atomically promote candidate_dir to `current` (and prev_release_dir to `previous`).
 
-    On any error switching `current` after updating `previous`, restores `previous` and re-reads
-    both symlinks to verify exact recovery. If recovery fails or is incomplete, preserves both
-    exceptions, writes `.promotion-recovery-needed`, and raises `PromotionRecoveryError`.
+    On any error switching `current`, first checks whether `current` already points to candidate
+    (commit point passed): if so, leaves `previous` intact and re-raises the original exception.
+    Otherwise restores `previous` and re-reads both symlinks; if recovery fails or is incomplete,
+    preserves both exceptions, writes `.promotion-recovery-needed`, and raises `PromotionRecoveryError`.
     """
     do_symlink = symlink_fn or atomic_symlink
     do_restore_symlink = restore_symlink_fn or atomic_symlink
@@ -347,6 +563,17 @@ def promote_release(
     try:
         do_symlink(f"releases/{cand_resolved.name}", current_link)
     except Exception as primary_exc:
+        # Check commit point FIRST (astra-R5-P2-1): if current already points to candidate,
+        # do NOT revert previous; let reconcile_promotion verify post-commit link consistency.
+        commit_passed = False
+        if current_link.is_symlink() and current_link.exists():
+            try:
+                commit_passed = current_link.resolve() == cand_resolved
+            except OSError:
+                commit_passed = False
+        if commit_passed:
+            raise
+
         recovery_errors: list[str] = []
         if prev_updated:
             try:
@@ -359,11 +586,11 @@ def promote_release(
 
         actual_current = _readlink_or_none(current_link)
         actual_previous = _readlink_or_none(previous_link)
-        if actual_current != prior_current_target:
+        if not _link_matches_expected(staging_dir, current_link, prior_current_target):
             recovery_errors.append(
                 f"current mismatch after recovery (expected={prior_current_target!r}, actual={actual_current!r})"
             )
-        if actual_previous != prior_prev_target:
+        if not _link_matches_expected(staging_dir, previous_link, prior_prev_target):
             recovery_errors.append(
                 f"previous mismatch after recovery (expected={prior_prev_target!r}, actual={actual_previous!r})"
             )
@@ -371,8 +598,9 @@ def promote_release(
         if recovery_errors:
             protected_names = [cand_resolved.name]
             for target in (prior_current_target, prior_prev_target, actual_current, actual_previous):
-                if target and target.startswith("releases/"):
-                    protected_names.append(target.split("/", 1)[1])
+                dname = _extract_release_dir_name(staging_dir, target)
+                if dname:
+                    protected_names.append(dname)
             _write_promotion_recovery_marker(
                 staging_dir,
                 reason=f"primary={primary_exc}; recovery={'; '.join(recovery_errors)}",
@@ -396,9 +624,12 @@ def reconcile_promotion(
     """Reconcile actual symlink state after a `promote` invocation returned non-zero.
 
     Returns:
-      - `"promoted"` if `current` already points to `candidate_dir` (commit point passed).
-      - `"not_promoted"` after restoring and re-verifying `current` and `previous`.
-    Raises `PromotionRecoveryError` if restoration or verification fails.
+      - `"promoted"` if `current` already points to `candidate_dir`, `previous` matches expected
+        post-promotion target, and `.promotion-recovery-needed` does not exist.
+      - `"not_promoted"` if both links already match pre-promotion targets or are restored and
+        verified via re-read (only mismatched links are written; write warnings alone do not fail
+        reconciliation if the post-check confirms both links match).
+    Raises `PromotionRecoveryError` if post-commit invariants or pre-commit verification fail.
     """
     do_symlink = symlink_fn or atomic_symlink
     cand_resolved = candidate_dir.resolve()
@@ -408,55 +639,96 @@ def reconcile_promotion(
 
     current_link = staging_dir / "current"
     previous_link = staging_dir / "previous"
+    recovery_marker = staging_dir / PROMOTION_RECOVERY_MARKER
 
     if current_link.is_symlink() and current_link.exists():
         if current_link.resolve() == cand_resolved:
             validate_release_dir(cand_resolved)
+            # Post-commit verification (astra-R5-P2-1): verify previous matches pre-promotion
+            # current and no .promotion-recovery-needed marker exists before returning "promoted".
+            if recovery_marker.exists():
+                raise PromotionRecoveryError(
+                    f"Post-commit reconciliation refused because '{recovery_marker}' exists; manual repair required."
+                )
+            if prev_release_dir is not None and prev_release_dir.resolve() != cand_resolved:
+                expected_post_previous: str | None = f"releases/{prev_release_dir.resolve().name}"
+            else:
+                expected_post_previous = prior_previous_target if prior_previous_target else None
+            if not _link_matches_expected(staging_dir, previous_link, expected_post_previous):
+                actual_previous = _readlink_or_none(previous_link)
+                reason = (
+                    f"post-commit previous mismatch (expected={expected_post_previous!r}, actual={actual_previous!r})"
+                )
+                protected_names = [cand_resolved.name]
+                for target in (expected_post_previous, prior_previous_target, actual_previous, _readlink_or_none(current_link)):
+                    dname = _extract_release_dir_name(staging_dir, target)
+                    if dname:
+                        protected_names.append(dname)
+                _write_promotion_recovery_marker(
+                    staging_dir,
+                    reason=reason,
+                    protected_dirs=protected_names,
+                )
+                raise PromotionRecoveryError(
+                    f"Symlink reconciliation failed ({reason}). "
+                    f"Manual repair required; affected directories protected via {PROMOTION_RECOVERY_MARKER}."
+                )
             return "promoted"
 
     expected_current = f"releases/{prev_release_dir.resolve().name}" if prev_release_dir is not None else None
     expected_previous = prior_previous_target if prior_previous_target else None
-    recovery_errors: list[str] = []
+    write_warnings: list[str] = []
 
-    try:
-        if expected_current is not None:
-            do_symlink(expected_current, current_link)
-        elif current_link.is_symlink():
-            current_link.unlink()
-    except Exception as exc:
-        recovery_errors.append(f"restore current failed: {exc}")
+    # Read before write (astra-R5-P1-2): skip rewriting links that already match expected targets.
+    if not _link_matches_expected(staging_dir, current_link, expected_current):
+        try:
+            if expected_current is not None:
+                do_symlink(expected_current, current_link)
+            elif current_link.is_symlink():
+                current_link.unlink()
+        except Exception as exc:
+            msg = f"restore current failed: {exc}"
+            write_warnings.append(msg)
+            print(f"WARNING: {msg}", file=sys.stderr)
 
-    try:
-        if expected_previous is not None:
-            do_symlink(expected_previous, previous_link)
-        elif previous_link.is_symlink():
-            previous_link.unlink()
-    except Exception as exc:
-        recovery_errors.append(f"restore previous failed: {exc}")
+    if not _link_matches_expected(staging_dir, previous_link, expected_previous):
+        try:
+            if expected_previous is not None:
+                do_symlink(expected_previous, previous_link)
+            elif previous_link.is_symlink():
+                previous_link.unlink()
+        except Exception as exc:
+            msg = f"restore previous failed: {exc}"
+            write_warnings.append(msg)
+            print(f"WARNING: {msg}", file=sys.stderr)
 
+    # Re-read both links; only persistent mismatch after repair constitutes reconciliation failure.
+    verification_errors: list[str] = []
     actual_current = _readlink_or_none(current_link)
     actual_previous = _readlink_or_none(previous_link)
-    if actual_current != expected_current:
-        recovery_errors.append(
+    if not _link_matches_expected(staging_dir, current_link, expected_current):
+        verification_errors.append(
             f"current verification failed (expected={expected_current!r}, actual={actual_current!r})"
         )
-    if actual_previous != expected_previous:
-        recovery_errors.append(
+    if not _link_matches_expected(staging_dir, previous_link, expected_previous):
+        verification_errors.append(
             f"previous verification failed (expected={expected_previous!r}, actual={actual_previous!r})"
         )
 
-    if recovery_errors:
+    if verification_errors:
+        all_reasons = write_warnings + verification_errors
         protected_names = [cand_resolved.name]
         for target in (expected_current, expected_previous, actual_current, actual_previous):
-            if target and target.startswith("releases/"):
-                protected_names.append(target.split("/", 1)[1])
+            dname = _extract_release_dir_name(staging_dir, target)
+            if dname:
+                protected_names.append(dname)
         _write_promotion_recovery_marker(
             staging_dir,
-            reason="; ".join(recovery_errors),
+            reason="; ".join(all_reasons),
             protected_dirs=protected_names,
         )
         raise PromotionRecoveryError(
-            f"Symlink reconciliation failed ({'; '.join(recovery_errors)}). "
+            f"Symlink reconciliation failed ({'; '.join(all_reasons)}). "
             f"Manual repair required; affected directories protected via {PROMOTION_RECOVERY_MARKER}."
         )
 
@@ -471,7 +743,32 @@ def _write_failed_marker(dir_path: Path, status: str) -> None:
     _write_json_atomic(dir_path / FAILED_MARKER, payload)
 
 
-def _protected_paths(staging_dir: Path) -> set[Path]:
+def _in_progress_candidate_path(staging_dir: Path) -> Path | None:
+    in_prog = staging_dir / IN_PROGRESS_MARKER
+    if not os.path.lexists(in_prog):
+        return None
+    try:
+        doc = json.loads(in_prog.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise ReleaseError(f"Unreadable or malformed {IN_PROGRESS_MARKER}; refusing destructive prune: {exc}") from None
+    if not isinstance(doc, dict):
+        raise ReleaseError(f"Malformed {IN_PROGRESS_MARKER} (expected JSON object); refusing destructive prune")
+    cand_name = doc.get("candidate")
+    if (
+        not isinstance(cand_name, str)
+        or not cand_name.startswith("rel-")
+        or "/" in cand_name
+        or ".." in cand_name
+    ):
+        raise ReleaseError(f"Invalid candidate '{cand_name!r}' in {IN_PROGRESS_MARKER}; refusing destructive prune")
+    releases_root = (staging_dir / "releases").resolve()
+    cand_resolved = (releases_root / cand_name).resolve()
+    if cand_resolved.parent != releases_root:
+        raise ReleaseError(f"In-progress candidate '{cand_name}' escapes '{releases_root}'; refusing destructive prune")
+    return cand_resolved
+
+
+def _protected_paths(staging_dir: Path, *, include_in_progress: bool = False) -> set[Path]:
     protected: set[Path] = set()
     releases_dir = staging_dir / "releases"
     current_resolved: Path | None = None
@@ -482,6 +779,11 @@ def _protected_paths(staging_dir: Path) -> set[Path]:
             protected.add(res)
             if link_name == "current":
                 current_resolved = res
+
+    if include_in_progress:
+        in_prog_cand = _in_progress_candidate_path(staging_dir)
+        if in_prog_cand is not None:
+            protected.add(in_prog_cand)
 
     unrec_file = staging_dir / UNRECOVERED_POINTER
     if unrec_file.is_file():
@@ -543,7 +845,9 @@ def handle_failed_candidate(
     if not candidate_dir.exists():
         return {"action": "absent", "path": str(cand_resolved)}
 
-    protected = _protected_paths(staging_dir)
+    # Intentionally do NOT include .deploy-in-progress here: failure handling runs while the
+    # in-progress marker for this candidate is still present (astra-R5-P2-5).
+    protected = _protected_paths(staging_dir, include_in_progress=False)
     if cand_resolved in protected:
         return {"action": "protected_untouched", "path": str(cand_resolved)}
 
@@ -576,10 +880,14 @@ def _prune_renamed_failed_only(
     *,
     rmtree_fn: Callable[[Path], None] = shutil.rmtree,
 ) -> list[str]:
+    if (staging_dir / PROMOTION_RECOVERY_MARKER).exists():
+        raise PromotionRecoveryError(
+            f"Refusing prune while '{staging_dir / PROMOTION_RECOVERY_MARKER}' exists; manual repair required."
+        )
     releases_dir = staging_dir / "releases"
     if not releases_dir.is_dir():
         return []
-    protected = _protected_paths(staging_dir)
+    protected = _protected_paths(staging_dir, include_in_progress=True)
     renamed_failed = sorted(
         [d for d in releases_dir.iterdir() if d.is_dir() and d.name.startswith("failed-rel-")],
         key=lambda d: d.name,
@@ -607,9 +915,19 @@ def prune_releases(
     keep_failed: int = 2,
     rmtree_fn: Callable[[Path], None] = shutil.rmtree,
 ) -> dict[str, list[str]]:
+    # Refuse destructive prune while promotion recovery is pending (astra-R5-P2-3).
+    recovery_marker = staging_dir / PROMOTION_RECOVERY_MARKER
+    if recovery_marker.exists():
+        raise PromotionRecoveryError(
+            f"Refusing prune while '{recovery_marker}' exists; inspect symlinks and remove marker after manual repair."
+        )
+
     releases_dir = staging_dir / "releases"
     if not releases_dir.is_dir():
         return {"removed_healthy": [], "removed_failed": []}
+
+    # Validate and include .deploy-in-progress candidate before clearing any guard or deleting (astra-R5-P2-5).
+    protected_in_progress = _in_progress_candidate_path(staging_dir)
 
     current_link = staging_dir / "current"
     current_resolved = current_link.resolve() if (os.path.lexists(current_link) and current_link.exists()) else None
@@ -624,7 +942,9 @@ def prune_releases(
             if unrec_dir is None or not unrec_dir.exists() or _is_strictly_newer(current_resolved, unrec_dir):
                 unrec_file.unlink()
 
-    protected = _protected_paths(staging_dir)
+    protected = _protected_paths(staging_dir, include_in_progress=True)
+    if protected_in_progress is not None:
+        protected.add(protected_in_progress)
     if promoted_release is not None and promoted_release.exists():
         protected.add(promoted_release.resolve())
 
@@ -690,6 +1010,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_cip = sub.add_parser("clear-in-progress")
     p_cip.add_argument("--staging-dir", required=True, type=Path)
+    p_cip.add_argument("--candidate-dir", type=Path, default=None)
 
     p_prom = sub.add_parser("promote")
     p_prom.add_argument("--staging-dir", required=True, type=Path)
@@ -729,7 +1050,7 @@ def main(argv: list[str] | None = None) -> int:
             mark_deploy_in_progress(args.staging_dir, args.candidate_dir, args.prev_release_dir)
             return 0
         if args.cmd == "clear-in-progress":
-            clear_deploy_in_progress(args.staging_dir)
+            clear_deploy_in_progress(args.staging_dir, args.candidate_dir)
             return 0
         if args.cmd == "promote":
             promote_release(args.staging_dir, args.candidate_dir, args.prev_release_dir)

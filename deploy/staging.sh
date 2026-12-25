@@ -306,7 +306,7 @@ handle_failed_candidate_hook() {
     --rollback-succeeded "$rb"
 }
 clear_deploy_in_progress() {
-  python3 "$RELEASE_MANAGER" clear-in-progress --staging-dir "$root/staging"
+  python3 "$RELEASE_MANAGER" clear-in-progress --staging-dir "$root/staging" --candidate-dir "$CANDIDATE_DIR"
 }
 run_reconcile_promotion() {
   local reconcile_args=(--staging-dir "$root/staging" --candidate-dir "$CANDIDATE_DIR")
@@ -627,7 +627,7 @@ if ! python3 "$RELEASE_MANAGER" promote "${promote_args[@]}"; then
   if (( reconcile_rc == 0 )) && [[ "$reconcile_state" == "promoted" ]]; then
     echo "WARNING: promote returned non-zero, but 'current' already points to candidate release; continuing as promoted." >&2
     PROMOTED=true
-    clear_deploy_in_progress || true
+    clear_deploy_in_progress_once
   elif (( reconcile_rc == 0 )) && [[ "$reconcile_state" == "not_promoted" ]]; then
     echo "ERROR: Atomic release promotion failed before commit point (symlinks restored); rolling back running stack to previous release." >&2
     attempt_rollback_once || true
@@ -640,7 +640,7 @@ if ! python3 "$RELEASE_MANAGER" promote "${promote_args[@]}"; then
   fi
 else
   PROMOTED=true
-  clear_deploy_in_progress || true
+  clear_deploy_in_progress_once
 fi
 
 python3 "$RELEASE_MANAGER" prune --staging-dir "$root/staging" --promoted-release "$CANDIDATE_DIR"
