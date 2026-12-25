@@ -62,4 +62,4 @@
 
 ## 推送前检查
 
-推送前检查 `git status --short --branch`、`git log --format='%h %s' origin/main..HEAD` 和 `git diff --cached --stat`：确认当前不在 `main`、分支名和每条 commit subject 都以自己的模型后缀结尾、新增文档文件名带后缀，并排除本地数据和凭证。开 PR 时按模板填写风险等级，高风险的单写明审阅方二；审阅方按[合并闭环](collaboration-process-opus.md#63-合并闭环)第 3 步选，不能是在本 PR 写过代码的人。准备合并 `main` 时，确认审阅结论都是“批准”、自动检查全绿，并按规则 4 更新节点文档。
+推送前检查 `git status --short --branch`、`git log --format='%h %s' origin/main..HEAD` 和 `git diff --cached --stat`：确认当前不在 `main`、分支名和每条 commit subject 都以自己的模型后缀结尾、新增文档文件名带后缀，并排除本地数据和凭证。开 PR 时按模板填写风险等级，打上同样的风险标签（不低于派活单），高风险的单写明审阅方二；审阅方按[合并闭环](collaboration-process-opus.md#63-合并闭环)第 3 步选，不能是在本 PR 写过代码的人。准备合并 `main` 时，确认每个审阅位在当前 head 上最新的 Review（过渡期也可以是同样格式的审阅评论）都是“批准”、自动检查全绿，并按规则 4 更新节点文档。`main` 的规则集会挡住没走 PR、CI 没过的合并。

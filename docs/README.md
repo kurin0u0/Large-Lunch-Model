@@ -71,6 +71,7 @@
 - [逐项验收结论（Astra）](backend-review/ac-astra.md)
 - [Codex React 前端 CR（Astra）](04-reviews/frontend-web-review-astra.md)、[Antigravity React 前端 CR（Gemini Neon）](04-reviews/frontend-web-review-neon.md)；处理结果见[评审处理记录（Opus）](frontend-web/review-resolution-opus.md)
 - [Antigravity 协作流程 v2 审阅（Gemini Neon）](04-reviews/collaboration-workflow-review-neon.md)、[复查（Gemini Neon）](04-reviews/collaboration-workflow-rereview-neon.md)；Owner 确认后的小单（PR #10）：[审阅（Gemini Neon）](04-reviews/confirm-workflow-rules-review-neon.md)、[复查（Gemini Neon）](04-reviews/confirm-workflow-rules-rereview-neon.md)；处理结果见[审阅意见处理记录（Opus）](collaboration-workflow/review-resolution-opus.md)
+- [Antigravity GitHub 原生协作契约单审阅（Gemini Neon）](04-reviews/github-native-workflow-review-neon.md)、[Codex 审阅（Astra）](04-reviews/github-native-workflow-review-astra.md)；处理结果见[审阅意见处理记录（Opus）](github-native-workflow/review-resolution-opus.md)
 
 - [数据挖掘 V5 审阅（Astra）](04-reviews/data-mining-v5-review-astra.md)
 - [数据挖掘 V5 评审（Opus）](04-reviews/data-mining-v5-review-opus.md)
@@ -88,6 +89,7 @@
 - [暗色主题与 AI 娘看板娘](frontend-theme-persona/spec-opus.md) · [AC](frontend-theme-persona/ac-opus.md) · [TDD](frontend-theme-persona/tdd-opus.md) · [HLD](frontend-theme-persona/hld-opus.md) · [LLD](frontend-theme-persona/lld-opus.md) · [API](frontend-theme-persona/api-opus.md)
 - [React 前端应用](frontend-web/spec-opus.md) · [AC](frontend-web/ac-opus.md) · [TDD](frontend-web/tdd-opus.md) · [HLD](frontend-web/hld-opus.md) · [LLD](frontend-web/lld-opus.md) · [API](frontend-web/api-opus.md) · [评审处理记录](frontend-web/review-resolution-opus.md)
 - [多 Agent 协作流程 v2](collaboration-workflow/spec-opus.md) · [AC](collaboration-workflow/ac-opus.md) · [TDD](collaboration-workflow/tdd-opus.md) · [HLD](collaboration-workflow/hld-opus.md) · [LLD](collaboration-workflow/lld-opus.md) · [API](collaboration-workflow/api-opus.md) · [审阅意见处理记录](collaboration-workflow/review-resolution-opus.md)
+- [GitHub 原生协作](github-native-workflow/spec-opus.md) · [AC](github-native-workflow/ac-opus.md) · [TDD](github-native-workflow/tdd-opus.md) · [HLD](github-native-workflow/hld-opus.md) · [LLD](github-native-workflow/lld-opus.md) · [API](github-native-workflow/api-opus.md) · [ADR 0024](adr/0024-role-github-apps-and-native-review-opus.md) · [ADR 0025](adr/0025-rulesets-board-and-milestones-opus.md) · [ADR 0026](adr/0026-credentials-only-in-reviewed-main-opus.md) · [审阅意见处理记录](github-native-workflow/review-resolution-opus.md)
 - [ADR](adr/) · [CHANGELOG](../CHANGELOG.md) · [项目入口](../README.md)
 
 ## 新文档放哪里
