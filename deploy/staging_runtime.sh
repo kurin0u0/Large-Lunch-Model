@@ -24,8 +24,10 @@ reject_staging_test_env_vars() {
 #   - do_rollback()                 (returns 0 on rollback success, non-0 on failure)
 #   - handle_failed_candidate_hook() (args: <rollout_started> <rollback_succeeded>)
 #   - clear_deploy_in_progress()    (optional; removes persistent .deploy-in-progress marker)
+#   - run_reconcile_promotion()     (optional; prints "promoted" or "not_promoted", non-0 on failure)
 # Caller initializes:
 #   PROMOTED=false
+#   PROMOTION_STARTED=false
 #   ROLLOUT_STARTED=false
 #   ROLLBACK_ATTEMPTED=false
 #   ROLLBACK_SUCCEEDED=false
@@ -82,21 +84,41 @@ on_deploy_exit() {
   if [[ "${PROMOTED:-false}" != "true" ]]; then
     if [[ "${ROLLOUT_STARTED:-false}" == "true" && "${ROLLBACK_ATTEMPTED:-false}" != "true" ]]; then
       # FIRST step before ANY output: redirect stdout/stderr to host deploy log so a severed
-      # SSH session (SIGPIPE) cannot interrupt rollback.
+      # SSH session (SIGPIPE) cannot interrupt reconciliation or rollback.
       if [[ -n "${DEPLOY_LOG_FILE:-}" ]]; then
         mkdir -p "$(dirname "$DEPLOY_LOG_FILE")" 2>/dev/null || true
         exec >>"$DEPLOY_LOG_FILE" 2>&1
       fi
-      attempt_rollback_once || true
+      if [[ "${PROMOTION_STARTED:-false}" == "true" ]] && declare -F run_reconcile_promotion >/dev/null 2>&1; then
+        local reconcile_rc=0 reconcile_state=""
+        reconcile_state="$(run_reconcile_promotion)" || reconcile_rc=$?
+        if (( reconcile_rc == 0 )) && [[ "$reconcile_state" == "promoted" ]]; then
+          echo "WARNING: Deployment interrupted during promotion, but 'current' already points to candidate release; skipping rollback." >&2
+          PROMOTED=true
+          if declare -F clear_deploy_in_progress >/dev/null 2>&1; then
+            clear_deploy_in_progress || true
+          fi
+        elif (( reconcile_rc == 0 )) && [[ "$reconcile_state" == "not_promoted" ]]; then
+          attempt_rollback_once || true
+        else
+          echo "ERROR: Deployment interrupted during promotion AND link reconciliation failed (rc=${reconcile_rc}); skipping rollback (manual repair required)." >&2
+          ROLLBACK_ATTEMPTED=true
+          ROLLBACK_SUCCEEDED=false
+        fi
+      else
+        attempt_rollback_once || true
+      fi
     fi
 
-    if [[ -n "${CANDIDATE_DIR:-}" && -d "$CANDIDATE_DIR" ]]; then
-      handle_failed_candidate_hook "${ROLLOUT_STARTED:-false}" "${ROLLBACK_SUCCEEDED:-false}" || true
-    fi
+    if [[ "${PROMOTED:-false}" != "true" ]]; then
+      if [[ -n "${CANDIDATE_DIR:-}" && -d "$CANDIDATE_DIR" ]]; then
+        handle_failed_candidate_hook "${ROLLOUT_STARTED:-false}" "${ROLLBACK_SUCCEEDED:-false}" || true
+      fi
 
-    if [[ "${ROLLBACK_SUCCEEDED:-false}" == "true" || "${ROLLOUT_STARTED:-false}" != "true" ]]; then
-      if declare -F clear_deploy_in_progress >/dev/null 2>&1; then
-        clear_deploy_in_progress || true
+      if [[ "${ROLLBACK_SUCCEEDED:-false}" == "true" || "${ROLLOUT_STARTED:-false}" != "true" ]]; then
+        if declare -F clear_deploy_in_progress >/dev/null 2>&1; then
+          clear_deploy_in_progress || true
+        fi
       fi
     fi
   fi

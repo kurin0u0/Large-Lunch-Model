@@ -1526,6 +1526,183 @@ kill -TERM $$
         if p3.returncode != 143 or trace3.exists():
             errors.append(f"TERM after PROMOTED=true unexpectedly rolled back or wrong exit: rc={p3.returncode}")
 
+        # 2d (opus-R8-1): TERM during promotion when reconcile hook reports promoted -> NO rollback, NO handle-failure, CLEAR runs, exit 143
+        cand4 = td_path / "rel-cand4"
+        cand4.mkdir()
+        trace4 = td_path / "trace4.txt"
+        log4 = td_path / "deploy4.log"
+        s4 = td_path / "promo_term_promoted.sh"
+        s4.write_text(
+            f"""#!/usr/bin/env bash
+set -euo pipefail
+source "{runtime_sh}"
+CANDIDATE_DIR="{cand4}"
+DEPLOY_LOG_FILE="{log4}"
+PROMOTED=false
+PROMOTION_STARTED=true
+ROLLOUT_STARTED=true
+ROLLBACK_ATTEMPTED=false
+ROLLBACK_SUCCEEDED=false
+run_reconcile_promotion() {{
+  echo "RECONCILE" >> "{trace4}"
+  echo "promoted"
+  return 0
+}}
+do_rollback() {{
+  echo "ROLLBACK" >> "{trace4}"
+  return 0
+}}
+handle_failed_candidate_hook() {{
+  echo "HANDLE:$1:$2" >> "{trace4}"
+}}
+clear_deploy_in_progress() {{
+  echo "CLEAR" >> "{trace4}"
+}}
+init_deploy_traps
+kill -TERM $$
+""",
+            encoding="utf-8",
+        )
+        p4 = subprocess.run(["bash", str(s4)], cwd=ROOT, env=base_env, capture_output=True, text=True)
+        tr4 = trace4.read_text(encoding="utf-8").splitlines() if trace4.is_file() else []
+        if p4.returncode != 143 or tr4 != ["RECONCILE", "CLEAR"]:
+            errors.append(f"TERM during promotion (reconcile=promoted) unexpected result: rc={p4.returncode}, trace={tr4}")
+        if p4.stdout != "" or p4.stderr != "":
+            errors.append(f"TERM during promotion (reconcile=promoted) leaked output before log redirect: stdout={p4.stdout!r} stderr={p4.stderr!r}")
+
+        # 2e (opus-R8-1): TERM during promotion when reconcile hook reports not_promoted -> ROLLBACK runs ONCE, exit 143
+        cand5 = td_path / "rel-cand5"
+        cand5.mkdir()
+        trace5 = td_path / "trace5.txt"
+        log5 = td_path / "deploy5.log"
+        s5 = td_path / "promo_term_not_promoted.sh"
+        s5.write_text(
+            f"""#!/usr/bin/env bash
+set -euo pipefail
+source "{runtime_sh}"
+CANDIDATE_DIR="{cand5}"
+DEPLOY_LOG_FILE="{log5}"
+PROMOTED=false
+PROMOTION_STARTED=true
+ROLLOUT_STARTED=true
+ROLLBACK_ATTEMPTED=false
+ROLLBACK_SUCCEEDED=false
+run_reconcile_promotion() {{
+  echo "RECONCILE" >> "{trace5}"
+  echo "not_promoted"
+  return 0
+}}
+do_rollback() {{
+  echo "ROLLBACK" >> "{trace5}"
+  echo "rollback-after-not-promoted"
+  return 0
+}}
+handle_failed_candidate_hook() {{
+  echo "HANDLE:$1:$2" >> "{trace5}"
+}}
+clear_deploy_in_progress() {{
+  echo "CLEAR" >> "{trace5}"
+}}
+init_deploy_traps
+kill -TERM $$
+""",
+            encoding="utf-8",
+        )
+        p5 = subprocess.run(["bash", str(s5)], cwd=ROOT, env=base_env, capture_output=True, text=True)
+        tr5 = trace5.read_text(encoding="utf-8").splitlines() if trace5.is_file() else []
+        if p5.returncode != 143 or tr5 != ["RECONCILE", "ROLLBACK", "HANDLE:true:true", "CLEAR"]:
+            errors.append(f"TERM during promotion (reconcile=not_promoted) unexpected result: rc={p5.returncode}, trace={tr5}")
+        if p5.stdout != "" or p5.stderr != "":
+            errors.append(f"TERM during promotion (reconcile=not_promoted) leaked output: stdout={p5.stdout!r} stderr={p5.stderr!r}")
+        if not log5.is_file() or "rollback-after-not-promoted" not in log5.read_text(encoding="utf-8"):
+            errors.append("TERM during promotion (reconcile=not_promoted) did not write rollback output to DEPLOY_LOG_FILE")
+
+        # 2f (opus-R8-1): TERM during promotion when reconcile hook fails -> NO ROLLBACK, NO CLEAR, exit 143
+        cand6 = td_path / "rel-cand6"
+        cand6.mkdir()
+        trace6 = td_path / "trace6.txt"
+        log6 = td_path / "deploy6.log"
+        s6 = td_path / "promo_term_reconcile_fail.sh"
+        s6.write_text(
+            f"""#!/usr/bin/env bash
+set -euo pipefail
+source "{runtime_sh}"
+CANDIDATE_DIR="{cand6}"
+DEPLOY_LOG_FILE="{log6}"
+PROMOTED=false
+PROMOTION_STARTED=true
+ROLLOUT_STARTED=true
+ROLLBACK_ATTEMPTED=false
+ROLLBACK_SUCCEEDED=false
+run_reconcile_promotion() {{
+  echo "RECONCILE" >> "{trace6}"
+  echo "reconcile-boom" >&2
+  return 6
+}}
+do_rollback() {{
+  echo "ROLLBACK" >> "{trace6}"
+  return 0
+}}
+handle_failed_candidate_hook() {{
+  echo "HANDLE:$1:$2" >> "{trace6}"
+}}
+clear_deploy_in_progress() {{
+  echo "CLEAR" >> "{trace6}"
+}}
+init_deploy_traps
+kill -TERM $$
+""",
+            encoding="utf-8",
+        )
+        p6 = subprocess.run(["bash", str(s6)], cwd=ROOT, env=base_env, capture_output=True, text=True)
+        tr6 = trace6.read_text(encoding="utf-8").splitlines() if trace6.is_file() else []
+        if p6.returncode != 143 or tr6 != ["RECONCILE", "HANDLE:true:false"]:
+            errors.append(f"TERM during promotion (reconcile failed) unexpected result: rc={p6.returncode}, trace={tr6}")
+        if p6.stdout != "" or p6.stderr != "":
+            errors.append(f"TERM during promotion (reconcile failed) leaked output: stdout={p6.stdout!r} stderr={p6.stderr!r}")
+
+        # 2g (opus-R8-1): TERM with PROMOTION_STARTED=false -> reconcile hook is NOT called, rolls back as before
+        cand7 = td_path / "rel-cand7"
+        cand7.mkdir()
+        trace7 = td_path / "trace7.txt"
+        log7 = td_path / "deploy7.log"
+        s7 = td_path / "pre_promo_term_no_reconcile.sh"
+        s7.write_text(
+            f"""#!/usr/bin/env bash
+set -euo pipefail
+source "{runtime_sh}"
+CANDIDATE_DIR="{cand7}"
+DEPLOY_LOG_FILE="{log7}"
+PROMOTED=false
+PROMOTION_STARTED=false
+ROLLOUT_STARTED=true
+ROLLBACK_ATTEMPTED=false
+ROLLBACK_SUCCEEDED=false
+run_reconcile_promotion() {{
+  echo "RECONCILE" >> "{trace7}"
+  echo "promoted"
+  return 0
+}}
+do_rollback() {{
+  echo "ROLLBACK" >> "{trace7}"
+  return 0
+}}
+handle_failed_candidate_hook() {{
+  echo "HANDLE:$1:$2" >> "{trace7}"
+}}
+clear_deploy_in_progress() {{
+  echo "CLEAR" >> "{trace7}"
+}}
+init_deploy_traps
+kill -TERM $$
+""",
+            encoding="utf-8",
+        )
+        p7 = subprocess.run(["bash", str(s7)], cwd=ROOT, env=base_env, capture_output=True, text=True)
+        tr7 = trace7.read_text(encoding="utf-8").splitlines() if trace7.is_file() else []
+        if p7.returncode != 143 or tr7 != ["ROLLBACK", "HANDLE:true:true", "CLEAR"]:
+            errors.append(f"TERM with PROMOTION_STARTED=false unexpected result: rc={p7.returncode}, trace={tr7}")
+
     return errors
 
 

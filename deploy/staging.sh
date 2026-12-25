@@ -292,6 +292,8 @@ STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 CANDIDATE_DIR="$(mktemp -d "$RELEASES_DIR/rel-${STAMP}.XXXXXXXX")"
 DEPLOY_LOG_FILE="$root/logs/deploy-rollback.log"
 PROMOTED=false
+PROMOTION_STARTED=false
+PRIOR_PREVIOUS_TARGET=""
 ROLLOUT_STARTED=false
 ROLLBACK_ATTEMPTED=false
 ROLLBACK_SUCCEEDED=false
@@ -305,6 +307,16 @@ handle_failed_candidate_hook() {
 }
 clear_deploy_in_progress() {
   python3 "$RELEASE_MANAGER" clear-in-progress --staging-dir "$root/staging"
+}
+run_reconcile_promotion() {
+  local reconcile_args=(--staging-dir "$root/staging" --candidate-dir "$CANDIDATE_DIR")
+  if [[ -n "${PREV_RELEASE_DIR:-}" ]]; then
+    reconcile_args+=(--prev-release-dir "$PREV_RELEASE_DIR")
+  fi
+  if [[ -n "${PRIOR_PREVIOUS_TARGET:-}" ]]; then
+    reconcile_args+=(--prior-previous-target "$PRIOR_PREVIOUS_TARGET")
+  fi
+  python3 "$RELEASE_MANAGER" reconcile-promotion "${reconcile_args[@]}"
 }
 init_deploy_traps
 
@@ -608,16 +620,10 @@ promote_args=(--staging-dir "$root/staging" --candidate-dir "$CANDIDATE_DIR")
 if [[ -n "$PREV_RELEASE_DIR" ]]; then
   promote_args+=(--prev-release-dir "$PREV_RELEASE_DIR")
 fi
+PROMOTION_STARTED=true
 if ! python3 "$RELEASE_MANAGER" promote "${promote_args[@]}"; then
-  reconcile_args=(--staging-dir "$root/staging" --candidate-dir "$CANDIDATE_DIR")
-  if [[ -n "$PREV_RELEASE_DIR" ]]; then
-    reconcile_args+=(--prev-release-dir "$PREV_RELEASE_DIR")
-  fi
-  if [[ -n "$PRIOR_PREVIOUS_TARGET" ]]; then
-    reconcile_args+=(--prior-previous-target "$PRIOR_PREVIOUS_TARGET")
-  fi
   reconcile_rc=0
-  reconcile_state="$(python3 "$RELEASE_MANAGER" reconcile-promotion "${reconcile_args[@]}")" || reconcile_rc=$?
+  reconcile_state="$(run_reconcile_promotion)" || reconcile_rc=$?
   if (( reconcile_rc == 0 )) && [[ "$reconcile_state" == "promoted" ]]; then
     echo "WARNING: promote returned non-zero, but 'current' already points to candidate release; continuing as promoted." >&2
     PROMOTED=true
