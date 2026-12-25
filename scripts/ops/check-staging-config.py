@@ -1773,12 +1773,22 @@ def check_pre_deploy_backup_verifier_tests() -> list[str]:
         if res["archive"] != arch.name or res["database"] != "large_lunch_staging":
             errors.append(f"verify_pre_deploy_backup valid bundle returned unexpected result: {res}")
 
-        def expect_fail(label: str, run_id: str = "pre-0123456789abcdef", db: str = "large_lunch_staging"):
+        def expect_fail(
+            label: str,
+            run_id: str = "pre-0123456789abcdef",
+            db: str = "large_lunch_staging",
+            expected_substrings: tuple[str, ...] = (),
+        ):
             try:
                 vb.verify_pre_deploy_backup(bdir, st, run_id, db)
                 errors.append(f"verify_pre_deploy_backup unexpectedly accepted: {label}")
-            except vb.BackupVerificationError:
-                pass
+            except vb.BackupVerificationError as exc:
+                msg = str(exc)
+                for sub in expected_substrings:
+                    if sub not in msg:
+                        errors.append(
+                            f"verify_pre_deploy_backup error for {label} missing {sub!r}: {msg}"
+                        )
 
         # Wrong run_id (stale backup / skipped backup)
         expect_fail("mismatched run_id", run_id="pre-ffffffffffffffff")
@@ -1788,6 +1798,27 @@ def check_pre_deploy_backup_verifier_tests() -> list[str]:
         # Corrupted archive -> checksum mismatch
         arch.write_bytes(b"tampered-bytes")
         expect_fail("tampered archive checksum mismatch")
+
+        # opus-R8-3: status file run_id stale while manifest run_id (and everything else) is valid
+        arch, st = make_bundle(bdir)
+        st_doc = json.loads(st.read_text(encoding="utf-8"))
+        st_doc["run_id"] = "pre-stale00000000000"
+        st.write_text(json.dumps(st_doc) + "\n", encoding="utf-8")
+        expect_fail(
+            "stale status file run_id with valid manifest run_id",
+            expected_substrings=("Status file", "run_id mismatch"),
+        )
+
+        # opus-R8-3: manifest sha256 mismatch while .sha256 checksum file (and everything else) is valid
+        arch, st = make_bundle(bdir)
+        mp = bdir / f"{arch.name}.meta.json"
+        m = json.loads(mp.read_text(encoding="utf-8"))
+        m["sha256"] = ("0" * 64) if m["sha256"] != ("0" * 64) else ("1" * 64)
+        mp.write_text(json.dumps(m) + "\n", encoding="utf-8")
+        expect_fail(
+            "mismatched manifest sha256 with valid .sha256 file",
+            expected_substrings=("Manifest", "sha256 does not match"),
+        )
 
         # Restore archive, tamper manifest run_id
         arch, st = make_bundle(bdir)
