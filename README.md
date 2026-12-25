@@ -16,6 +16,21 @@
 - **确认**：2026-12-25 Owner 确认流程文档第 11 节的 10 条补充规则，本节点完成。用 GitHub 自带的看板、原生 Review 和规则集落地流程，另开需求 [#11](https://github.com/kurin0u0/Large-Lunch-Model/issues/11)。
 - 安全扫描、评测集回归、灰度和监控等还没有，缺口清单在流程文档的 6.4 和 7.1。节点文档：[docs/collaboration-workflow/](docs/collaboration-workflow/spec-opus.md)。
 
+## 2026-12-21 · 全栈云部署与运维工程 Phase 1（Neon）
+
+补齐面向单台 Linux x86_64 预发主机的全栈云部署编排、加密备份恢复与本地真后端联调工程（零 Cloudflare 依赖即可完成 Phase 1，不弱化任何线上安全守卫；公开仓库部署执行通道在 Owner 拍板前不注册自托管 Runner）：
+
+- **统一前端与边缘容器**：新增 [apps/web/Dockerfile](apps/web/Dockerfile)（构建期保留 ADR 0020 live Turnstile 守卫与 `pnpm check:dist`，运行期使用固定 digest 的非特权 Nginx 1.30.6 并内置独立 `/healthz` 配置），统一 [deploy/nginx.conf](deploy/nginx.conf) 与本地版 [deploy/nginx.local.conf](deploy/nginx.local.conf)（内部 `ingress` 固定 `cloudflared` 可信 IP、SPA/CSP、大小写与扩展名完整 404 屏蔽、SSE 无缓冲与同构 JSON 413 + CORS、调用方 `X-Request-Id` 透传与脱敏日志，见 [ADR 0024](docs/adr/0024-unified-unprivileged-web-nginx-neon.md)）。
+- **Staging 编排与三镜像 CI/CD**：升级 [deploy/compose.staging.yaml](deploy/compose.staging.yaml)、[deploy/staging.sh](deploy/staging.sh)、[deploy.yml](.github/workflows/deploy.yml) 与 [ci.yml](.github/workflows/ci.yml)（含 `scripts/ops/check-staging-config.py` 结构化校验）；本节点管理的 Compose 与前端 Dockerfile 外部基础镜像均固定多架构 digest；Redis 通过受限配置文件开启 `requirepass`（零 argv 密码）并保持 `noeviction`；配套 `4gb` / `2.4gb` 版本化内存档模板、应用容器 `read_only` + `cap_drop: [ALL]`、加密部署前备份、镜像+配置原子回滚与 `cloudflared` 就绪校验（[ADR 0025](docs/adr/0025-redis-auth-noeviction-and-resource-pinning-neon.md)）。
+- **宿主机、离线备份恢复与巡检**：新增 [deploy/bootstrap-vps.sh](deploy/bootstrap-vps.sh)（部署账号/属主/cron/内存档/同机安全 UFW/Phase 2 留空 fail closed，绝不在主机生成备份私钥）、[deploy/init-db-users.sh](deploy/init-db-users.sh)（四类最小权限账号、转义库名 `_` 通配符、迁移后按表授权与正负向验权）、[scripts/backup/generate-backup-keypair.sh](scripts/backup/generate-backup-keypair.sh)、[scripts/backup/backup-mysql.sh](scripts/backup/backup-mysql.sh)（专用 `llm_backup` 加密备份、校验后发布成功标记与限定范围 R2 清理）、[scripts/backup/restore-drill.sh](scripts/backup/restore-drill.sh)（`--network none` + tmpfs 数据目录 + 强制 `.sha256`/`.meta.json`/选择性重放校验）与 [scripts/ops/health-monitor.sh](scripts/ops/health-monitor.sh)（专用 `llm_monitor` 巡检，[ADR 0026](docs/adr/0026-asymmetric-streaming-backup-and-two-phase-rollout-neon.md)）。
+- **评审与验证**：合入前由 Claude（`-opus`）与 Codex（`-astra`）独立双审（共 54 条意见），逐条处理记在[审阅意见处理记录](docs/staging-deployment/review-resolution-neon.md)；完整本地真后端验证入口见 [scripts/verify-fullstack.sh](scripts/verify-fullstack.sh)，各验收项的实际验证环境与 Phase 2 待执行项见 [AC](docs/staging-deployment/ac-neon.md)。
+
+```sh
+./scripts/verify-fullstack.sh   # 本地零 Cloudflare 跑通全栈真后端联调 + 加密备份恢复演练 + 监控验证
+```
+
+本节点文档：[Spec](docs/staging-deployment/spec-neon.md)、[AC](docs/staging-deployment/ac-neon.md)、[TDD](docs/staging-deployment/tdd-neon.md)、[HLD](docs/staging-deployment/hld-neon.md)、[LLD](docs/staging-deployment/lld-neon.md)、[ADR 0024–0026](docs/adr/)、[API 说明](docs/staging-deployment/api-neon.md)、[审阅意见处理记录](docs/staging-deployment/review-resolution-neon.md)、[全栈 CI/CD 与部署手册](docs/05-delivery/backend-delivery.md) 与 [CHANGELOG](CHANGELOG.md)。
+
 ## 2026-12-20 · React 前端应用（Opus）
 
 前端应用写好了，在 [apps/web/](apps/web/README.md)。目前先连 mock 数据，后端接口稳定后可以直接联调。

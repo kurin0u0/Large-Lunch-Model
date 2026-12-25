@@ -1,9 +1,9 @@
-name: Deploy backend to staging
+name: Deploy stack to staging
 on:
   workflow_dispatch:
 
 concurrency:
-  group: staging-backend
+  group: staging-stack
   cancel-in-progress: false
 
 permissions: {}
@@ -12,7 +12,7 @@ jobs:
   release:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 40
     permissions:
       actions: read
       contents: read
@@ -20,6 +20,7 @@ jobs:
     outputs:
       api: ${{ steps.publish.outputs.api }}
       ai: ${{ steps.publish.outputs.ai }}
+      web: ${{ steps.publish.outputs.web }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -36,10 +37,28 @@ jobs:
           java-version: "21"
           cache: maven
           cache-dependency-path: services/business-api/**/pom.xml
-      - name: Verify JAR and image pair
+      - name: Verify backend JAR and 2x2 image pair
         run: |
           (cd services/business-api && ./mvnw -B -ntp verify)
           BACKEND_RELEASE_TAG="$GITHUB_SHA" ./scripts/verify-backend.sh
+      - name: Build and verify production web image (linux/amd64, live Turnstile)
+        env:
+          STAGING_TURNSTILE_SITE_KEY: ${{ vars.STAGING_TURNSTILE_SITE_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$STAGING_TURNSTILE_SITE_KEY" ]] || [[ "$STAGING_TURNSTILE_SITE_KEY" =~ ^[123]x0+[A-F]{2}$ ]]; then
+            echo "STAGING_TURNSTILE_SITE_KEY repository variable must be set to a live Cloudflare Turnstile site key." >&2
+            exit 1
+          fi
+          docker build --platform linux/amd64 \
+            --build-arg PUBLIC_TURNSTILE_MODE=live \
+            --build-arg PUBLIC_TURNSTILE_SITE_KEY="$STAGING_TURNSTILE_SITE_KEY" \
+            -t "lunch-web:$GITHUB_SHA" \
+            apps/web
+          docker run --rm --add-host api:127.0.0.1 --entrypoint nginx \
+            -v "$PWD/deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro" \
+            -v "$PWD/apps/web/deploy/security-headers.conf:/etc/nginx/snippets/llm-security-headers.conf:ro" \
+            "lunch-web:$GITHUB_SHA" -t
       - name: Publish tested image digests
         id: publish
         env:
@@ -48,7 +67,7 @@ jobs:
           set -euo pipefail
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           trap 'docker logout ghcr.io' EXIT
-          for service in api ai; do
+          for service in api ai web; do
             package="ghcr.io/${GITHUB_REPOSITORY,,}-$service"
             image="$package:$GITHUB_SHA"
             docker tag "lunch-$service:$GITHUB_SHA" "$image"
@@ -60,6 +79,7 @@ jobs:
           done
 
   deploy:
+    # 第二阶段改为 GitHub 托管 job 通过受限 SSH（authorized_keys command= + staging environment secret）部署，不要给公开仓库注册自托管 Runner（见 ADR 0026，2026-12-25 Owner 拍板）。
     needs: release
     environment: staging
     runs-on: [self-hosted, linux, x64, large-lunch-staging]
@@ -76,6 +96,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           API_IMAGE: ${{ needs.release.outputs.api }}
           AI_IMAGE: ${{ needs.release.outputs.ai }}
+          WEB_IMAGE: ${{ needs.release.outputs.web }}
+          STAGING_PUBLIC_HEALTH_URL: ${{ vars.STAGING_PUBLIC_HEALTH_URL }}
         run: |
           export DOCKER_CONFIG
           DOCKER_CONFIG=$(mktemp -d "$RUNNER_TEMP/lunch-docker.XXXXXXXX")

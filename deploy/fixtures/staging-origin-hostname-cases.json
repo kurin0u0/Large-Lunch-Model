@@ -1,0 +1,161 @@
+{
+  "description": "Shared cross-language origin and hostname parity fixture for Java AuthSettings.java (java.net.URI) and Python scripts/ops/validate_staging_env.py. Strictly separates rules actually enforced by AuthSettings.java from additional staging pre-flight tightenings enforced by Python.",
+  "java_and_python_accept_origins": [
+    "https://staging.largelunch.org",
+    "https://app.example.org",
+    "https://sub-1.a1.org",
+    "https://staging.largelunch.org:8443",
+    "https://xn--bcher-kva.example.org",
+    "https://app.b1"
+  ],
+  "java_and_python_reject_origins": [
+    {
+      "value": "https://sample.123",
+      "reason": "Java java.net.URI requires hostname rightmost label to start with an ASCII letter"
+    },
+    {
+      "value": "https://app.1a",
+      "reason": "Java java.net.URI requires hostname rightmost label to start with an ASCII letter"
+    },
+    {
+      "value": "https://123",
+      "reason": "Numeric-only rightmost label rejected by java.net.URI"
+    },
+    {
+      "value": "https://-bad.example.org",
+      "reason": "Leading hyphen in label rejected by java.net.URI"
+    },
+    {
+      "value": "https://bad-.example.org",
+      "reason": "Trailing hyphen in label rejected by java.net.URI"
+    },
+    {
+      "value": "https://app..example.org",
+      "reason": "Empty DNS label rejected by java.net.URI"
+    },
+    {
+      "value": "https://bad_host.example.org",
+      "reason": "Underscore in hostname rejected by java.net.URI"
+    },
+    {
+      "value": "http://app.example.org",
+      "reason": "Non-HTTPS scheme rejected in non-local mode"
+    },
+    {
+      "value": "https://user@app.example.org",
+      "reason": "Userinfo in origin rejected by AuthSettings"
+    },
+    {
+      "value": "https://app.example.org/",
+      "reason": "Trailing slash makes origin non-canonical"
+    },
+    {
+      "value": "https://app.example.org/app",
+      "reason": "Path component rejected by AuthSettings"
+    },
+    {
+      "value": "https://app.example.org?token=abc",
+      "reason": "Query string rejected by AuthSettings"
+    },
+    {
+      "value": "https://app.example.org#frag",
+      "reason": "Fragment rejected by AuthSettings"
+    }
+  ],
+  "python_stricter_reject_origins": [
+    {
+      "value": "https://app.example.org:99999",
+      "reason": "Python staging pre-flight enforces TCP port range [1, 65535] (java.net.URI accepts arbitrary integer ports)"
+    },
+    {
+      "value": "https://example.com",
+      "reason": "Python staging pre-flight rejects reserved placeholder domain example.com"
+    },
+    {
+      "value": "https://sub.example.com",
+      "reason": "Python staging pre-flight rejects *.example.com placeholder domain"
+    },
+    {
+      "value": "https://app.test",
+      "reason": "Python staging pre-flight rejects *.test domain"
+    },
+    {
+      "value": "https://localhost",
+      "reason": "Python staging pre-flight rejects local host in AUTH_ALLOWED_ORIGINS"
+    },
+    {
+      "value": "https://127.0.0.1",
+      "reason": "Python staging pre-flight rejects loopback IP literal"
+    },
+    {
+      "value": "https://203.0.113.10",
+      "reason": "Python staging pre-flight requires DNS hostname (rejects raw IPv4 literal)"
+    },
+    {
+      "value": "https://app.example.org.",
+      "reason": "Python staging pre-flight rejects trailing dot in origin hostname"
+    },
+    {
+      "value": "https://PHASE2_REPLACE.org",
+      "reason": "Python staging pre-flight rejects PHASE2_REPLACE placeholder"
+    }
+  ],
+  "java_and_python_accept_hostnames": [
+    "staging.largelunch.org",
+    "app.example.org",
+    "sub-1.a1.org",
+    "app.b1"
+  ],
+  "java_and_python_reject_hostnames": [
+    {
+      "value": "localhost",
+      "reason": "AuthSettings.java explicitly rejects localhost in TURNSTILE_ALLOWED_HOSTNAMES"
+    },
+    {
+      "value": "127.0.0.1",
+      "reason": "AuthSettings.java explicitly rejects 127.0.0.1 in TURNSTILE_ALLOWED_HOSTNAMES"
+    }
+  ],
+  "python_stricter_reject_hostnames": [
+    {
+      "value": "sample.123",
+      "reason": "Python staging pre-flight enforces strict DNS hostname rules on Turnstile list (rightmost label starts with letter)"
+    },
+    {
+      "value": "app.1a",
+      "reason": "Python staging pre-flight enforces strict DNS hostname rules on Turnstile list (rightmost label starts with letter)"
+    },
+    {
+      "value": "-bad.example.org",
+      "reason": "Python staging pre-flight rejects leading hyphen in Turnstile hostname"
+    },
+    {
+      "value": "bad-.example.org",
+      "reason": "Python staging pre-flight rejects trailing hyphen in Turnstile hostname"
+    },
+    {
+      "value": "app..example.org",
+      "reason": "Python staging pre-flight rejects empty label in Turnstile hostname"
+    },
+    {
+      "value": "bad_host.example.org",
+      "reason": "Python staging pre-flight rejects underscore in Turnstile hostname"
+    },
+    {
+      "value": "example.com",
+      "reason": "Placeholder domain rejected in staging"
+    },
+    {
+      "value": "sub.example.com",
+      "reason": "Placeholder subdomain rejected in staging"
+    },
+    {
+      "value": "staging.test",
+      "reason": ".test domain rejected in staging"
+    },
+    {
+      "value": "PHASE2_REPLACE.org",
+      "reason": "Placeholder marker rejected in staging"
+    }
+  ]
+}

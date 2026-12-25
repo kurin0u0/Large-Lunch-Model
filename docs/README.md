@@ -71,6 +71,7 @@
 - [逐项验收结论（Astra）](backend-review/ac-astra.md)
 - [Codex React 前端 CR（Astra）](04-reviews/frontend-web-review-astra.md)、[Antigravity React 前端 CR（Gemini Neon）](04-reviews/frontend-web-review-neon.md)；处理结果见[评审处理记录（Opus）](frontend-web/review-resolution-opus.md)
 - [Antigravity 协作流程 v2 审阅（Gemini Neon）](04-reviews/collaboration-workflow-review-neon.md)、[复查（Gemini Neon）](04-reviews/collaboration-workflow-rereview-neon.md)；Owner 确认后的小单（PR #10）：[审阅（Gemini Neon）](04-reviews/confirm-workflow-rules-review-neon.md)、[复查（Gemini Neon）](04-reviews/confirm-workflow-rules-rereview-neon.md)；处理结果见[审阅意见处理记录（Opus）](collaboration-workflow/review-resolution-opus.md)
+- [Claude 全栈云部署 CR（Opus）](04-reviews/staging-deployment-review-opus.md)、[Codex 全栈云部署 CR（Astra）](04-reviews/staging-deployment-review-astra.md)；处理结果见[审阅意见处理记录（Neon）](staging-deployment/review-resolution-neon.md)
 
 - [数据挖掘 V5 审阅（Astra）](04-reviews/data-mining-v5-review-astra.md)
 - [数据挖掘 V5 评审（Opus）](04-reviews/data-mining-v5-review-opus.md)
@@ -78,11 +79,12 @@
 ## 05 开发、交付与部署
 
 - [本地开发要求](05-delivery/local-development.md)
-- [后端 CI/CD 与部署手册](05-delivery/backend-delivery.md)
+- [全栈 CI/CD 与部署手册](05-delivery/backend-delivery.md)
 - [VPS 与 Cloudflare 部署要求](05-delivery/deployment-requirements.md)
 
 ## 开发节点与技术决策
 
+- [全栈云部署与运维工程（Phase 1）](staging-deployment/spec-neon.md) · [AC](staging-deployment/ac-neon.md) · [TDD](staging-deployment/tdd-neon.md) · [HLD](staging-deployment/hld-neon.md) · [LLD](staging-deployment/lld-neon.md) · [API](staging-deployment/api-neon.md) · [审阅意见处理记录](staging-deployment/review-resolution-neon.md)
 - [后端双评审修复](backend-review/spec-astra.md) · [AC](backend-review/ac-astra.md) · [TDD](backend-review/tdd-astra.md) · [HLD](backend-review/hld-astra.md) · [LLD](backend-review/lld-astra.md) · [API](backend-review/api-astra.md)
 - [前端 UI/UX 设计](frontend-ui-ux/spec-opus.md) · [AC](frontend-ui-ux/ac-opus.md) · [TDD](frontend-ui-ux/tdd-opus.md) · [HLD](frontend-ui-ux/hld-opus.md) · [LLD](frontend-ui-ux/lld-opus.md) · [API](frontend-ui-ux/api-opus.md)
 - [暗色主题与 AI 娘看板娘](frontend-theme-persona/spec-opus.md) · [AC](frontend-theme-persona/ac-opus.md) · [TDD](frontend-theme-persona/tdd-opus.md) · [HLD](frontend-theme-persona/hld-opus.md) · [LLD](frontend-theme-persona/lld-opus.md) · [API](frontend-theme-persona/api-opus.md)
