@@ -43,8 +43,14 @@ case "$PHASE" in
   *) echo "Invalid --phase '$PHASE' (use auto, pre-migrate, or post-migrate)" >&2; exit 2 ;;
 esac
 
-# Reject any test-only environment variables unless --ci-test-mode is explicitly passed (astra-R4-P1-3).
+# Reject any test-only environment variables unless --ci-test-mode is explicitly passed (astra-R4-P1-3, astra-R5-P2-7).
+_exported_vars=""
+if ! _exported_vars="$(compgen -e)"; then
+  echo "ERROR: Failed to enumerate exported environment variables (compgen -e)." >&2
+  exit 2
+fi
 while IFS= read -r _var; do
+  [[ -z "$_var" ]] && continue
   case "$_var" in
     INIT_DB_DIRECT_MYSQL_*|INIT_DB_TEST_*)
       if [[ -n "${!_var:-}" && "$CI_TEST_MODE" != "true" ]]; then
@@ -53,7 +59,11 @@ while IFS= read -r _var; do
       fi
       ;;
   esac
-done < <(compgen -e)
+done <<< "$_exported_vars"
+if [[ -n "${INIT_DB_TEST_FAIL_PROBE_CLEANUP:-}" && "$CI_TEST_MODE" != "true" ]]; then
+  echo "ERROR: INIT_DB_TEST_FAIL_PROBE_CLEANUP requires explicit --ci-test-mode flag." >&2
+  exit 2
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -77,6 +87,10 @@ DIRECT_MYSQL_HOST="${INIT_DB_DIRECT_MYSQL_HOST:-}"
 DIRECT_MYSQL_PORT="${INIT_DB_DIRECT_MYSQL_PORT:-}"
 DIRECT_MYSQL_MODE=false
 if [[ -n "$DIRECT_MYSQL_HOST" || -n "$DIRECT_MYSQL_PORT" ]]; then
+  if [[ "$CI_TEST_MODE" != "true" ]]; then
+    echo "ERROR: Direct MySQL mode requires explicit --ci-test-mode flag." >&2
+    exit 2
+  fi
   [[ -n "$DIRECT_MYSQL_HOST" ]] || { echo "ERROR: INIT_DB_DIRECT_MYSQL_HOST must be set when enabling direct MySQL mode." >&2; exit 2; }
   DIRECT_MYSQL_PORT="${DIRECT_MYSQL_PORT:-3306}"
   [[ "$DIRECT_MYSQL_HOST" =~ ^[A-Za-z0-9.:-]+$ ]] || { echo "ERROR: Invalid INIT_DB_DIRECT_MYSQL_HOST: $DIRECT_MYSQL_HOST" >&2; exit 2; }
@@ -766,9 +780,15 @@ CREATED_PROBE_DB=""
 drop_created_probe_db() {
   if [[ -n "$CREATED_PROBE_DB" ]]; then
     local db_to_drop="$CREATED_PROBE_DB"
-    if [[ "$DIRECT_MYSQL_MODE" == "true" && "${INIT_DB_TEST_FAIL_PROBE_CLEANUP:-false}" == "true" ]]; then
-      echo "WARNING: Failed to drop temporary wildcard probe database '${db_to_drop}' (CI test hook INIT_DB_TEST_FAIL_PROBE_CLEANUP=true)." >&2
-      return 1
+    if [[ "${INIT_DB_TEST_FAIL_PROBE_CLEANUP:-false}" == "true" ]]; then
+      if [[ "$CI_TEST_MODE" != "true" ]]; then
+        echo "ERROR: INIT_DB_TEST_FAIL_PROBE_CLEANUP requires explicit --ci-test-mode flag." >&2
+        exit 2
+      fi
+      if [[ "$DIRECT_MYSQL_MODE" == "true" ]]; then
+        echo "WARNING: Failed to drop temporary wildcard probe database '${db_to_drop}' (CI test hook INIT_DB_TEST_FAIL_PROBE_CLEANUP=true)." >&2
+        return 1
+      fi
     fi
     if ! mysql_root -e "DROP DATABASE IF EXISTS \`${db_to_drop}\`;"; then
       echo "WARNING: Failed to drop temporary wildcard probe database '${db_to_drop}'!" >&2

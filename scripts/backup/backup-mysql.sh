@@ -36,8 +36,14 @@ EOF
   esac
 done
 
-# Reject any test-only environment variables unless --ci-test-mode is explicitly passed (astra-R4-P1-3).
+# Reject any test-only environment variables unless --ci-test-mode is explicitly passed (astra-R4-P1-3, astra-R5-P2-7).
+_exported_vars=""
+if ! _exported_vars="$(compgen -e)"; then
+  echo "ERROR: Failed to enumerate exported environment variables (compgen -e)." >&2
+  exit 2
+fi
 while IFS= read -r _var; do
+  [[ -z "$_var" ]] && continue
   case "$_var" in
     BACKUP_TEST_*|BACKUP_DIRECT_MYSQL_*)
       if [[ -n "${!_var:-}" && "$CI_TEST_MODE" != "true" ]]; then
@@ -46,7 +52,7 @@ while IFS= read -r _var; do
       fi
       ;;
   esac
-done < <(compgen -e)
+done <<< "$_exported_vars"
 
 if [[ -n "$BACKUP_RUN_ID" && ! "$BACKUP_RUN_ID" =~ ^[A-Za-z0-9._-]{8,128}$ ]]; then
   echo "ERROR: Invalid --run-id format." >&2
@@ -79,6 +85,8 @@ SHA_PART=""
 META_PART=""
 DB_LOCK_HELD=false
 R2_LOCK_HELD=false
+# Populated ONLY after resolve_backup_config validates BACKUP_DIR (astra-R5-P2-9).
+STATUS_DIR=""
 
 write_status_file() {
   local target="$1" status="$2" archive_base="$3" r2_cfg="$4" r2_flag="$5" stage_val="$6"
@@ -111,13 +119,12 @@ INNER_PY
 
 record_status() {
   local status="$1" archive_base="$2"
-  local status_dir="${BACKUP_DIR:-$LUNCH_ROOT/backups}"
-  [[ "$status_dir" == /* ]] || status_dir="$LUNCH_ROOT/backups"
+  [[ -n "$STATUS_DIR" ]] || return 0
   if [[ "$BACKUP_PREFIX" == "mysql" ]]; then
-    write_status_file "$status_dir/latest-scheduled-status.json" "$status" "$archive_base" "$R2_CONFIGURED" "$R2_UPLOADED" "$STAGE"
-    write_status_file "$status_dir/latest-status.json" "$status" "$archive_base" "$R2_CONFIGURED" "$R2_UPLOADED" "$STAGE"
+    write_status_file "$STATUS_DIR/latest-scheduled-status.json" "$status" "$archive_base" "$R2_CONFIGURED" "$R2_UPLOADED" "$STAGE"
+    write_status_file "$STATUS_DIR/latest-status.json" "$status" "$archive_base" "$R2_CONFIGURED" "$R2_UPLOADED" "$STAGE"
   else
-    write_status_file "$status_dir/latest-${BACKUP_PREFIX}-status.json" "$status" "$archive_base" "$R2_CONFIGURED" "$R2_UPLOADED" "$STAGE"
+    write_status_file "$STATUS_DIR/latest-${BACKUP_PREFIX}-status.json" "$status" "$archive_base" "$R2_CONFIGURED" "$R2_UPLOADED" "$STAGE"
   fi
 }
 
@@ -133,10 +140,8 @@ cleanup() {
     flock -u 7 >/dev/null 2>&1 || true
     exec 7>&- 2>/dev/null || true
   fi
-  local status_dir="${BACKUP_DIR:-$LUNCH_ROOT/backups}"
-  [[ "$status_dir" == /* ]] || status_dir="$LUNCH_ROOT/backups"
-  if [[ "$SUCCESS" != "true" && -n "$status_dir" && "$BACKUP_PREFIX" =~ ^[a-z0-9-]+$ ]]; then
-    if mkdir -p "$status_dir" 2>/dev/null; then
+  if [[ "$SUCCESS" != "true" && -n "$STATUS_DIR" && "$BACKUP_PREFIX" =~ ^[a-z0-9-]+$ ]]; then
+    if validate_abs_backup_dir "$STATUS_DIR" >/dev/null 2>&1 && mkdir -p "$STATUS_DIR" 2>/dev/null; then
       local archive_base="none"
       if [[ -n "$ARCHIVE" ]]; then
         archive_base="$(basename "$ARCHIVE")"
@@ -198,8 +203,9 @@ read_env_val() {
 STAGE="load_config"
 [[ "$BACKUP_PREFIX" =~ ^[a-z0-9-]+$ ]] || { echo "ERROR: Invalid BACKUP_PREFIX: $BACKUP_PREFIX" >&2; exit 2; }
 
-# Shared precedence (process env > backup.env > defaults) + strict absolute BACKUP_DIR check (astra-R4-P2-7, P2-8).
+# Shared precedence (process env > backup.env > defaults) + strict absolute BACKUP_DIR check (astra-R4-P2-7, P2-8, astra-R5-P2-9).
 resolve_backup_config "$ENV_FILE_TOOL" "$LUNCH_ROOT" "$LUNCH_ENV_DIR"
+STATUS_DIR="$BACKUP_DIR"
 BACKUP_SKIP_R2="${BACKUP_SKIP_R2:-false}"
 BACKUP_ALLOW_ROOT_FALLBACK="${BACKUP_ALLOW_ROOT_FALLBACK:-false}"
 BACKUP_ALLOW_EMPTY_DB="${BACKUP_ALLOW_EMPTY_DB:-false}"
@@ -210,6 +216,10 @@ EXPECTED_BACKUP_DB_NAME="${EXPECTED_BACKUP_DB_NAME:-}"
 
 # Test-only switch for CI config precedence verification: prints ONLY the 6 whitelisted config keys and exits 0.
 if [[ "${BACKUP_TEST_PRINT_EFFECTIVE_CONFIG:-false}" == "true" ]]; then
+  if [[ "$CI_TEST_MODE" != "true" ]]; then
+    echo "ERROR: BACKUP_TEST_PRINT_EFFECTIVE_CONFIG requires explicit --ci-test-mode flag." >&2
+    exit 2
+  fi
   SUCCESS=true
   printf 'BACKUP_CRYPTO=%s\n' "$BACKUP_CRYPTO"
   printf 'BACKUP_PUBLIC_KEY=%s\n' "$BACKUP_PUBLIC_KEY"
@@ -228,7 +238,11 @@ FLYWAY_VERSION_SQL="$(tr -d '\n' < "$FLYWAY_SQL_FILE")"
 DIRECT_MYSQL_HOST="${BACKUP_DIRECT_MYSQL_HOST:-}"
 DIRECT_MYSQL_PORT="${BACKUP_DIRECT_MYSQL_PORT:-}"
 DIRECT_SNAPSHOT_TEST_MODE=false
-if [[ -n "$DIRECT_MYSQL_HOST" || -n "$DIRECT_MYSQL_PORT" || "${BACKUP_TEST_EMIT_SNAPSHOT_ONLY:-false}" == "true" ]]; then
+if [[ -n "$DIRECT_MYSQL_HOST" || -n "$DIRECT_MYSQL_PORT" || -n "${BACKUP_DIRECT_MYSQL_USER:-}" || -n "${BACKUP_DIRECT_MYSQL_DB:-}" || "${BACKUP_TEST_EMIT_SNAPSHOT_ONLY:-false}" == "true" || -n "${BACKUP_TEST_MANIFEST_OUT:-}" ]]; then
+  if [[ "$CI_TEST_MODE" != "true" ]]; then
+    echo "ERROR: Direct MySQL / snapshot test mode requires explicit --ci-test-mode flag." >&2
+    exit 2
+  fi
   [[ -n "$DIRECT_MYSQL_HOST" && "${BACKUP_TEST_EMIT_SNAPSHOT_ONLY:-false}" == "true" ]] || {
     echo "ERROR: Both BACKUP_DIRECT_MYSQL_HOST and BACKUP_TEST_EMIT_SNAPSHOT_ONLY=true are required for direct snapshot test mode." >&2
     exit 2
@@ -396,6 +410,10 @@ INNER_PY
 
 # Execute direct snapshot-only test mode and exit before touching Docker/encryption/status files.
 if [[ "$DIRECT_SNAPSHOT_TEST_MODE" == "true" ]]; then
+  if [[ "$CI_TEST_MODE" != "true" ]]; then
+    echo "ERROR: Direct snapshot test mode requires explicit --ci-test-mode flag." >&2
+    exit 2
+  fi
   SUCCESS=true
   snap_json="$(capture_snapshot_json)" || { echo "ERROR: Direct snapshot capture failed." >&2; exit 1; }
   test_out="${BACKUP_TEST_MANIFEST_OUT:-}"
