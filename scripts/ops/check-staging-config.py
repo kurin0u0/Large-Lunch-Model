@@ -612,6 +612,22 @@ def check_init_db_users_safety() -> list[str]:
             errors.append(
                 f"deploy/init-db-users.sh must pass -r (--raw) when reading {table_name} into {var_name}"
             )
+
+    # astra-R6-P3-4 & astra-R6-P3-5: CI cleanup excludes sentinel from generic probe sweep; c6 sets flag right after CREATE USER
+    ci_text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    if 'list_new_probe_dbs ""' in ci_text:
+        errors.append('astra-R6-P3-4: .github/workflows/ci.yml cleanup must pass "largexlunch_ci" to list_new_probe_dbs so generic sweep never drops sentinel')
+    if 'list_new_probe_dbs "largexlunch_ci" 2>/dev/null' not in ci_text:
+        errors.append('astra-R6-P3-4: .github/workflows/ci.yml cleanup missing list_new_probe_dbs "largexlunch_ci" guard')
+    c6_create = """mysql_root_ci -e "CREATE USER 'llm_app'@'192.0.2.%' IDENTIFIED BY '${APP_PW}' REQUIRE SSL;" """.strip()
+    c6_flag = "CREATED_C6_USER=true"
+    c6_grant = """mysql_root_ci -e "GRANT SELECT ON large_lunch_ci.catalog_state TO 'llm_app'@'192.0.2.%';" """.strip()
+    idx_cr = ci_text.find(c6_create)
+    idx_fl = ci_text.find(c6_flag)
+    idx_gr = ci_text.find(c6_grant)
+    if idx_cr == -1 or idx_fl == -1 or idx_gr == -1 or not (idx_cr < idx_fl < idx_gr):
+        errors.append("astra-R6-P3-5: .github/workflows/ci.yml c6 must run CREATE USER, set CREATED_C6_USER=true, then run GRANT separately")
+
     return errors
 
 
@@ -1569,16 +1585,187 @@ def check_release_manager_tests() -> list[str]:
         if res_hf["action"] != "renamed" or r1.exists() or not (rel_root / f"failed-{r1.name}").is_dir():
             errors.append(f"astra-R5-P2-5: handle_failed_candidate skipped in-progress candidate r1: {res_hf}")
 
-        # astra-R5-P2-6: candidate-scoped clear_deploy_in_progress only removes matching candidate & is idempotent
+        # astra-R5-P2-6 & astra-R6-P3-3: candidate-scoped clear_deploy_in_progress validates staging releases/ ownership,
+        # supports rel-* and renamed failed-rel-*, rejects foreign paths with same basename, and is idempotent
         rm.mark_deploy_in_progress(stg, r3, r4)
         with contextlib.redirect_stderr(io.StringIO()):
             rm.clear_deploy_in_progress(stg, r_old)
         if not (stg / rm.IN_PROGRESS_MARKER).is_file():
             errors.append("astra-R5-P2-6: clear_deploy_in_progress removed another candidate's marker")
-        rm.clear_deploy_in_progress(stg, r3)
+        foreign_cand = Path(td) / "other-staging" / "releases" / r3.name
+        try:
+            rm.clear_deploy_in_progress(stg, foreign_cand)
+            errors.append("astra-R6-P3-3: clear_deploy_in_progress accepted foreign candidate path with matching basename")
+        except rm.ReleaseError:
+            pass
+        if not (stg / rm.IN_PROGRESS_MARKER).is_file():
+            errors.append("astra-R6-P3-3: clear_deploy_in_progress deleted marker when given foreign candidate path")
+        # Renamed failed-rel-* child of THIS releases/ clears matching rel-* marker idempotently
+        rm.clear_deploy_in_progress(stg, rel_root / f"failed-{r3.name}")
         if (stg / rm.IN_PROGRESS_MARKER).exists():
-            errors.append("astra-R5-P2-6: clear_deploy_in_progress did not remove matching candidate marker")
-        rm.clear_deploy_in_progress(stg, r3)  # idempotent second call
+            errors.append("astra-R6-P3-3: clear_deploy_in_progress did not clear marker via renamed failed-rel-* path")
+        rm.clear_deploy_in_progress(stg, r3)  # idempotent second call after removal
+
+    # 19. astra-R6-P1-1: preflight repairs missing/stale .last-unrecovered-failed when .failed-release already exists,
+    #     preserves .deploy-in-progress if pointer write/verify fails, and refuses corrupt/unreadable marker without deleting it
+    with tempfile.TemporaryDirectory() as td:
+        stg = Path(td)
+        rel_root = stg / "releases"
+        rel_root.mkdir()
+        r0 = _make_valid_release(rel_root, "rel-20261225T000000Z.000")
+        r1 = _make_valid_release(rel_root, "rel-20261225T000001Z.111")
+        r2 = _make_valid_release(rel_root, "rel-20261225T000002Z.222")
+        rm.atomic_symlink(f"releases/{r0.name}", stg / "current")
+        rm.mark_deploy_in_progress(stg, r1, r0)
+
+        # 19a: Inject failure between .failed-release and .last-unrecovered-failed replace
+        def fail_replace(_src: Path, _dst: Path):
+            raise OSError("simulated disk full on pointer replace")
+
+        try:
+            rm.handle_failed_candidate(stg, r1, rollout_started=True, rollback_succeeded=False, replace_fn=fail_replace)
+            errors.append("astra-R6-P1-1 (19a): handle_failed_candidate swallowed pointer replace failure")
+        except rm.ReleaseError:
+            pass
+        if not (r1 / rm.FAILED_MARKER).is_file() or (stg / rm.UNRECOVERED_POINTER).exists():
+            errors.append("astra-R6-P1-1 (19a): setup did not leave .failed-release without .last-unrecovered-failed")
+
+        # If pointer write ALSO fails during preflight, preflight must fail AND keep .deploy-in-progress intact
+        try:
+            rm.preflight_check_links(stg, replace_fn=fail_replace)
+            errors.append("astra-R6-P1-1 (19a): preflight succeeded despite pointer write failure")
+        except rm.ReleaseError:
+            pass
+        if not (stg / rm.IN_PROGRESS_MARKER).is_file():
+            errors.append("astra-R6-P1-1 (19a): preflight deleted .deploy-in-progress even though pointer write failed")
+
+        # When pointer write succeeds on next preflight, it MUST backfill & verify .last-unrecovered-failed before deleting marker
+        warn_19a = io.StringIO()
+        with contextlib.redirect_stderr(warn_19a):
+            rm.preflight_check_links(stg)
+        unrec_p = stg / rm.UNRECOVERED_POINTER
+        if not unrec_p.is_file() or unrec_p.read_text(encoding="utf-8").strip() != r1.name:
+            errors.append("astra-R6-P1-1 (19a): preflight did not backfill .last-unrecovered-failed when .failed-release already existed")
+        if (stg / rm.IN_PROGRESS_MARKER).exists():
+            errors.append("astra-R6-P1-1 (19a): preflight did not remove .deploy-in-progress after verifying pointer")
+
+        # 19b: When pointer currently points to older r1 and newer r2 already has .failed-release, preflight updates pointer to r2
+        rm.mark_deploy_in_progress(stg, r2, r0)
+        rm._write_failed_marker(r2, "unrecovered_failure")
+        with contextlib.redirect_stderr(io.StringIO()):
+            rm.preflight_check_links(stg)
+        if not unrec_p.is_file() or unrec_p.read_text(encoding="utf-8").strip() != r2.name:
+            errors.append("astra-R6-P1-1 (19b): preflight did not update stale .last-unrecovered-failed pointer from r1 to r2")
+
+        # 19c: Corrupt JSON .deploy-in-progress -> preflight refuses, keeps marker, leaves links untouched, writes recovery marker
+        (stg / rm.IN_PROGRESS_MARKER).write_text("{corrupt-json", encoding="utf-8")
+        try:
+            rm.preflight_check_links(stg)
+            errors.append("astra-R6-P1-1 (19c): preflight accepted corrupt .deploy-in-progress")
+        except rm.PromotionRecoveryError:
+            pass
+        if not (stg / rm.IN_PROGRESS_MARKER).is_file():
+            errors.append("astra-R6-P1-1 (19c): preflight deleted corrupt .deploy-in-progress instead of preserving it")
+        if (stg / "current").resolve() != r0.resolve():
+            errors.append("astra-R6-P1-1 (19c): preflight altered current link on corrupt marker")
+        if not (stg / rm.PROMOTION_RECOVERY_MARKER).is_file():
+            errors.append("astra-R6-P1-1 (19c): preflight did not write .promotion-recovery-needed on corrupt marker")
+
+        # 19d: Unreadable (chmod 000) .deploy-in-progress -> preflight refuses & preserves marker
+        (stg / rm.PROMOTION_RECOVERY_MARKER).unlink()
+        (stg / rm.IN_PROGRESS_MARKER).write_text('{"candidate":"rel-x"}\n', encoding="utf-8")
+        os.chmod(stg / rm.IN_PROGRESS_MARKER, 0o000)
+        try:
+            try:
+                rm.preflight_check_links(stg)
+                errors.append("astra-R6-P1-1 (19d): preflight accepted unreadable (000) .deploy-in-progress")
+            except rm.PromotionRecoveryError:
+                pass
+            if not os.path.lexists(stg / rm.IN_PROGRESS_MARKER):
+                errors.append("astra-R6-P1-1 (19d): preflight deleted unreadable .deploy-in-progress")
+        finally:
+            os.chmod(stg / rm.IN_PROGRESS_MARKER, 0o600)
+
+    # 20. astra-R6-P2-1: preflight refuses invalid/partial .deploy-in-progress without mutating valid current/previous links
+    with tempfile.TemporaryDirectory() as td:
+        stg = Path(td)
+        rel_root = stg / "releases"
+        rel_root.mkdir()
+        r0 = _make_valid_release(rel_root, "rel-20261225T000000Z.000")
+        r1 = _make_valid_release(rel_root, "rel-20261225T000001Z.111")
+        r2 = _make_valid_release(rel_root, "rel-20261225T000002Z.222")
+        rm.atomic_symlink(f"releases/{r0.name}", stg / "previous")
+        rm.atomic_symlink(f"releases/{r1.name}", stg / "current")
+
+        # 20a: prior_current=null & prior_previous=null with missing candidate MUST NOT delete valid links!
+        (stg / rm.IN_PROGRESS_MARKER).write_text(
+            json.dumps({"prior_current": None, "prior_previous": None}) + "\n",
+            encoding="utf-8",
+        )
+        try:
+            rm.preflight_check_links(stg)
+            errors.append("astra-R6-P2-1 (20a): preflight accepted marker missing candidate")
+        except rm.PromotionRecoveryError:
+            pass
+        if (stg / "current").resolve() != r1.resolve() or (stg / "previous").resolve() != r0.resolve():
+            errors.append("astra-R6-P2-1 (20a): preflight mutated or deleted valid current/previous links on missing-candidate marker")
+        if not (stg / rm.IN_PROGRESS_MARKER).is_file() or not (stg / rm.PROMOTION_RECOVERY_MARKER).is_file():
+            errors.append("astra-R6-P2-1 (20a): preflight failed to preserve marker or write .promotion-recovery-needed")
+
+        # 20b: Only one prior_* field present -> rejected, links untouched
+        (stg / rm.PROMOTION_RECOVERY_MARKER).unlink()
+        (stg / rm.IN_PROGRESS_MARKER).write_text(
+            json.dumps({"candidate": r2.name, "prior_current": f"releases/{r1.name}"}) + "\n",
+            encoding="utf-8",
+        )
+        try:
+            rm.preflight_check_links(stg)
+            errors.append("astra-R6-P2-1 (20b): preflight accepted marker with only one prior_* field")
+        except rm.PromotionRecoveryError:
+            pass
+        if (stg / "current").resolve() != r1.resolve() or (stg / "previous").resolve() != r0.resolve():
+            errors.append("astra-R6-P2-1 (20b): preflight altered links on partial prior_* marker")
+        if not (stg / rm.IN_PROGRESS_MARKER).is_file():
+            errors.append("astra-R6-P2-1 (20b): preflight deleted partial prior_* marker")
+
+        # 20c: Legacy marker (valid candidate, neither prior_* field) still works without altering links
+        (stg / rm.PROMOTION_RECOVERY_MARKER).unlink()
+        (stg / rm.IN_PROGRESS_MARKER).write_text(
+            json.dumps({"candidate": r2.name, "previous": r1.name, "started_at": "2026-12-25T00:00:00Z"}) + "\n",
+            encoding="utf-8",
+        )
+        with contextlib.redirect_stderr(io.StringIO()):
+            cur_20c = rm.preflight_check_links(stg)
+        if cur_20c is None or cur_20c.resolve() != r1.resolve() or (stg / "previous").resolve() != r0.resolve():
+            errors.append("astra-R6-P2-1 (20c): legacy marker handling broke valid links")
+        if not (r2 / rm.FAILED_MARKER).is_file() or (stg / rm.UNRECOVERED_POINTER).read_text(encoding="utf-8").strip() != r2.name:
+            errors.append("astra-R6-P2-1 (20c): legacy marker did not mark r2 failed + verify pointer")
+        if (stg / rm.IN_PROGRESS_MARKER).exists():
+            errors.append("astra-R6-P2-1 (20c): legacy marker was not cleared after verified persistence")
+
+    # 21. astra-R6-P2-2: standalone prune protects prior_current and prior_previous recorded in .deploy-in-progress
+    with tempfile.TemporaryDirectory() as td:
+        stg = Path(td)
+        rel_root = stg / "releases"
+        rel_root.mkdir()
+        r0 = _make_valid_release(rel_root, "rel-20261225T000000Z.000")
+        r1 = _make_valid_release(rel_root, "rel-20261225T000001Z.111")
+        r2 = _make_valid_release(rel_root, "rel-20261225T000002Z.222")
+        r3 = _make_valid_release(rel_root, "rel-20261225T000003Z.333")
+        rm.atomic_symlink(f"releases/{r0.name}", stg / "previous")
+        rm.atomic_symlink(f"releases/{r1.name}", stg / "current")
+        rm.mark_deploy_in_progress(stg, r2, r1)
+        # Simulate SIGKILL right after promote switched previous->r1 (so r0 is no longer linked by previous!)
+        rm.atomic_symlink(f"releases/{r1.name}", stg / "previous")
+        # r0 falls outside keep_healthy=2 window (r3, r2), yet MUST be protected via prior_previous!
+        res_21 = rm.prune_releases(stg, keep_healthy=2, keep_failed=0)
+        if not r0.is_dir() or r0.name in res_21["removed_healthy"]:
+            errors.append(f"astra-R6-P2-2: prune_releases deleted prior_previous {r0.name} needed for preflight recovery: {res_21}")
+        # Subsequent preflight MUST cleanly restore previous->r0 without PromotionRecoveryError
+        with contextlib.redirect_stderr(io.StringIO()):
+            cur_21 = rm.preflight_check_links(stg)
+        if cur_21 is None or cur_21.resolve() != r1.resolve() or (stg / "previous").resolve() != r0.resolve():
+            errors.append("astra-R6-P2-2: preflight could not restore previous->r0 after standalone prune")
 
     return errors
 
@@ -1773,6 +1960,69 @@ def check_backup_config_precedence_tests() -> list[str]:
         )
         if compgen_fail_proc.returncode != 2:
             errors.append(f"astra-R5-P2-7: backup-mysql.sh did not exit 2 without --ci-test-mode (rc={compgen_fail_proc.returncode})")
+
+        # Case 10 (astra-R6-P2-3): Minimal temp repo tree missing deploy/sql/flyway-latest-version.sql:
+        #   - Valid BACKUP_DIR -> exits 2 AND writes failed status file via EXIT trap (so health-monitor sees failure)
+        #   - Invalid '..' BACKUP_DIR -> still exits 2 with ZERO directory/file writes
+        mini_repo = Path(td) / "mini-repo"
+        (mini_repo / "scripts/backup").mkdir(parents=True)
+        (mini_repo / "scripts/ops").mkdir(parents=True)
+        (mini_repo / "deploy").mkdir(parents=True)
+        import shutil
+        shutil.copy2(script, mini_repo / "scripts/backup/backup-mysql.sh")
+        shutil.copy2(backup_cfg_sh, mini_repo / "scripts/ops/backup_config.sh")
+        shutil.copy2(env_file_py, mini_repo / "scripts/ops/env_file.py")
+        shutil.copy2(ROOT / "deploy/release_manager.py", mini_repo / "deploy/release_manager.py")
+        # Intentionally omit deploy/sql/flyway-latest-version.sql!
+
+        mini_root = Path(td) / "mini-root"
+        mini_env = Path(td) / "mini-env"
+        mini_bdir = mini_root / "backups"
+        mini_root.mkdir(mode=0o700)
+        mini_env.mkdir(mode=0o700)
+
+        p_miss = subprocess.run(
+            ["bash", str(mini_repo / "scripts/backup/backup-mysql.sh")],
+            cwd=mini_repo,
+            env={
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "LUNCH_ROOT": str(mini_root),
+                "LUNCH_ENV_DIR": str(mini_env),
+                "BACKUP_DIR": str(mini_bdir),
+            },
+            capture_output=True,
+            text=True,
+        )
+        st_sched = mini_bdir / "latest-scheduled-status.json"
+        if p_miss.returncode != 2 or "Flyway SQL" not in p_miss.stderr:
+            errors.append(f"astra-R6-P2-3: missing Flyway SQL expected rc=2, got rc={p_miss.returncode}, stderr={p_miss.stderr!r}")
+        if not st_sched.is_file():
+            errors.append("astra-R6-P2-3: missing Flyway SQL failed to record latest-scheduled-status.json after valid BACKUP_DIR")
+        else:
+            st_doc = json.loads(st_sched.read_text(encoding="utf-8"))
+            if st_doc.get("status") != "failed":
+                errors.append(f"astra-R6-P2-3: expected status='failed' in latest-scheduled-status.json, got {st_doc}")
+
+        # Same minimal tree with invalid '..' BACKUP_DIR -> ZERO writes anywhere
+        mini_bad_root = Path(td) / "mini-bad-root"
+        mini_bad_root.mkdir(mode=0o700)
+        p_miss_bad = subprocess.run(
+            ["bash", str(mini_repo / "scripts/backup/backup-mysql.sh")],
+            cwd=mini_repo,
+            env={
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                "LUNCH_ROOT": str(mini_bad_root),
+                "LUNCH_ENV_DIR": str(mini_env),
+                "BACKUP_DIR": f"{mini_bad_root}/sub/../escaped",
+            },
+            capture_output=True,
+            text=True,
+        )
+        if p_miss_bad.returncode != 2 or list(mini_bad_root.iterdir()):
+            errors.append(
+                f"astra-R6-P2-3: invalid BACKUP_DIR in minimal tree wrote files or wrong rc "
+                f"(rc={p_miss_bad.returncode}, entries={list(mini_bad_root.iterdir())})"
+            )
 
     return errors
 
@@ -2531,6 +2781,14 @@ def check_pre_deploy_backup_verifier_tests() -> list[str]:
         mp.write_text(json.dumps(m_bad_empty) + "\n", encoding="utf-8")
         expect_fail("empty_db_mode=true with consistent=true", expected_substrings=("catalog_snapshot_consistent=false",))
 
+        # astra-R6-P3-2: source_policy_digest with trailing LF must be rejected (fullmatch, not match+$)
+        arch, st = make_bundle(bdir)
+        mp = bdir / f"{arch.name}.meta.json"
+        m_lf = json.loads(mp.read_text(encoding="utf-8"))
+        m_lf["source_policy_digest"] = ("a" * 64) + "\n"
+        mp.write_text(json.dumps(m_lf) + "\n", encoding="utf-8")
+        expect_fail("source_policy_digest with trailing LF", expected_substrings=("source_policy_digest",))
+
     return errors
 
 
@@ -2718,6 +2976,30 @@ def check_restore_manifest_tests() -> list[str]:
     if cons is not True or mver != 1 or lvl != "degraded_legacy_manifest":
         errors.append(f"astra-R5-P2-8: valid v1 manifest returned unexpected tuple {(cons, mver, lvl)}")
 
+    # astra-R6-P3-2: v2 source_policy_digest with trailing LF must be rejected (even with inconsistent snapshot)
+    m_v2_lf = {
+        "manifest_version": 2,
+        "archive": arch_name,
+        "sha256": valid_sha,
+        "database": "large_lunch_staging",
+        "empty_db_mode": False,
+        "flyway_version": "12",
+        "tables": 53,
+        "catalog_snapshot_consistent": False,
+        "active_release_id": None,
+        "catalog_revision": 1,
+        "active_release": None,
+        "source_policy_digest": valid_digest + "\n",
+        "stable_counts": {"catalog_venue": 0, "catalog_offer": 0, "source_policy": 0},
+        "observed_counts": {"users": 0, "auth_session": 0, "ai_request": 0},
+    }
+    try:
+        run_vrm(m_v2_lf, req_consistent=False, allow_legacy=False, expected_db="large_lunch_staging")
+        errors.append("astra-R6-P3-2: verify_restore_manifest accepted source_policy_digest with trailing LF")
+    except vrm.RestoreManifestError as exc:
+        if "source_policy_digest" not in str(exc):
+            errors.append(f"astra-R6-P3-2: unexpected error for trailing-LF digest: {exc}")
+
     return errors
 
 
@@ -2820,6 +3102,69 @@ def check_health_monitor_tests() -> list[str]:
         missing_alerts = expected_alerts - rep_alerts
         if rep.get("status") != "ALERT" or missing_alerts:
             errors.append(f"astra-R5-P2-10: health-monitor.sh missing expected alerts {sorted(missing_alerts)} (got status={rep.get('status')!r}, alerts={sorted(rep_alerts)})")
+
+        # 3. astra-R6-P1-1: Newly corrupted or unreadable .deploy-in-progress (mtime=0m) MUST immediately alert
+        #    deploy_in_progress_marker_unreadable, and consecutive deploy failing pre-rollout after backfilled pointer
+        #    MUST still alert unrecovered_failed_release:<dir>.
+        stg3 = td_path / "stg3"
+        stg3.mkdir()
+        (stg3 / ".deploy-in-progress").write_text("{corrupt-json", encoding="utf-8")
+        p_corrupt = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f'set -euo pipefail; source "{hm_sh}"; ALERTS=(); check_deploy_state_markers "{stg3}" 30; printf "%s\n" "${{ALERTS[@]:-}}"',
+            ],
+            cwd=ROOT,
+            env=base_env,
+            capture_output=True,
+            text=True,
+        )
+        alerts_3 = [ln.strip() for ln in p_corrupt.stdout.splitlines() if ln.strip()]
+        if p_corrupt.returncode != 0 or "deploy_in_progress_marker_unreadable" not in alerts_3:
+            errors.append(f"astra-R6-P1-1: corrupt .deploy-in-progress did not trigger deploy_in_progress_marker_unreadable: rc={p_corrupt.returncode}, alerts={alerts_3}")
+
+        # 3b. astra-R6-P1-1 end-to-end: pointer write fails after .failed-release -> next preflight backfills pointer ->
+        #     second deploy fails pre-rollout -> health-monitor check_deploy_state_markers STILL alerts unrecovered_failed_release
+        rm = _load_module("release_manager", ROOT / "deploy/release_manager.py")
+        stg4 = td_path / "stg4"
+        rel4 = stg4 / "releases"
+        rel4.mkdir(parents=True)
+        r0 = _make_valid_release(rel4, "rel-20261225T000000Z.000")
+        r1 = _make_valid_release(rel4, "rel-20261225T000001Z.111")
+        r2 = _make_valid_release(rel4, "rel-20261225T000002Z.222")
+        rm.atomic_symlink(f"releases/{r0.name}", stg4 / "current")
+        rm.mark_deploy_in_progress(stg4, r1, r0)
+        try:
+            rm.handle_failed_candidate(
+                stg4,
+                r1,
+                rollout_started=True,
+                rollback_succeeded=False,
+                replace_fn=lambda _s, _d: (_ for _ in ()).throw(OSError("pointer write failed")),
+            )
+        except rm.ReleaseError:
+            pass
+        with contextlib.redirect_stderr(io.StringIO()):
+            rm.preflight_check_links(stg4)
+        rm.handle_failed_candidate(stg4, r2, rollout_started=False, rollback_succeeded=False)
+        p_e2e = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f'set -euo pipefail; source "{hm_sh}"; ALERTS=(); check_deploy_state_markers "{stg4}" 30; printf "%s\n" "${{ALERTS[@]:-}}"',
+            ],
+            cwd=ROOT,
+            env=base_env,
+            capture_output=True,
+            text=True,
+        )
+        alerts_4 = [ln.strip() for ln in p_e2e.stdout.splitlines() if ln.strip()]
+        if p_e2e.returncode != 0 or f"unrecovered_failed_release:{r1.name}" not in alerts_4:
+            errors.append(
+                f"astra-R6-P1-1 (e2e): health-monitor lost alert after pointer backfill + pre-rollout failure: "
+                f"rc={p_e2e.returncode}, alerts={alerts_4}"
+            )
 
     return errors
 

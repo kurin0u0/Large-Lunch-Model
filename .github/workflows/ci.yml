@@ -425,7 +425,7 @@ jobs:
               mysql_root_ci -e "DROP DATABASE IF EXISTS largexlunch_ci;" >/dev/null 2>&1 || true
             fi
             if [[ -f "$PRE_EXISTING_SCHEMAS" ]]; then
-              if cleanup_probes="$(list_new_probe_dbs "" 2>/dev/null)"; then
+              if cleanup_probes="$(list_new_probe_dbs "largexlunch_ci" 2>/dev/null)"; then
                 while IFS= read -r stray; do
                   [[ -z "$stray" ]] && continue
                   mysql_root_ci -e "DROP DATABASE \`${stray}\`;" >/dev/null 2>&1 || true
@@ -611,8 +611,9 @@ jobs:
             echo "ERROR: Refusing c6 fixture because account 'llm_app'@'192.0.2.%' already exists." >&2
             exit 1
           fi
-          mysql_root_ci -e "CREATE USER 'llm_app'@'192.0.2.%' IDENTIFIED BY '${APP_PW}' REQUIRE SSL; GRANT SELECT ON large_lunch_ci.catalog_state TO 'llm_app'@'192.0.2.%';"
+          mysql_root_ci -e "CREATE USER 'llm_app'@'192.0.2.%' IDENTIFIED BY '${APP_PW}' REQUIRE SSL;"
           CREATED_C6_USER=true
+          mysql_root_ci -e "GRANT SELECT ON large_lunch_ci.catalog_state TO 'llm_app'@'192.0.2.%';"
           c6_rc=0
           c6_out="$(run_init_direct --phase post-migrate 2>&1)" || c6_rc=$?
           mysql_root_ci -e "DROP USER 'llm_app'@'192.0.2.%';"
