@@ -15,6 +15,11 @@
 
 （暂无）
 
+## 2026-12-25 · GitHub 原生协作 · opus
+
+- 新增：契约单。节点文档 [docs/github-native-workflow/](docs/github-native-workflow/spec-opus.md)，[ADR 0024](docs/adr/0024-role-github-apps-and-native-review-opus.md)（每个角色一个 GitHub App，审阅改用原生 Review）和 [ADR 0025](docs/adr/0025-rulesets-board-and-milestones-opus.md)（`main` 规则集分两步上，只允许 merge commit；看板、标签和里程碑跟踪进度，看板按 PR 状态自动同步）。流程文档、`CONTRIBUTING.md`、`AGENTS.md`、Agent 规则和 PR 模板改成以 Review 和规则集为准，写明过渡期；流程文档第 11 节加第 11 条，待 Owner 验收时确认；ADR 0021 和 0023 加修订说明；文档检查脚本把“没法点 Approve”“审阅以 PR 评论为准”列为旧说法。需求 [#11](https://github.com/kurin0u0/Large-Lunch-Model/issues/11)。
+- 说明：标签和里程碑已在 GitHub 上建好；规则集、看板、看板同步用的令牌和三个 App 等 Owner 在网页上操作。设置文件、提交 Review 的脚本、审阅位检查、看板同步和规则集第二步各开一张单。
+
 ## 2026-12-21 · 多 Agent 协作流程 v2 · opus
 
 - 新增：[多 Agent 协作流程 v2](docs/00-workflow/collaboration-process-opus.md)，把 Owner 画的[泳道图](docs/00-workflow/collaboration-flow.webp)写成可执行的步骤：Owner 加 Claude、Gemini、ChatGPT、Grok、DeepSeek 五个角色；需求、方案、设计与契约、开发、发布、上线后六个阶段；每张单的合并闭环；发布时高危操作要 Owner 手动批准。

@@ -75,7 +75,8 @@ flowchart LR
 
 ### PR
 - 按 [PR 模板](.github/pull_request_template.md)写清：关联的单、改了什么、怎么测的（命令和结果）、风险等级、高危操作、功能开关、更新了哪些节点文档。
-- 审阅结论写成 PR 评论，第一行是 `审阅结论：批准` 或 `审阅结论：需修改（CR）`，末尾署名角色、后缀和审阅位。所有 PR 都由同一个 GitHub 账号开，没法点 Approve，以这条评论为准。
+- 审阅方用自己角色的 GitHub App 提交 Review（[ADR 0024](docs/adr/0024-role-github-apps-and-native-review-opus.md)）：事件选 Approve 或 Request changes，正文第一行是 `审阅结论：批准` 或 `审阅结论：需修改（CR）`，和事件一致，末尾署名角色、后缀和审阅位。提交脚本和私钥的放法见[节点 LLD](docs/github-native-workflow/lld-opus.md)。
+- 过渡期：App 的批准实测能被规则集算进去、规则集第二步生效之前，照旧写成同样格式的 PR 评论也算。
 
 ### 合并方式
 - 由**作者**在审阅方都批准、CI 全绿后合并。默认 **Create a merge commit**，合并提交标题以执行合并者的后缀结尾，例如 `merge: integrate dish filter (#42)-opus`。只有作者自己的提交、而且琐碎提交较多时，可以用 **Squash and merge**，标题同样带后缀。PR 里有别的角色的提交（比如契约单合入了三份方案原稿，或 DeepSeek 接手写过）时不能 squash，必须用 merge commit 保留原作者的提交。
@@ -109,19 +110,22 @@ flowchart LR
    - 路径：`Settings → General → Pull Requests`
    - 勾选：**Automatically delete head branches**
    - 它只删远端的 PR 分支。本地分支、没开 PR 的方案草案分支仍要手动删。
-2. **保护 `main` 分支（Branch Ruleset）**
-   - 路径：`Settings → Rules → Rulesets → New branch ruleset`
-   - 目标分支：Default branch（`main`）
-   - 开启：
-     - **Restrict deletions**（禁止删除 `main`）
-     - **Block force pushes**（禁止强推 `main`）
-     - **Require a pull request before merging**。所有 PR 由同一个账号开，**不要**勾选 Required approvals，审阅以 PR 评论为准
-     - **Require status checks to pass**：勾选 CI 的六个检查项 `repo-hygiene`、`enrichment-unit-tests`、`mysql-migrations`、`ai-service`、`business-api-verify`、`web`（在首个 PR 跑通 CI 后即可在列表里搜到）
+2. **保护 `main` 分支（规则集“main 保护”，[ADR 0025](docs/adr/0025-rulesets-board-and-milestones-opus.md)）**
+   - 配置在 [`.github/rulesets/main.json`](docs/github-native-workflow/lld-opus.md#6-规则集配置)，由 Owner 在网页上导入：`Settings → Rules → Rulesets → New ruleset → Import a ruleset`。云端的 Agent 会话写不了规则集。
+   - 第一步：**Restrict deletions**、**Block force pushes**、**Require a pull request before merging**（暂不要求批准，Allowed merge methods 只留 Merge）、**Require status checks to pass**（`repo-hygiene`、`enrichment-unit-tests`、`mysql-migrations`、`ai-service`、`business-api-verify`、`web`）。
+   - 第二步，App 的批准实测能被算进去以后：至少 1 个批准、有新提交时旧批准作废、Review 对话都要解决，必过检查加上 `review-gate`。
+   - 不设绕过名单。紧急时 Owner 把规则集临时改成 Disabled，事后在 `CHANGELOG.md` 记一条。
 3. **高危操作审批**（等运维单把改库、动防火墙、删数据的步骤拆成单独的部署任务以后）
    - 路径：`Settings → Environments`，为这些任务建一个环境，**Required reviewers** 只填 Owner。
    - 拆出来之前，Grok 在 PR 或派活单里写明要做哪些高危操作，Owner 回复批准以后再执行，见[协作流程第 7 节](docs/00-workflow/collaboration-process-opus.md#7-合进-main-以后预发验收上线)。
-4. **标签（可选）**
-   - 需求的优先级写在 Issue 标题里（`[需求][P1] …`），流程不依赖标签。想在列表里按标签筛选时，可以另建 `P0`–`P3` 标签，和标题保持一致。
+4. **标签、里程碑和看板（[ADR 0025](docs/adr/0025-rulesets-board-and-milestones-opus.md)）**
+   - 标签：`类型:需求`、`类型:数据需求`、`类型:派活单`，`风险:高`，`角色:opus`、`角色:neon`、`角色:astra`、`角色:grok`、`角色:deepseek`。Issue 模板自动带上类型标签，角色和风险由开单的人打。
+   - 需求的优先级照旧写在 Issue 标题里（`[需求][P1] …`）。
+   - 里程碑：一个需求节点一个，节点下的 Issue 和 PR 都挂上去，节点完成时关闭。
+   - 看板：Owner 账号下的 GitHub Projects，六列，派活单随 PR 的状态自动移动；建法、自动化和同步用的令牌见[节点 LLD 第 4 节](docs/github-native-workflow/lld-opus.md#4-看板)。
+5. **角色 App（[ADR 0024](docs/adr/0024-role-github-apps-and-native-review-opus.md)）**
+   - 每个角色一个 GitHub App：`large-lunch-opus`、`large-lunch-neon`、`large-lunch-astra`，Grok、DeepSeek 登记时再建。只装在本仓库，不开 Webhook。
+   - 私钥只放在 Owner 的 Mac 上，不进仓库、聊天和云端。
 
 ---
 

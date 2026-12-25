@@ -88,6 +88,7 @@
 - [暗色主题与 AI 娘看板娘](frontend-theme-persona/spec-opus.md) · [AC](frontend-theme-persona/ac-opus.md) · [TDD](frontend-theme-persona/tdd-opus.md) · [HLD](frontend-theme-persona/hld-opus.md) · [LLD](frontend-theme-persona/lld-opus.md) · [API](frontend-theme-persona/api-opus.md)
 - [React 前端应用](frontend-web/spec-opus.md) · [AC](frontend-web/ac-opus.md) · [TDD](frontend-web/tdd-opus.md) · [HLD](frontend-web/hld-opus.md) · [LLD](frontend-web/lld-opus.md) · [API](frontend-web/api-opus.md) · [评审处理记录](frontend-web/review-resolution-opus.md)
 - [多 Agent 协作流程 v2](collaboration-workflow/spec-opus.md) · [AC](collaboration-workflow/ac-opus.md) · [TDD](collaboration-workflow/tdd-opus.md) · [HLD](collaboration-workflow/hld-opus.md) · [LLD](collaboration-workflow/lld-opus.md) · [API](collaboration-workflow/api-opus.md) · [审阅意见处理记录](collaboration-workflow/review-resolution-opus.md)
+- [GitHub 原生协作](github-native-workflow/spec-opus.md) · [AC](github-native-workflow/ac-opus.md) · [TDD](github-native-workflow/tdd-opus.md) · [HLD](github-native-workflow/hld-opus.md) · [LLD](github-native-workflow/lld-opus.md) · [API](github-native-workflow/api-opus.md) · [ADR 0024](adr/0024-role-github-apps-and-native-review-opus.md) · [ADR 0025](adr/0025-rulesets-board-and-milestones-opus.md)
 - [ADR](adr/) · [CHANGELOG](../CHANGELOG.md) · [项目入口](../README.md)
 
 ## 新文档放哪里

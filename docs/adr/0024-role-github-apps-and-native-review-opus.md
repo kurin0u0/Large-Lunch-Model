@@ -1,0 +1,29 @@
+# ADR 0024 · 每个角色一个 GitHub App，审阅改用原生 Review
+
+**状态** 已采纳（2026-12-25，Opus；Owner 在决定卡上选定）。部分取代 [ADR 0021](0021-role-lanes-and-author-merge-opus.md) 里“审阅结论写成固定格式的 PR 评论”这一条。
+
+**背景** 所有 PR 都由 Owner 的 GitHub 账号开，GitHub 不让作者批准自己的 PR，所以审阅结论只能写成第一行固定格式的评论（ADR 0021）。GitHub 本身不知道谁批准了，`main` 也就没法要求“有人批准才能合”。Owner 希望流程更多用 GitHub 自带的功能承载，像大厂一样在 PR 上写 Review、点 Approve。
+
+**选项**
+
+1. 每个角色一个 GitHub App，用 App 的机器人身份提交 Review。
+2. 建一个机器账号给所有审阅方共用。GitHub 条款规定一人最多一个免费个人账号外加一个免费机器账号，所以只能有一个审阅身份，凑不出高风险单要的两个批准。
+3. 维持现状，审阅结论继续写成评论。
+
+**决定** 采用第 1 种。
+
+- 先建 `large-lunch-opus`、`large-lunch-neon`、`large-lunch-astra`，Grok、DeepSeek 登记时再建。App 不公开，只装在本仓库，不开 Webhook；权限是 Contents、Pull requests、Issues 读写，Metadata 只读。
+- 审阅方用自己角色的 App 提交 Review。事件选 Approve 或 Request changes，正文第一行照旧写 `审阅结论：批准` 或 `审阅结论：需修改（CR）`，和事件一致；末尾照旧署名角色、后缀和审阅位。逐行意见写成行内评论。
+- 私钥只放在 Owner 的 Mac 上（`~/.config/large-lunch-model/github-apps/`，目录 700、文件 600），不进仓库、聊天和云端。提交 Review 用 `tools/github/submit_review.py`，现签现换令牌，令牌不落盘。
+- 云端的 Claude 会话带不了 App 令牌，Claude 的 Review 由 Owner 本机上的 Claude 提交。
+- 角色、后缀和 App 的对应关系写在 `.github/review-roles.yml`。
+- 作者身份暂时不变，PR 仍由 Owner 账号开；写过代码的角色按提交标题的 `-模型名` 后缀认。
+
+**后果**
+
+- GitHub 能看到每个审阅位的结论，规则集可以要求批准（[ADR 0025](0025-rulesets-board-and-milestones-opus.md)）。
+- 有新提交时旧的批准会作废，审阅方要重新批，这和流程“改完发回复查”一致。批准以后再补存审阅原文这类提交，也会让批准作废；所以 Review 本身留在 PR 上，只有很长或要离线保存的才另存 `docs/04-reviews/`，而且要在批准之前存。
+- 多了 3 把私钥要保管。泄露时在 App 设置里删掉那把、再生成一把即可。
+- 没有 GitHub 权限的 Agent，比如 Antigravity，仍要靠 Owner 本机上的 Claude 代为提交，但用的是它自己角色的身份，GitHub 上能看出是谁批的。
+- App 的批准能不能被必需审阅算进去，要先在探针分支上实测；算不进去时，由审阅位检查直接读 App 的 Review 来把关。
+- 过渡期内（App 实测通过、规则集第二步生效之前），评论写法仍然算数。

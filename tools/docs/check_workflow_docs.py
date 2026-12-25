@@ -140,6 +140,10 @@ RETIRED_PHRASES = [
     "接手那张单",
     "并同步 `contracts/openapi/` 快照",
     "API 写进 `contracts/openapi/`",
+    # Replaced on 2026-12-25 by native reviews from the role GitHub Apps (ADR 0024).
+    "没法点 Approve",
+    "审阅以 PR 评论为准",
+    "以这条评论为准",
 ]
 
 PR_TEMPLATE = ".github/pull_request_template.md"
