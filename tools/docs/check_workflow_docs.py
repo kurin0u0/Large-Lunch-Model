@@ -326,7 +326,7 @@ def check_flow_diagrams() -> list[str]:
 
 def check_retired() -> list[str]:
     errors = []
-    for name in RULE_FILES:
+    for name in [*RULE_FILES, PR_TEMPLATE]:
         text = read(ROOT / name, errors)
         if text is not None:
             errors += [f"retired rule still in {name}: {p}" for p in RETIRED_PHRASES if p in text]

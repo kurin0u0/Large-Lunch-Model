@@ -17,8 +17,9 @@
 
 ## 2026-12-25 · GitHub 原生协作 · opus
 
-- 新增：契约单。节点文档 [docs/github-native-workflow/](docs/github-native-workflow/spec-opus.md)，[ADR 0024](docs/adr/0024-role-github-apps-and-native-review-opus.md)（每个角色一个 GitHub App，审阅改用原生 Review）和 [ADR 0025](docs/adr/0025-rulesets-board-and-milestones-opus.md)（`main` 规则集分两步上，只允许 merge commit；看板、标签和里程碑跟踪进度，看板按 PR 状态自动同步）。流程文档、`CONTRIBUTING.md`、`AGENTS.md`、Agent 规则和 PR 模板改成以 Review 和规则集为准，写明过渡期；流程文档第 11 节加第 11 条，待 Owner 验收时确认；ADR 0021 和 0023 加修订说明；文档检查脚本把“没法点 Approve”“审阅以 PR 评论为准”列为旧说法。需求 [#11](https://github.com/kurin0u0/Large-Lunch-Model/issues/11)。
-- 说明：标签和里程碑已在 GitHub 上建好；规则集、看板、看板同步用的令牌和三个 App 等 Owner 在网页上操作。设置文件、提交 Review 的脚本、审阅位检查、看板同步和规则集第二步各开一张单。
+- 新增：契约单。节点文档 [docs/github-native-workflow/](docs/github-native-workflow/spec-opus.md)，[ADR 0024](docs/adr/0024-role-github-apps-and-native-review-opus.md)（每个角色一个 GitHub App，审阅改用原生 Review）、[ADR 0025](docs/adr/0025-rulesets-board-and-milestones-opus.md)（`main` 规则集分两步上，只允许 merge commit；看板、标签和里程碑跟踪进度，看板按 PR 状态自动同步）和 [ADR 0026](docs/adr/0026-credentials-only-in-reviewed-main-opus.md)（带凭据的自动任务只跑 `main` 上审过的代码）。流程文档、`CONTRIBUTING.md`、`AGENTS.md`、Agent 规则和 PR 模板改成以 Review 和规则集为准，写明过渡期；流程文档第 11 节加第 11 条，待 Owner 验收时确认；ADR 0021 和 0023 加修订说明；文档检查脚本把“没法点 Approve”“审阅以 PR 评论为准”列为旧说法，PR 模板也纳入旧说法检查。需求 [#11](https://github.com/kurin0u0/Large-Lunch-Model/issues/11)。
+- 评审：Antigravity（Gemini，审阅方一）和 Codex（ChatGPT，审阅方二）各审一轮，都要求修改（P1 分别 2 条、4 条），27 条意见逐条记在[审阅意见处理记录](docs/github-native-workflow/review-resolution-opus.md)（原文：[Gemini](docs/04-reviews/github-native-workflow-review-neon.md)、[Codex](docs/04-reviews/github-native-workflow-review-astra.md)）。主要改动：看板令牌和审阅位检查的凭据放进只允许 `main` 的环境，带凭据的任务只跑 `main` 上的代码；审阅位检查的结果由专用的 `large-lunch-gate` App 报告，PR 改不了；派活单和 PR 都打风险标签（新增 `风险:普通`），PR 不低于派活单；Review 绑定审阅时的 SHA；第二步在网页上编辑同一个规则集，按 App 的批准算不算数分两种情况；看板同步只认自己人；App 去掉 Issues 权限；`CONTRIBUTING.md` 不再允许 squash。
+- 说明：标签和里程碑已在 GitHub 上建好；4 个 App、两个环境、规则集、看板和看板同步用的令牌等 Owner 在网页上操作。设置文件、提交 Review 的脚本、审阅位检查、看板同步和规则集第二步各开一张单。
 
 ## 2026-12-21 · 多 Agent 协作流程 v2 · opus
 

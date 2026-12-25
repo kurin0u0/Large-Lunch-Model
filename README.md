@@ -8,10 +8,11 @@
 
 协作流程从“主要写在文档里”改成用 GitHub 自带的功能承载，文档写清每一步并当备份（需求 [#11](https://github.com/kurin0u0/Large-Lunch-Model/issues/11)）。
 
-- **Issue 和看板**：需求、数据需求单、派活单用 Issue 模板开，带类型、角色、风险标签；一个需求节点一个里程碑；进度看 GitHub Projects 看板的六列，从“需求池”到“已完成”，派活单随 PR 的状态自动移动。
-- **原生 Review**：每个角色一个 GitHub App（`large-lunch-opus`、`large-lunch-neon`、`large-lunch-astra`），审阅方用自己的 App 在 PR 上 Approve 或 Request changes（[ADR 0024](docs/adr/0024-role-github-apps-and-native-review-opus.md)）。每单至少一个批准，高风险两个，写过代码的角色批准不算。
-- **规则集**：`main` 的规则集写在仓库里，分两步上：先要求走 PR、CI 六项全绿、禁止强推和删除；App 的批准实测能算数以后，再要求批准和审阅位检查（[ADR 0025](docs/adr/0025-rulesets-board-and-milestones-opus.md)）。
-- 规则集、看板和看板同步用的令牌由 Owner 在网页上导入、建好，步骤见[节点 LLD](docs/github-native-workflow/lld-opus.md)。节点文档：[docs/github-native-workflow/](docs/github-native-workflow/spec-opus.md)。
+- **Issue 和看板**：需求、数据需求单、派活单用 Issue 模板开，带类型、角色标签，派活单和 PR 各带一个风险标签；一个需求节点一个里程碑；进度看 GitHub Projects 看板的六列，从“需求池”到“已完成”，派活单随 PR 的状态自动移动。
+- **原生 Review**：每个角色一个 GitHub App（`large-lunch-opus`、`large-lunch-neon`、`large-lunch-astra`），审阅方用自己的 App 在 PR 上 Approve 或 Request changes（[ADR 0024](docs/adr/0024-role-github-apps-and-native-review-opus.md)）。每单至少一个批准，高风险两个，只认当前 head 上的批准，写过代码的角色批准不算。
+- **规则集**：`main` 的规则集写在仓库里，分两步上：先要求走 PR、CI 六项全绿、只允许 merge commit、禁止强推和删除；第二步先实测 App 的批准算不算数，再要求对话解决和审阅位检查（[ADR 0025](docs/adr/0025-rulesets-board-and-milestones-opus.md)）。
+- **凭据只给 `main`**：审阅位检查和看板同步只跑 `main` 上审过的代码，凭据放在只允许 `main` 的环境里，审阅位检查的结果由专用的 `large-lunch-gate` App 报告（[ADR 0026](docs/adr/0026-credentials-only-in-reviewed-main-opus.md)）。
+- 4 个 App、两个环境、规则集、看板和看板同步用的令牌由 Owner 在网页上建好，步骤见[节点 LLD](docs/github-native-workflow/lld-opus.md)。节点文档：[docs/github-native-workflow/](docs/github-native-workflow/spec-opus.md)。
 
 ## 2026-12-21 · 多 Agent 协作流程 v2（Opus）
 

@@ -5,7 +5,7 @@
 - 取代：[CONTRIBUTING.md](../../CONTRIBUTING.md) 旧版的“草案分支 → 拍板合并 → 实现落地”三段式。
 - 分支、提交、文件命名和节点文档这几条硬规则见 [Agent 分支、提交与文档命名规则](agent-workflow.md)。
 - 图里没画、为了能落地补上的规则集中列在[第 11 节](#11-本文补充的规则)：第 1–10 条 Owner 已于 2026-12-25 确认，第 11 条随 [GitHub 原生协作](../github-native-workflow/spec-opus.md)节点验收时确认。
-- 承载方式：Issue、标签、里程碑、看板、PR 上的 Review 和 `main` 的规则集，见 [ADR 0024](../adr/0024-role-github-apps-and-native-review-opus.md)、[ADR 0025](../adr/0025-rulesets-board-and-milestones-opus.md)。本文写清每一步在 GitHub 上怎么做，GitHub 上的设置出问题时照本文恢复。
+- 承载方式：Issue、标签、里程碑、看板、PR 上的 Review 和 `main` 的规则集，见 [ADR 0024](../adr/0024-role-github-apps-and-native-review-opus.md)、[ADR 0025](../adr/0025-rulesets-board-and-milestones-opus.md)、[ADR 0026](../adr/0026-credentials-only-in-reviewed-main-opus.md)。本文写清每一步在 GitHub 上怎么做，GitHub 上的设置出问题时照本文恢复。
 
 ## 1. 角色
 
@@ -51,7 +51,7 @@ flowchart TD
 | 提需求 | Owner | 用「需求」模板开一个 GitHub Issue，写一两句话就行。Issue 自动带 `类型:需求` 标签，进看板的“需求池” | 需求 Issue |
 | 起草需求文档 | Claude | 在 Issue 里补成初稿，写清用户、问题、验收标准、指标（上线后看什么数字判断成没成） | 需求初稿 |
 | 定稿、排优先级 | Owner | 改定稿，在标题里写上优先级 `[需求][P0]`–`[需求][P3]`，放进需求池 | 需求池里的一条 |
-| 领一个需求 | Claude | 优先级最高的先做；查代码、数据、线上，判断缺什么 | Issue 上的领取评论 |
+| 领一个需求 | Claude | 优先级最高的先做；查代码、数据、线上，判断缺什么。建这个需求的里程碑，把需求 Issue 挂上去，看板上的需求随之挪到“方案中” | Issue 上的领取评论、需求的里程碑 |
 | 缺数据 | Claude → Gemini | 用「数据需求单」模板开 Issue | 数据需求单 |
 
 需求池就是标题里已经写了优先级的、打开着的「需求」Issue，按标题里的优先级排；标题里还没有优先级的，是还没定稿的需求。用不了 GitHub 的 Agent，由 Owner 把 Issue 内容贴给它。
@@ -77,9 +77,9 @@ flowchart TD
 2. Gemini 审交互和文案。DeepSeek 可以顶。
 3. Claude 取舍、改稿。
 4. Claude 定接口契约：API、schema、各目录负责人。接口写进 `docs/03-specs/api/` 的接口文档和节点的 API 说明，schema 写进数据规范和节点 LLD，并写明这个需求涉及的每个目录由谁负责。`contracts/openapi/business-api.json` 是后端代码生成的快照，CI 的 `OpenApiTest` 会拿它和运行时生成的接口逐项比对，所以契约单不改它；快照由实现接口的后端单用 `./mvnw -DupdateOpenApi=true verify` 生成，和代码一起提交。Flyway 迁移也跟着后端实现单走。
-5. Claude 拆成派活单：一单一分支，标好风险等级（[6.2](#62-风险等级)），用「派活单」模板开 Issue。每张单挂上这个需求的里程碑，打上负责角色的 `角色:*` 标签，高风险的打 `风险:高`；派活单自动进看板的“待开发”。一个需求一个里程碑，节点完成时关闭。
+5. Claude 拆成派活单：一单一分支，标好风险等级（[6.2](#62-风险等级)），用「派活单」模板开 Issue。每张单挂上这个需求的里程碑，打上负责角色的 `角色:*` 标签，再按 6.2 打上 `风险:普通` 或 `风险:高` 中的一个；派活单自动进看板的“待开发”。一个需求一个里程碑，领需求时建，节点完成时关闭。
 
-**契约先合**：设计稿、接口和 schema 的设计文档，以及节点的 Spec、AC、HLD、LLD、ADR、API 说明，作为这个需求的第一张单先合进 `main`。契约单只改文档，不改 OpenAPI 快照和迁移。后面的开发单都从已经带契约的 `main` 切分支；实现时要改契约，先改文档再改代码。
+**契约先合**：设计稿、接口和 schema 的设计文档，以及节点的 Spec、AC、HLD、LLD、ADR、API 说明，作为这个需求的第一张单先合进 `main`。契约单只改文档和检查这些文档的脚本（`tools/docs/`），不改 OpenAPI 快照和迁移。后面的开发单都从已经带契约的 `main` 切分支；实现时要改契约，先改文档再改代码。
 
 ## 6. 开发：每张单都走这一套
 
@@ -133,14 +133,14 @@ flowchart TD
 ```
 
 1. **和 `main` 冲突**：作者 rebase 最新 `main`，解完冲突再查一次：确认不再冲突，并把本单的测试再跑一遍。rebase 后只能用 `git push --force-with-lease` 推自己的单分支，不动别人的分支，不强推 `main`。
-2. **作者开合并请求**：按 [PR 模板](../../.github/pull_request_template.md)写清改了什么、怎么测的（命令和结果）、风险等级、关联的单和功能开关。PR 标题以自己的后缀结尾，正文写 `Closes #<派活单号>`，挂上同一个里程碑。看板上的派活单随 PR 自动移动：草稿时在“开发中”，标记可审阅后到“审阅中”。
-3. **审阅位**：先排除所有在这个 PR 里提交过代码的角色，包括原作者和接手过的 DeepSeek。契约单合入的三份方案原稿不算：原稿在 Owner 拍板时已经看过，写过原稿的角色仍然可以审这张单。审阅方一对所有改动每次都要，按 Gemini → DeepSeek → Claude → ChatGPT 的顺序，取第一个没被排除的。审阅方二高风险改动才加（高风险才加：接口、数据、权限、算法，见 6.2），从排除后剩下、又不是审阅方一的角色里选：优先接口另一端或该领域的负责人，比如后端改接口就找前端的 Claude；没有合适的就按 Claude → ChatGPT → DeepSeek → Grok 顺延。都被排除时由 Owner 指定。
+2. **作者开合并请求**：按 [PR 模板](../../.github/pull_request_template.md)写清改了什么、怎么测的（命令和结果）、风险等级、关联的单和功能开关。PR 标题以自己的后缀结尾，正文写 `Closes #<派活单号>`，挂上同一个里程碑，打上自己的 `角色:*` 标签和一个风险标签，风险不低于派活单；没有派活单的小单按 6.2 自己定。审阅位检查以 PR 的风险标签为准。看板上的派活单随 PR 自动移动：草稿时在“开发中”，标记可审阅后到“审阅中”。
+3. **审阅位**：先排除所有在这个 PR 里提交过代码的角色，包括原作者和接手过的 DeepSeek；合并提交也算提交过代码。契约单合入的三份方案原稿不算：原稿在 Owner 拍板时已经看过，写过原稿的角色仍然可以审这张单。审阅方一对所有改动每次都要，按 Gemini → DeepSeek → Claude → ChatGPT 的顺序，取第一个没被排除的。审阅方二高风险改动才加（高风险才加：接口、数据、权限、算法，见 6.2），从排除后剩下、又不是审阅方一的角色里选：优先接口另一端或该领域的负责人，比如后端改接口就找前端的 Claude；没有合适的就按 Claude → ChatGPT → DeepSeek → Grok 顺延。还没登记、没有审阅身份的角色（现在是 Grok 和 DeepSeek）跳过，顺延到下一位。都被排除时由 Owner 指定。
 4. 任何人都不审自己写过代码的 PR。DeepSeek 接手写过的单也算。
-5. **审阅结论**用审阅方自己角色的 GitHub App 提交成 PR 的 Review（[ADR 0024](../adr/0024-role-github-apps-and-native-review-opus.md)）：事件选 Approve 或 Request changes，正文第一行固定为 `审阅结论：批准` 或 `审阅结论：需修改（CR）`，和事件一致，末尾署名角色、后缀和审阅位，例如 `— Gemini（-neon），审阅方一`。逐行意见写成 Review 里的行内评论。用不了 GitHub 的 Agent，由 Owner 本机上的 Claude 用该角色的 App 代为提交。Review 留在 PR 上；很长或要离线保存的另存 `docs/04-reviews/`，要在批准之前存，因为批准以后的新提交会让批准作废。过渡期：App 的批准实测能被规则集算进去、规则集第二步生效之前，照旧写成同样格式的 PR 评论也算。
-6. **都批准了？否：带 CR**：任何一位审阅方给出“需修改（CR）”，作者按 CR 改，改完发回复查。复查发给提出 CR 的审阅方；高风险单里，改动碰到另一位审阅方看过的部分时，也一并发回。直到每个审阅位最新的一条结论都是“批准”。规则集第二步生效后，有新提交时旧的批准会自动作废，审阅方要对新的 head 重新批。
+5. **审阅结论**用审阅方自己角色的 GitHub App 提交成 PR 的 Review（[ADR 0024](../adr/0024-role-github-apps-and-native-review-opus.md)）：事件选 Approve 或 Request changes，正文第一行固定为 `审阅结论：批准` 或 `审阅结论：需修改（CR）`，和事件一致，末尾署名角色、后缀和审阅位，例如 `— Gemini（-neon），审阅方一`。逐行意见写成 Review 里的行内评论。用不了 GitHub 的 Agent，由 Owner 本机上的 Claude 用该角色的 App 代为提交。Review 留在 PR 上；很长或要离线保存的另存 `docs/04-reviews/`，要在批准之前存，因为批准以后的新提交会让批准作废。审阅方开始审阅时记下 PR 当前 head 的完整 SHA，Review 绑定这个提交。过渡期：规则集第二步生效之前（两种情况见[节点 LLD 第 10 节](../github-native-workflow/lld-opus.md#10-切换与回退)），照旧写成同样格式的 PR 评论也算。
+6. **都批准了？否：带 CR**：任何一位审阅方给出“需修改（CR）”，作者按 CR 改，改完发回复查。复查发给提出 CR 的审阅方；高风险单里，改动碰到另一位审阅方看过的部分时，也一并发回。直到每个审阅位最新的一条结论都是“批准”。规则集第二步生效后，审阅位检查只认当前 head 上的批准：有新提交以后，审阅方要对新的 head 重新批。
 7. **意见打架**：Claude 裁决分歧，把理由写进 PR 评论。拿不准或是当事方，交给 Owner：当事方指 Claude 自己是这个 PR 的作者或审阅方。裁完回到这里，也就是回到“都批准了？”重新判断。
 8. **自动检查（机器跑）不过**：作者修好，再发回审阅方复查。
-9. **全绿以后，作者合进 `main`**：用 merge commit，标题以自己的后缀结尾，合完删除分支。`main` 的规则集挡住没走 PR、CI 没过、不是 merge commit 的合并，第二步生效后也挡住批准不够、对话没解决、审阅位检查没过的合并（[ADR 0025](../adr/0025-rulesets-board-and-milestones-opus.md)）。PR 里有别的角色的提交时（比如合入了三份方案原稿，或 DeepSeek 接手写过），不能用 squash，以免抹掉原作者的提交。
+9. **全绿以后，作者合进 `main`**：用 merge commit，标题以自己的后缀结尾，合完删除分支。`main` 的规则集挡住没走 PR、CI 没过、不是 merge commit 的合并，第二步生效后也挡住对话没解决、审阅位检查没过（批准不够、风险标签不对）的合并（[ADR 0025](../adr/0025-rulesets-board-and-milestones-opus.md)）。PR 里有别的角色的提交时（比如合入了三份方案原稿，或 DeepSeek 接手写过），不能用 squash，以免抹掉原作者的提交。
 
 ### 6.4 自动检查对照
 
@@ -154,7 +154,7 @@ flowchart TD
 
 缺口按第 5 节拆成派活单：CI 里的检查由 Grok 补，评测集由 Gemini 补。补上之前，PR 里要写明哪些检查是在本地跑的。
 
-另有一个 `review-gate` 任务核对审阅位：写过代码的角色批准不算，高风险要两个不同角色批准。它不属于图上的五类检查，规则集第二步把它设为必过（[ADR 0025](../adr/0025-rulesets-board-and-milestones-opus.md)）。
+另有一个 `review-gate` 任务核对审阅位：只认当前 head 上的批准，写过代码的角色批准不算，风险标签不低于派活单，高风险要两个不同角色批准。它只跑 `main` 上审过的代码，结果由专用的 `large-lunch-gate` App 报告，PR 改不了它（[ADR 0026](../adr/0026-credentials-only-in-reviewed-main-opus.md)）。它不属于图上的五类检查，规则集第二步把它设为必过（[ADR 0025](../adr/0025-rulesets-board-and-milestones-opus.md)）。
 
 ## 7. 合进 main 以后：预发、验收、上线
 
@@ -246,4 +246,4 @@ flowchart TD
 8. 什么算“顶不住”：作者求助、单子超过两天没合（等待的时间不算）、Owner 点名（第 9 节）。
 9. 发布报告、分析报告和复盘的内容与位置（第 7、8 节）。
 10. 第 7 节暂时做不到的步骤，在发布报告里写明“未执行”；高危操作的 Owner 批准除外，永远不能跳过（7.1）。
-11. GitHub 上的承载方式：Issue 的类型、角色、风险标签，一个需求一个里程碑，看板的六列和自动同步，各角色的 App 提交 Review，`main` 的规则集分两步上，加上 `review-gate` 审阅位检查（[ADR 0024](../adr/0024-role-github-apps-and-native-review-opus.md)、[ADR 0025](../adr/0025-rulesets-board-and-milestones-opus.md)）。这一条待 Owner 在节点验收时确认。
+11. GitHub 上的承载方式：Issue 的类型、角色标签，派活单和 PR 各带一个风险标签、PR 不低于派活单；一个需求一个里程碑，领需求时建；看板的六列和自动同步；各角色的 App 提交绑定审阅提交的 Review，还没登记的角色选审阅位时跳过；`main` 的规则集分两步上、只允许 merge commit，加上 `review-gate` 审阅位检查；带凭据的自动任务只跑 `main` 上审过的代码（[ADR 0024](../adr/0024-role-github-apps-and-native-review-opus.md)、[ADR 0025](../adr/0025-rulesets-board-and-milestones-opus.md)、[ADR 0026](../adr/0026-credentials-only-in-reviewed-main-opus.md)）。这一条待 Owner 在节点验收时确认。
