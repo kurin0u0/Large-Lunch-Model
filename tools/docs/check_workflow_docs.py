@@ -30,6 +30,8 @@ from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[2]
 PROCESS_DOC = ROOT / "docs/00-workflow/collaboration-process-opus.md"
+# Review reports are stored verbatim, and reviewers often write links from the repository root.
+REVIEWS_DIR = ROOT / "docs/04-reviews"
 RULE_FILES = [
     "AGENTS.md",
     "CONTRIBUTING.md",
@@ -276,6 +278,8 @@ def check_links(files: list[Path]) -> list[str]:
             path_part, _, anchor = target.partition("#")
             path_part, anchor = unquote(path_part), unquote(anchor)
             dest = (md.parent / path_part).resolve() if path_part else md
+            if path_part and not dest.exists() and REVIEWS_DIR in md.parents:
+                dest = (ROOT / path_part).resolve()
             where = f"{shown(md)} -> {target}"
             if not dest.exists():
                 errors.append(f"missing file: {where}")

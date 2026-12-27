@@ -64,6 +64,63 @@
 | astra-14 | P3 | 文档检查脚本没覆盖 PR 模板里的旧说法 | 同 neon-12 | D-3 |
 | astra-15 | P3 | 几处描述要统一 | Spec 第 6 节改成规则集只读，同 neon-10。ADR 0025 写明看板本身在 GitHub 上，`.github/board.yml` 只记同步任务要用的期望值。流程第 5 节写明契约单可以改检查这些文档的脚本（`tools/docs/`）。“当前 head 才算”由 `review-gate` 保证，写进 LLD 第 10 节的表和 ADR 0024 | 人工 |
 
-## 复查
+## 第二轮复查
 
-改完送两位复查，复查结论另存在 `docs/04-reviews/` 下，记在本节。
+2026-12-25，`8747d52` 送两位复查，做法和第一轮一样：只读的临时副本，互不看对方的结果。两位的结论都是需修改（CR），原文逐字保存，也贴在了 PR #13 的评论里。
+
+| 审阅方 | 第一轮意见的复查 | 新的 P1 | 新的 P2 | 新的 P3 | 原文 |
+| --- | --- | --- | --- | --- | --- |
+| Gemini（-neon），审阅方一 | 12 条里 11 条已解决，neon-7 部分解决 | 0 | 4 | 3 | [github-native-workflow-rereview-neon.md](../04-reviews/github-native-workflow-rereview-neon.md) |
+| ChatGPT（-astra），审阅方二 | 15 条里 6 条已解决，9 条部分解决 | 3 | 7 | 2 | [github-native-workflow-rereview-astra.md](../04-reviews/github-native-workflow-rereview-astra.md) |
+
+改之前核实的依据：
+
+- [Available rules for rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets)：要把一个 App 选成必过检查的来源，这个 App 的安装要带 `statuses:write`，最近报过检查，并且对应规则集里已有的一项必过检查。astra-R2-02 成立。
+- `pull_request_target` 从 2025-12-08 起总是跑默认分支上的工作流，环境也按默认分支判断（[changelog](https://github.blog/changelog/2025-11-07-actions-pull_request_target-and-environment-branch-protections-changes/)）；2026-12-02 起 GitHub 在公开仓库默认禁用它（[changelog](https://github.blog/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2)）。所以没有换成它，理由写进 ADR 0026 的选项 1。
+- GraphQL 的 `closingIssuesReferences` 和 `closedByPullRequestsReferences` 都有 `excludeUserLinked`，默认 `false`；后者还有 `includeClosedPrs`，默认 `false`。
+- `GITHUB_TOKEN` 每个仓库每小时 1,000 次 REST 请求，`GET /rate_limit` 不占这个额度（[Rate limits for the REST API](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)）。`GITHUB_TOKEN` 产生的事件一般不再触发工作流，例外是 `workflow_dispatch`、`repository_dispatch` 和要人批准的几种 `pull_request` 事件（[Trigger a workflow](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow)）。
+
+两位的意见没有互相冲突，全部采纳。有两处没照建议的写法做，用了能同时解决几条的办法，写在表里：neon-R2-2 建议按 PR 号或分支分组排队，改成了全量重算加一个固定的串行组；neon-R2-3 建议用 `pulls?state=all&head=` 补查关闭的 PR，全量核对以后不再从事件认 PR，用不上了。
+
+改动最大的是四处：
+
+1. **不信任何事件，每次全量重算**：`review-gate` 和 `board-sync` 不再从事件里认是哪个 PR、哪张卡，每次都按当前状态把所有打开着的 PR（看板是所有的卡）重算一遍，串行运行、排队的只留最新一个。触发多了 `issues` 事件、定时任务（审阅位检查每 30 分钟，看板每天）和手动运行。同一个 head 上的变化（撤销批准、改成要求修改、派活单升成高风险）都有了重算的入口；relay 被 PR 改坏、没跑、事件丢了，由定时重算补上。
+2. **写明能保证什么**：结论只代表读取那一刻的状态，摘要写读取时间，作者合并前核对；改到工作流、`tools/github/`、角色表、看板或规则集配置的 PR 必须是高风险；一个提交同时是几个打开着的 PR 的 head 时判不过。
+3. **gate App 加 Commit statuses 写，第二步先绑定来源**：新增绑定探针，选不到 `large-lunch-gate` 就不上第二步。
+4. **探针拆成三次，角色 App 的 Contents 从只读开始**：9.1 测批准、9.2 绑定来源、9.3 按情况 A 或 B 的完整配置测审阅位检查和对话；决策表区分安装权限和正式令牌，正式令牌不带 Contents 写，去掉了 `--probe-contents-write`。
+
+### Gemini（-neon），第二轮
+
+| 编号 | 级别 | 问题 | 处理 | 验证 |
+| --- | --- | --- | --- | --- |
+| neon-7（剩下的） | P2 | 见 neon-R2-2、neon-R2-4 | 同这两条 | 同这两条 |
+| neon-R2-1 | P2 | `--check` 用限定本仓库的令牌读安装能访问的仓库，永远只看到本仓库 | `--check` 另换一个不带 `repositories`、只要 Metadata 只读的令牌，逐页读 `GET /installation/repositories`，`total_count` 必须是 1（LLD 2.1、第 5 节，API 第 1 节）。提交 Review 的令牌照旧限定本仓库 | R-12、R-12b、R-14 |
+| neon-R2-2 | P2 | `pull_requests` 为空时 `concurrency` 拿不到 PR 号；写前只重读 head，拦不住同一 head 上的状态变化 | 不再按 PR 分组：每次运行全量重算所有打开着的 PR，job 上的 `concurrency` 固定一组、`cancel-in-progress: false`，同时只有一次在写，排队的只留最新一个，采纳了建议里的串行。写前复核 head、标签、Review 和关联单的风险，变了就重算（LLD 第 7 节）。E-11 改成同一 head 上的连续变化 | G-25、G-41、G-46、E-11 |
+| neon-R2-3 | P2 | 看板同步缺 Issue 的 `id` 和从 Issue 反查 PR 的接口；`commits/{sha}/pulls` 查不到关闭没合并的 PR；“要求修改”按谁算没写 | 看板同步也改成全量核对（LLD 4.2）。读 Issue 的 GraphQL 带 `id`，经 `closedByPullRequestsReferences` 反查打开着的 PR 和它们的 Review（API 第 3 节）；不再从事件认 PR，`commits/{sha}/pulls` 不用了。“还没处理的要求修改”按每个受信任的审阅者各自的最新一条算，`commit_id` 还是当前 head 才算；几个 PR 关联同一张单时“开发中”优先 | B-19、B-23、B-25、B-31 |
+| neon-R2-4 | P2 | relay 跑的是 PR 自己那一版，“改工作流合并前不生效”说过头了，同一 SHA 上旧的通过结果可能一直留着 | 改正说法：合并前不生效的是 `main` 上的 `review-gate.yml`、`board-sync.yml`、`review_gate.py` 和角色表；relay 跑 PR 自己那一版，PR 改它能让自己的事件不触发（LLD 第 7 节，ADR 0026）。加了手动运行和每 30 分钟的全量重算来补；改到工作流、`tools/github/`、角色表、看板和规则集配置的 PR，由检查强制要 `风险:高`（角色表的 `high_risk_paths`，流程 6.2） | G-36、G-37、E-14 |
+| neon-R2-5 | P3 | gate App 要了用不上的读权限，换令牌没限定仓库；PR 关闭时怎么办没写 | gate App 去掉 Pull requests、Contents、Issues 只读；为了规则集能选它当来源，按 GitHub 文档加 Commit statuses 写（同 astra-R2-02）。写结果的令牌限定本仓库、只要 Checks 写（API 第 2 节）。全量重算只算打开着的 PR，关闭的不算、不写 | G-48、G-50 |
+| neon-R2-6 | P3 | `issues` 的 demilestoned、unlabeled、reopened 没写规则，reopened 还和看板自带的 Item reopened 重叠 | 看板同步按当前状态定列：需求去掉里程碑回“需求池”，改了类型标签按新类型算，重开的按表重算；同步上线后连 Item reopened 一起关掉（LLD 4.1、4.2） | B-27、B-28、B-29、E-10 |
+| neon-R2-7 | P3 | “干净的 `main` 副本”在 LLD 和 TDD 里说法不一 | 统一为先 `git fetch origin main`，`HEAD` 和 `origin/main` 是同一个提交，`git status --porcelain --untracked-files=all` 没有输出（LLD 第 5 节） | R-11 |
+
+### ChatGPT（-astra），第二轮
+
+| 编号 | 级别 | 问题 | 处理 | 验证 |
+| --- | --- | --- | --- | --- |
+| astra-R2-01 | P1 | 同一个 head 上没有可靠的失效和重算：relay 由 PR 控制，派活单升级风险也没有重算入口 | 同 neon-R2-2、neon-R2-4：每次全量重算、串行运行；`review-gate.yml` 另接 `issues` 的 labeled、unlabeled，派活单改风险会触发重算；relay 改坏、没跑、被取消、事件没送到，由每 30 分钟的全量重算和手动运行补上。写明能保证什么：结论只代表读取时的状态，摘要写读取时间；有事件的改动一般一两分钟内、没有事件的等定时重算；作者合并前核对读取时间（流程 6.3 第 9 步、PR 模板）。读失败判不过；写失败时旧结果留着、运行标成失败、下一次重试。`GITHUB_TOKEN` 的递归限制写进 LLD 第 7 节，本仓库的工作流不用它改标签和 Review。评估过 `pull_request_target` 和接 Webhook 的 App 服务（ADR 0026 选项 1、3），都没选 | G-41 到 G-46、E-11、E-13、E-14 |
+| astra-R2-02 | P1 | gate App 只有 Checks 写，按 GitHub 文档选不成必过检查的来源 | 核实成立。gate App 加 Commit statuses 写，只为满足这个前提，不调用 statuses 接口；运行时的令牌仍只要 Checks 写（LLD 2.2，API 第 2 节）。新增绑定探针（LLD 9.2）：先让 gate App 报一次成功的检查，七天内把 `review-gate` 加进必过检查、选来源，记下权限、check run、来源列表和读回来的 `integration_id`；选不到就不上第二步，不改成“任何来源”（LLD 第 6 节）。同名、不同来源的检查不算数，在 9.2 第 5 步实测 | E-12、S-11 |
+| astra-R2-03 | P1 | 每个 head 只有一个检查，分不开共享同一个提交的几个 PR | 一个提交同时是几个打开着的 PR（含 fork 来的）的 head 时，这个提交上判不过，不替其中任何一个算（LLD 第 7 节）。全量重算每次都从全部打开着的 PR 分组，不再分事件里给没给 PR 号，两条路径的问题一起没了；写结果的只有串行的那一次运行 | G-39、G-40 |
+| astra-R2-04 | P2 | GraphQL `first: 20` 会截断；`closingIssuesReferences` 默认包含手动关联；派活单的风险标签异常没写 | 两层都带 `pageInfo`，还有下一页或者回应里有 `errors`，就判不过（API 第 2 节）。手动关联的单合并时也会被关掉，不算它就能绕过派活单的风险，所以明确都算，`excludeUserLinked` 用默认的 `false`；GitHub 认的关闭关键字都算。派活单自己也必须正好带一个风险标签，缺了或两个都有判不过（LLD 第 7 节第 2 步） | G-32 到 G-35 |
+| astra-R2-05 | P2 | 同一 head 上的并发策略做不到 E-11 | 同 neon-R2-2。写前复核完整的状态；读失败、取消、写失败分别怎么处理写进 LLD 第 7 节；E-11 改成同一 head 上的连续变化，head 变化由 E-6、G-25 覆盖 | G-25、G-41 到 G-43、E-6、E-11 |
+| astra-R2-06 | P2 | `--check` 预先缩小了仓库范围 | 同 neon-R2-1；R-12 加上“一个安装、`selected`、实际选了两个仓库”的 fixture。gate App 由每次运行开头的同样核对覆盖 | R-12、R-12b、R-14、G-45 |
+| astra-R2-07 | P2 | Contents 的最小权限和正式令牌的决定有冲突 | 角色 App 从 Contents 只读开始，先在 neon 一个 App 上测，不算再改读写；决策表分开写 App 的安装权限和正式令牌（LLD 9.1）。正式令牌任何时候都只带 Pull requests 写，“只有带 Contents 写的令牌才算数”这条路去掉了，`--probe-contents-write` 也去掉；读写也不算就走情况 B，neon 改回只读。API、HLD、ADR 0024 和 `CONTRIBUTING.md` 同步 | E-1、R-14 |
+| astra-R2-08 | P2 | 第二次探针验证不了情况 B | 探针拆成三次（LLD 9.1 到 9.3）。9.3 开始前把临时规则集改成对应情况的完整配置：批准数、对话解决、指定来源的 `review-gate`；用新的探针 PR，从没有有效批准开始；风险标签用一次请求整个替换，单独验证一个批准在风险升级后失效、第二个批准后恢复；单独验证一条没解决的对话。E-11、E-12 和绑定的结果在删临时规则集之前写进 TDD（9.4）。情况 B 下对话要求不生效，就不上第二步，另开单让 `review-gate` 查 `reviewThreads` | E-5、E-7、E-11、E-12 |
+| astra-R2-09 | P2 | 看板同步缺 Issue 的 node ID 和反查 PR 的接口 | 同 neon-R2-3。用 `closedByPullRequestsReferences`（`includeClosedPrs: false`，带 `pageInfo`）；几个打开着的 PR 时“开发中”优先；关闭的 Issue 只会在“已完成”，旧事件挪不回去；B-19 的 fixture 用这个接口的回应 | B-19、B-25、B-26、B-30、B-31 |
+| astra-R2-10 | P2 | 方案原稿的例外只按路径判断 | 只在契约单上适用：PR 关联了本仓库里、自己人开的、带新标签 `契约单` 的派活单。被排除的提交还要不是合并提交、不是作者角色、文件逐页读全（最多 3,000 个）、全部落在 `draft_paths` 里而且都是新增的。确认不了就算写过代码（LLD 第 7 节第 1 步，角色表的 `contract_label`） | G-8、G-9、G-18、G-30、G-31 |
+| astra-R2-11 | P3 | 第 11 节第 4 条和第 5 节对契约单的范围说法不一；第 5 节漏了 TDD；Owner 能不能直接改 `main` 说法不一 | 第 4 条补上“和检查这些文档的脚本（`tools/docs/`）”，在第 11 节开头写明这是本节点补的、待 Owner 验收时确认；第 5 节补上 TDD。Owner 的说法统一为：能编辑或停用规则集；规则集是 Active、绕过名单为空时，Owner 的推送和合并也照样受约束（HLD 第 5 节、LLD 第 7 节、ADR 0026）。另一条：比对脚本有没有核对到绕过名单，以回应里有没有 `bypass_actors` 为准，不按令牌是谁的认定（LLD 第 8 节） | S-9；人工 |
+| astra-R2-12 | P3 | 权限边界和看板准入的负向验收 | E-8 加上本仓库分支的 PR、叫 `main` 的 tag、`main` 上的各种触发方式，核对日志和产物里没有占位值，并记下环境限制不了工作流文件。fork 来的 PR 和陌生账号的端到端测试记为“未执行”（TDD 第 6 节末尾、AC-2）。关 Auto-add 之前清掉过渡期进来的陌生人卡，E-10 核对 | E-8、E-10 |
+
+另外改了一处自己的疏漏：`b8f0d14` 存第二轮原文时，没发现 Gemini 的原文里有一个按仓库根目录写的链接（`docs/adr/0026-…`），文档检查脚本的链接检查因此报错。原文要逐字保存，不改；改成让检查脚本对 `docs/04-reviews/` 下的文件，按所在目录找不到链接时再按仓库根目录找（TDD D-5）。
+
+## 第三轮复查
+
+改完送两位第三轮复查，结论另存在 `docs/04-reviews/` 下，记在本节。

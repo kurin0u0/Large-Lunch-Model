@@ -80,7 +80,7 @@ flowchart LR
 - 过渡期：规则集第二步生效之前（两种情况见[节点 LLD 第 10 节](docs/github-native-workflow/lld-opus.md#10-切换与回退)），照旧写成同样格式的 PR 评论也算。
 
 ### 合并方式
-- 由**作者**在审阅方都批准、CI 全绿后合并。一律用 **Create a merge commit**，合并提交标题以执行合并者的后缀结尾，例如 `merge: integrate dish filter (#42)-opus`。规则集只允许 merge commit，不再 squash：PR 里有别的角色的提交（比如契约单合入了三份方案原稿，或 DeepSeek 接手写过）时，squash 会抹掉原作者的提交。
+- 由**作者**在审阅方都批准、CI 全绿后合并；规则集第二步生效后，还要确认 `review-gate` 摘要里的读取时间晚于最后一次推送、Review 和标签改动。一律用 **Create a merge commit**，合并提交标题以执行合并者的后缀结尾，例如 `merge: integrate dish filter (#42)-opus`。规则集只允许 merge commit，不再 squash：PR 里有别的角色的提交（比如契约单合入了三份方案原稿，或 DeepSeek 接手写过）时，squash 会抹掉原作者的提交。
 - **严禁对 `main` 执行 `git push --force`**，避免破坏 PR 关联记录与其他协作者/Agent 的本地基线。
 
 ---
@@ -114,20 +114,20 @@ flowchart LR
 2. **保护 `main` 分支（规则集“main 保护”，[ADR 0025](docs/adr/0025-rulesets-board-and-milestones-opus.md)）**
    - 配置在 [`.github/rulesets/main.json`](docs/github-native-workflow/lld-opus.md#6-规则集配置)，由 Owner 第一次在网页上导入：`Settings → Rules → Rulesets → New ruleset → Import a ruleset`。云端的 Agent 会话写不了规则集。改完跑 `tools/github/check_settings.py` 比对。
    - 第一步：**Restrict deletions**、**Block force pushes**、**Require a pull request before merging**（暂不要求批准，Allowed merge methods 只留 Merge）、**Require status checks to pass**（`repo-hygiene`、`enrichment-unit-tests`、`mysql-migrations`、`ai-service`、`business-api-verify`、`web`）。
-   - 第二步，在网页上编辑同一个规则集，不删、不重新导入。先用探针测出 App 的批准算不算数：算数（情况 A）就要求 1 个批准、有新提交时旧批准作废；不算数（情况 B）批准数留 0，由审阅位检查核对。两种情况都要求 Review 对话都解决，必过检查加上 `review-gate`，来源选 `large-lunch-gate`（[节点 LLD 第 6 节](docs/github-native-workflow/lld-opus.md#6-规则集配置)）。
+   - 第二步，在网页上编辑同一个规则集，不删、不重新导入。先用探针测出 App 的批准算不算数：算数（情况 A）就要求 1 个批准、有新提交时旧批准作废；不算数（情况 B）批准数留 0，由审阅位检查核对。两种情况都要求 Review 对话都解决，必过检查加上 `review-gate`，来源选 `large-lunch-gate`（[节点 LLD 第 6 节](docs/github-native-workflow/lld-opus.md#6-规则集配置)）。来源里选不到 `large-lunch-gate` 就不上第二步，不改成“任何来源”。
    - 不设绕过名单。第二步出问题时先把第二步加的几项改回第一步；只有紧急情况才把规则集改成 Disabled，事后改回 Active、跑比对脚本，在 `CHANGELOG.md` 记一条。
 3. **高危操作审批**（等运维单把改库、动防火墙、删数据的步骤拆成单独的部署任务以后）
    - 路径：`Settings → Environments`，为这些任务建一个环境，**Required reviewers** 只填 Owner。
    - 拆出来之前，Grok 在 PR 或派活单里写明要做哪些高危操作，Owner 回复批准以后再执行，见[协作流程第 7 节](docs/00-workflow/collaboration-process-opus.md#7-合进-main-以后预发验收上线)。
 4. **标签、里程碑和看板（[ADR 0025](docs/adr/0025-rulesets-board-and-milestones-opus.md)）**
-   - 标签：`类型:需求`、`类型:数据需求`、`类型:派活单`，`风险:普通`、`风险:高`，`角色:opus`、`角色:neon`、`角色:astra`、`角色:grok`、`角色:deepseek`。Issue 模板自动带上类型标签，角色和风险由开单的人打。派活单和 PR 都正好带一个风险标签，PR 不低于它关联的派活单。
+   - 标签：`类型:需求`、`类型:数据需求`、`类型:派活单`，`风险:普通`、`风险:高`，`角色:opus`、`角色:neon`、`角色:astra`、`角色:grok`、`角色:deepseek`，`契约单`（打在契约单的派活单上）。Issue 模板自动带上类型标签，角色和风险由开单的人打。派活单和 PR 都正好带一个风险标签，PR 不低于它关联的派活单；改到 `.github/workflows/`、`tools/github/`、角色表、看板或规则集配置的 PR 一律 `风险:高`。
    - 需求的优先级照旧写在 Issue 标题里（`[需求][P1] …`）。
    - 里程碑：一个需求节点一个，Claude 领需求时建，节点下的 Issue 和 PR 都挂上去，节点完成时关闭。
    - 看板：Owner 账号下的 GitHub Projects，六列，派活单随 PR 的状态自动移动；建法、自动化和同步用的令牌见[节点 LLD 第 4 节](docs/github-native-workflow/lld-opus.md#4-看板)。同步用的令牌存在只允许 `main` 的环境 `board-sync` 里，不放成仓库级的 secret。
 5. **角色 App（[ADR 0024](docs/adr/0024-role-github-apps-and-native-review-opus.md)）**
-   - 每个角色一个 GitHub App：`large-lunch-opus`、`large-lunch-neon`、`large-lunch-astra`，Grok、DeepSeek 登记时再建。只装在本仓库，不开 Webhook；权限只有 Pull requests、Contents 和 Metadata，不要 Issues。
+   - 每个角色一个 GitHub App：`large-lunch-opus`、`large-lunch-neon`、`large-lunch-astra`，Grok、DeepSeek 登记时再建。只装在本仓库，不开 Webhook；权限只有 Pull requests 读写、Contents 只读和 Metadata，不要 Issues。Contents 要不要改成读写，按探针的结果定（[节点 LLD 9.1](docs/github-native-workflow/lld-opus.md#9-实测-app-的批准算不算数)）。
    - 私钥只放在 Owner 的 Mac 上，不进仓库、聊天和云端；提交 Review 的脚本只从干净的 `main` 副本运行。
-   - 另有一个 `large-lunch-gate`，只给审阅位检查报告结果。它的私钥只存在只允许 `main` 的环境 `review-gate` 里（[ADR 0026](docs/adr/0026-credentials-only-in-reviewed-main-opus.md)）。建法见[节点 LLD 第 2 节](docs/github-native-workflow/lld-opus.md#2-app-和环境owner-在网页上做)。
+   - 另有一个 `large-lunch-gate`，只给审阅位检查报告结果，权限只有 Checks 和 Commit statuses 写（后者是规则集选来源的前提）。它的私钥只存在只允许 `main` 的环境 `review-gate` 里（[ADR 0026](docs/adr/0026-credentials-only-in-reviewed-main-opus.md)）。建法见[节点 LLD 第 2 节](docs/github-native-workflow/lld-opus.md#2-app-和环境owner-在网页上做)。
 
 ---
 
