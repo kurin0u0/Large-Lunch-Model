@@ -382,3 +382,36 @@
 | astra-R5-P2-2 | `astra-R6-P2-1`、`astra-R6-P2-2` | preflight 改链前严格校验候选与成对 `prior_*` 字段，独立清理一并保护 `prior_current`/`prior_previous` |
 | astra-R4-P1-2 | `astra-R6-P1-1` | 承接 `astra-R5-P1-3` 剩余缺口，未恢复状态持久化与巡检告警完整闭合 |
 | astra-P1-3 | `astra-R6-P1-1`、`astra-R6-P2-1`、`astra-R6-P2-2` | 发布中断恢复的指针持久化、坏标记拒改链与清理恢复目标保护全部闭合 |
+
+## 十一、第八轮复查结论（审阅方一第八次复查与审阅方二第六次复查）
+
+### 11.1 两位审阅方结论
+
+针对第八轮版本 `3203eb6`，两位审阅方的最新结论均为**批准**：
+
+- **审阅方一（Claude `-opus`）**：第八次复查（[staging-deployment-rereview8-opus.md](../04-reviews/staging-deployment-rereview8-opus.md)）结论**批准**；审阅方二第六次复查后发布补充说明（[staging-deployment-rereview8-addendum-opus.md](../04-reviews/staging-deployment-rereview8-addendum-opus.md)）**维持批准**，确认剩余条目均需人为改坏标记或测试环境不完整才会触发，全部移至第二阶段。
+- **审阅方二（Codex `-astra`）**：第六次复查（[staging-deployment-rereview6-astra.md](../04-reviews/staging-deployment-rereview6-astra.md)）结论**批准**，确认原 P1（`astra-R6-P1-1`）及本轮其余修复已关闭，本轮未发现新的 P0、P1。
+
+### 11.2 移到第二阶段的新条目
+
+按审阅方一第八次复查补充说明（[staging-deployment-rereview8-addendum-opus.md](../04-reviews/staging-deployment-rereview8-addendum-opus.md)）与第八次复查第三节，以下新条目全部移到第二阶段处理：
+
+| 编号 | 问题 | 第二阶段怎么改 |
+| --- | --- | --- |
+| astra-R7-P2-1 | 字段格式合法但与磁盘状态矛盾的进行中标记（如正常双链下把两个 `prior_*` 改为 `null`）会删掉健康的 `current`/`previous` 双链 | 改链接之前，核对标记和实际双链是否属于晋升过程中的三种合法状态之一（还没开始、只换了 `previous`、已经换了 `current`）；都不是就写恢复标记并报错，两个链接都不动 |
+| astra-R7-P2-2 | 进行中标记的候选名被改坏为指向健康的 `previous` 时，preflight 忽略 `protected_untouched` 原因仍给它写上 `.failed-release` | 候选和 `current`、`previous`、两个 `prior_*` 中任何一个重合时，直接写恢复标记并报错；`handle_failed_candidate` 返回 `protected_untouched` 时，只有确认候选本来就是原位失败目录才补写指针 |
+| astra-R7-P3-1 | 普通残留候选会在 `handle_failed_candidate` 和 preflight 中重复写两次 `.last-unrecovered-failed`，第二次失败会使已持久化的 preflight 报错 | 检查 `handle_failed_candidate` 的返回值，`marked_in_place` 时已写完并验证，不再写第二次 |
+| astra-R7-P3-2 | 候选名含 JSON 转义 NUL 时 `Path.resolve()` 抛 `ValueError` 绕过恢复标记；新鲜标记仅缺一个 `prior_*` 时巡检未立即告警 | 将非法路径字符及路径解析异常统一转成 `ReleaseError`，巡检与 preflight 共享候选及成对 `prior_*` 字段的结构校验，与 `opus-R10-2` 一起修改并补负向测试 |
+| astra-R7-P3-3 | 依赖文件缺失时，配置打印和 direct snapshot 两种只读测试模式因 `STATUS_DIR` 已赋值会写出正式的失败状态文件 | 在赋值 `STATUS_DIR` 前识别并验证两种只读测试模式，使其整个生命周期不启用状态写入；普通备份保留现有早期失败记录逻辑，并补缺依赖零状态写入断言 |
+| astra-R7-P3-4 | CI 的 sentinel 库建库、建表和插入在同一条命令里，后半失败时 `CREATED_SENTINEL_DB` 仍为 `false` 导致退出时漏删 | 按 c6 的办法拆开：单独执行 `CREATE DATABASE`，成功后立即置 `CREATED_SENTINEL_DB=true`，再执行建表和插入 |
+| astra-R7-P3-5 | 损坏 `.deploy-in-progress` 的人工恢复说明未写清候选仍在运行时的清除前提 | 与第二阶段「既有预发主机升级单」的人工步骤一起补齐：明确先核实实际镜像/挂载并恢复或建立持续告警后，才能移除 `.deploy-in-progress` 与 `.promotion-recovery-needed` |
+| astra-R7-P3-6 | 不可读标记测试依赖 `chmod 000`，在具有 `CAP_DAC_OVERRIDE` 的 root 环境下会误报 | 改为对标记读取注入 `PermissionError`，或在断言前确认当前进程确实无法读取该文件 |
+| opus-R10-1 | `_reconcile_links_from_prior` 的修复前目标目录检查缺少「`prior_previous` 名字合法但目录已不存在」的回归用例 | 在 `check-staging-config.py` 用例 20 中新增 `prior_previous` 指向不存在 `rel-*` 目录的反例，断言报错且两个链接均未改动 |
+| opus-R10-2 | `health-monitor.sh` 的 `check_deploy_state_markers` 缺少「合法 JSON 但候选名不合法」触发 `deploy_in_progress_marker_unreadable` 的用例 | 与 `astra-R7-P3-2` 一并修改，并在 `check-staging-config.py` 巡检用例 3 旁新增该反例 |
+
+**以上修复须在第二阶段第一次使用这套脚本部署实机之前全部完成。**
+
+### 11.3 遗留条目承接说明
+
+- 处理记录 10.3 节中 `astra-P1-3` 剩余的部分（字段格式合法但与磁盘矛盾的坏标记拒改链）由 `astra-R7-P2-1` 承接，归入第二阶段并在首次实机部署前完成。
+- `astra-R4-P2-2`（宿主机时钟回拨与持久化发布序号）仍按第九节原决定放在第二阶段「发布状态加固单」处理。
