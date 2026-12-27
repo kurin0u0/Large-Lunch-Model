@@ -152,6 +152,11 @@ RETIRED_PHRASES = [
     "没法点 Approve",
     "审阅以 PR 评论为准",
     "以这条评论为准",
+    # Replaced on 2026-12-27 by a fresh manual run and merge_check.py before every merge (node LLD 7.7).
+    "读取时间晚于 PR 和派活单的最后一次改动",
+    "读取时间晚于本 PR 和派活单的最后一次改动",
+    "拿不准就对 `main` 手动运行",
+    "拿不准就在 Actions 页对 `main` 手动运行",
 ]
 
 PR_TEMPLATE = ".github/pull_request_template.md"

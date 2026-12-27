@@ -77,10 +77,11 @@ flowchart LR
 - 按 [PR 模板](.github/pull_request_template.md)写清：关联的单、改了什么、怎么测的（命令和结果）、风险等级、高危操作、功能开关、更新了哪些节点文档。
 - 审阅方用自己角色的 GitHub App 提交 Review（[ADR 0024](docs/adr/0024-role-github-apps-and-native-review-opus.md)）：事件选 Approve 或 Request changes，正文第一行是 `审阅结论：批准` 或 `审阅结论：需修改（CR）`，和事件一致，末尾署名角色、后缀和审阅位。提交脚本和私钥的放法见[节点 LLD](docs/github-native-workflow/lld-opus.md)。
 - 审阅方开始审阅时记下 PR 当前 head 的完整 SHA，Review 绑定这个提交；PR 已经有了新提交，就对新的 head 重审。
+- 关闭派活单只在 PR 正文里写 `Closes #<派活单号>`，commit 信息里不写 Closes、Fixes 这类关闭关键字：那样合并时会关掉 PR 没关联的单，审阅位检查直接判不过（[节点 LLD 7.4](docs/github-native-workflow/lld-opus.md#74-判断步骤)）。
 - 过渡期：规则集第二步生效之前（两种情况见[节点 LLD 第 10 节](docs/github-native-workflow/lld-opus.md#10-切换与回退)），照旧写成同样格式的 PR 评论也算。
 
 ### 合并方式
-- 由**作者**在审阅方都批准、CI 全绿后合并；规则集第二步生效后，还要按[节点 LLD 7.7](docs/github-native-workflow/lld-opus.md#77-合并前核对) 核对 `review-gate`：结果是这个 PR 的，读取时间晚于 PR 和派活单的最后一次改动；拿不准就对 `main` 手动运行一次，运行没成功就不合并。一律用 **Create a merge commit**，合并提交标题以执行合并者的后缀结尾，例如 `merge: integrate dish filter (#42)-opus`。规则集只允许 merge commit，不再 squash：PR 里有别的角色的提交（比如契约单合入了三份方案原稿，或 DeepSeek 接手写过）时，squash 会抹掉原作者的提交。
+- 由**作者**在审阅方都批准、CI 全绿后合并；规则集第二步生效后，还要按[节点 LLD 7.7](docs/github-native-workflow/lld-opus.md#77-合并前核对)对 `main` 手动运行一次 `review-gate`，跑完用只读的 `tools/github/merge_check.py` 核对，输出“可以合并”才合，运行没成功就不合并。一律用 **Create a merge commit**，合并提交标题以执行合并者的后缀结尾，例如 `merge: integrate dish filter (#42)-opus`。规则集只允许 merge commit，不再 squash：PR 里有别的角色的提交（比如契约单合入了三份方案原稿，或 DeepSeek 接手写过）时，squash 会抹掉原作者的提交。
 - **严禁对 `main` 执行 `git push --force`**，避免破坏 PR 关联记录与其他协作者/Agent 的本地基线。
 
 ---

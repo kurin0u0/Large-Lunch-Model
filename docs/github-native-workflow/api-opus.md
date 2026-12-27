@@ -26,18 +26,24 @@
 | 用途 | 接口 | 凭据 |
 | --- | --- | --- |
 | 查剩下的额度：`resources.core` 和 `resources.graphql` 都看 | `GET /rate_limit`（不占额度）；之后看每个回应头里的 `x-ratelimit-remaining` | `GITHUB_TOKEN` |
+| 读 `main` 现在的提交，和本次运行的 `GITHUB_SHA` 比对（运行开头和每次写前复核） | `GET /repos/{repo}/branches/main` | `GITHUB_TOKEN`，只读 |
 | 列出所有打开着的 PR（含 fork 来的），按 head SHA 分组；写前复核时再列一次 | `GET /repos/{repo}/pulls?state=open` | `GITHUB_TOKEN`，只读 |
 | 列出最近 7 天关闭的 PR（`merged_at`、`base.ref`、`head.sha`） | `GET /repos/{repo}/pulls?state=closed&sort=updated&direction=desc`，读到更新时间早于 7 天前为止 | 同上 |
 | 读 PR 的 head、目标分支和它的 SHA、草稿状态、来源仓库、标题、标签、提交数和改动文件数（`changed_files`） | `GET /repos/{repo}/pulls/{n}` | 同上 |
 | 读 PR 改动的文件：`filename`、`previous_filename`、`status`（GitHub 最多列 3,000 个） | `GET /repos/{repo}/pulls/{n}/files` | 同上 |
-| 读提交（最多 250 条）：标题、`parents` | `GET /repos/{repo}/pulls/{n}/commits` | 同上 |
+| 读提交（最多 250 条）：完整的 `commit.message`（标题认角色，全文查关闭关键字）、`parents` | `GET /repos/{repo}/pulls/{n}/commits` | 同上 |
 | 契约单上读候选原稿提交改动的文件：`filename`、`status`、`sha`（blob SHA）。最多 3,000 个，回应里没有文件总数，读到 3,000 个就算读不全 | `GET /repos/{repo}/commits/{sha}`，文件多时按回应头里的分页链接往下读 | 同上 |
 | 读 Review：`user.login`、`user.id`、`user.type`、`state`、`commit_id` | `GET /repos/{repo}/pulls/{n}/reviews` | 同上 |
 | 读 PR 关联的单 | GraphQL，见下 | 同上 |
-| 核对 gate App 的安装：只有一个、`selected`、`permissions` 正好是 `checks: write`、`statuses: write`、`metadata: read` | `GET /app/installations`；再换一个不带 `repositories`、正文只有 `{"permissions": {"metadata": "read"}}` 的令牌，读 `GET /installation/repositories` | gate App 的 JWT，私钥来自环境 `review-gate` |
+| 核对 gate App 的 App ID：`id` 要等于角色表的 `gate_app.app_id`，也等于环境变量 `GATE_APP_ID` | `GET /app` | gate App 的 JWT，私钥来自环境 `review-gate` |
+| 核对 gate App 的安装：只有一个、`selected`、`permissions` 正好是 `checks: write`、`statuses: write`、`metadata: read` | `GET /app/installations`；再换一个不带 `repositories`、正文只有 `{"permissions": {"metadata": "read"}}` 的令牌，读 `GET /installation/repositories` | 同上 |
 | 换读写结果用的令牌 | `POST /app/installations/{id}/access_tokens`，正文 `{"repositories": ["Large-Lunch-Model"], "permissions": {"checks": "write"}}` | 同上 |
-| 读一个 head 上本 App 已有的 `review-gate`：`id`、`conclusion`、`external_id` | `GET /repos/{repo}/commits/{sha}/check-runs?check_name=review-gate&app_id={gate App ID}` | 读写结果用的令牌（Checks 写包括读） |
-| 新建或更新结果，包括把旧的通过改成不过 | `POST /repos/{repo}/check-runs`（`name: review-gate`、`head_sha`、`status: completed`、`conclusion`、`external_id`、`output`），已有就 `PATCH /repos/{repo}/check-runs/{id}` | 同上 |
+| 读一个 head 上本 App 已有的 `review-gate`：`id`、`conclusion`、`external_id`。报错不当成没有结果（LLD 7.3 第 3、4 步） | `GET /repos/{repo}/commits/{sha}/check-runs?check_name=review-gate&app_id={gate App ID}` | 读写结果用的令牌（Checks 写包括读） |
+| 新建或更新结果，包括把旧的通过改成不过 | `POST /repos/{repo}/check-runs`（`name: review-gate`、`head_sha`、`status: completed`、`conclusion`、`external_id`、`output`），已有就 `PATCH /repos/{repo}/check-runs/{id}`。`external_id` 的格式见 [LLD 7.5](lld-opus.md#75-结果和摘要)，最多 255 个字符（检查程序自己定的，GitHub 文档没写上限）；`output.summary` 最多 65,535 个字符 | 同上 |
+
+- 读取开始时间取最后一轮第一个回应的 `Date` 头（GitHub 的服务器时间），不取运行机器的时钟。
+- 手动运行（`workflow_dispatch`）可以带一个输入 `pr`，只影响先算哪个 PR。它经环境变量交给程序、当成整数解析，不拼进命令行。
+- 读的时候碰上额度用完（`403` 或 `429`），按 LLD 7.3 第 6 步停下；写的时候碰上次级限流（带 `retry-after`），不重试，后面的都不再写（LLD 7.3 第 8 步）。
 
 读 PR 关联的单：
 
@@ -58,6 +64,7 @@ query($number: Int!) {
 }
 ```
 
+- 审阅位检查不翻标签的页：一张单的标签超过 50 个就判读不全（LLD 7.4 第 2 步）。
 - `closingIssuesReferences` 用默认参数：正文关闭关键字关联的和侧栏手动关联的都返回（`excludeUserLinked` 默认 `false`）。GitHub 认的关闭关键字都算，不只是 `Closes`。
 - 任何一层 `hasNextPage` 是 true，就判这个 PR 读不全。
 - `body` 只用来读契约单的「已拍板的原稿」一节（[LLD 7.4](lld-opus.md#74-判断步骤)）。
@@ -71,8 +78,8 @@ query($number: Int!) {
 | 用途 | 接口 | 凭据 |
 | --- | --- | --- |
 | 读所有打开着的 Issue，和关联它们的打开着的 PR、PR 上的 Review | GraphQL，见下面第一个查询 | `GITHUB_TOKEN` |
-| 某张单关联的 PR 或某个 PR 的 Review 还有下一页时，接着读完 | GraphQL，见下面第二、三个查询 | 同上 |
-| 找看板、Status 字段和六个列的编号，读每张卡现在的列和对应 Issue 的状态 | GraphQL，见下面第四个查询 | `PROJECT_TOKEN` |
+| 某张单关联的 PR、某个 PR 的 Review 或者某张单的标签还有下一页时，接着读完 | GraphQL，见下面第二、三、四个查询 | 同上 |
+| 找看板、Status 字段和六个列的编号，读每张卡现在的列和对应 Issue 的状态 | GraphQL，见下面第五个查询 | `PROJECT_TOKEN` |
 | 把 Issue 加进看板（已在就返回原来那张卡） | `addProjectV2ItemById(input: {projectId, contentId})`，`contentId` 是第一个查询返回的 Issue `id` | 同上 |
 | 改列 | `updateProjectV2ItemFieldValue(input: {projectId, itemId, fieldId, value: {singleSelectOptionId}})` | 同上 |
 
@@ -85,7 +92,7 @@ query($cursor: String) {
       pageInfo { hasNextPage endCursor }
       nodes {
         id number authorAssociation milestone { number }
-        labels(first: 50) { pageInfo { hasNextPage } nodes { name } }
+        labels(first: 50) { pageInfo { hasNextPage endCursor } nodes { name } }
         closedByPullRequestsReferences(first: 20, includeClosedPrs: false) {
           pageInfo { hasNextPage endCursor }
           nodes {
@@ -113,17 +120,26 @@ query($number: Int!, $cursor: String) {
     issue(number: $number) {
       closedByPullRequestsReferences(first: 20, after: $cursor, includeClosedPrs: false) {
         pageInfo { hasNextPage endCursor }
-        nodes { number isDraft headRefOid headRepository { nameWithOwner } }
+        nodes {
+          number isDraft headRefOid headRepository { nameWithOwner }
+          reviews(last: 100, states: [APPROVED, CHANGES_REQUESTED, DISMISSED]) {
+            pageInfo { hasPreviousPage startCursor }
+            nodes {
+              author { __typename login ... on Bot { databaseId } ... on User { databaseId } }
+              state commit { oid } submittedAt
+            }
+          }
+        }
       }
     }
   }
 }
 ```
 
-接着读一个 PR 的 Review（往前翻）：
+接着读一个 PR 更早的 Review（往前翻，`$cursor` 是上一次给的 `startCursor`）：
 
 ```graphql
-query($number: Int!, $cursor: String) {
+query($number: Int!, $cursor: String!) {
   repository(owner: "kurin0u0", name: "Large-Lunch-Model") {
     pullRequest(number: $number) {
       reviews(last: 100, before: $cursor, states: [APPROVED, CHANGES_REQUESTED, DISMISSED]) {
@@ -133,6 +149,18 @@ query($number: Int!, $cursor: String) {
           state commit { oid } submittedAt
         }
       }
+    }
+  }
+}
+```
+
+接着读一张单的标签（`$cursor` 是第一个查询给的标签的 `endCursor`）：
+
+```graphql
+query($number: Int!, $cursor: String!) {
+  repository(owner: "kurin0u0", name: "Large-Lunch-Model") {
+    issue(number: $number) {
+      labels(first: 100, after: $cursor) { pageInfo { hasNextPage endCursor } nodes { name } }
     }
   }
 }
@@ -159,11 +187,11 @@ query($number: Int!, $cursor: String) {
 }
 ```
 
-- Issue 这一层和看板的卡都逐页读完。某张单关联的 PR、某个 PR 的 Review 还有下一页（`hasNextPage`、`hasPreviousPage`），用第二、三个查询接着读完；标签超过 50 个的，同样用 `issue(number:)` 的 `labels(first: 100, after:)` 读完。翻完还读不全，这张不挪，在摘要里列出。
+- Issue 这一层和看板的卡都逐页读完。某张单关联的 PR 还有下一页（`hasNextPage`），用第二个查询从第一个查询给的 `endCursor` 接着读；接着读到的每个 PR 带着最近的 100 条 Review，和第一个查询一样。任何一个 PR 的 Review 还有更早的（`hasPreviousPage`），不管它是哪个查询读到的，都用第三个查询从它的 `startCursor` 往前读完。标签超过 50 个的，用第四个查询从标签的 `endCursor` 往后读完。翻完还读不全，这张不挪，在摘要里列出。
 - `closedByPullRequestsReferences` 用默认参数，正文关键字关联的和侧栏手动关联的都返回；`includeClosedPrs: false` 只要打开着的 PR。
-- 关闭的 Issue 不在第一个查询里：看板上它的卡由第四个查询带出的 `content.state` 认出来，列不是“已完成”才补挪。
+- 关闭的 Issue 不在第一个查询里：看板上它的卡由第五个查询带出的 `content.state` 认出来，列不是“已完成”才补挪。
 - Review 的作者按 LLD 第 3 节认：`__typename` 是 `Bot`、`databaseId` 等于角色表的 `bot_id`、`login` 是 App 名（GraphQL 里不带 `[bot]`）；Owner 是 `User`，编号等于 `owner.id`。`author` 为空或者类型不对的，不算。实现时以录下来的真实回应为准。
-- 第一个查询一页约 11 点（按 GitHub 的算法：每一层 connection 按上限算要几次请求，加起来除以 100）。
+- 第一个查询一页约 11 点（按 GitHub 的算法：每一层 connection 按上限算要几次请求，加起来除以 100），第二个查询一次约 1 点。`GITHUB_TOKEN` 的 GraphQL 剩下不到 200 点就停，留给审阅位检查（LLD 4.2）。
 
 个人账号下的看板只有这条路：REST 的 Projects 接口和 GraphQL 都被云端会话的代理挡住，`GITHUB_TOKEN` 和 App 的安装令牌都访问不了个人账号的看板。
 
@@ -173,6 +201,22 @@ query($number: Int!, $cursor: String) {
 | --- | --- | --- |
 | 读规则集 | `GET /repos/{repo}/rulesets`、`GET /repos/{repo}/rulesets/{id}`、`GET /repos/{repo}/rules/branches/main` | 能读仓库的令牌；`bypass_actors` 只返回给对规则集有写权限的令牌，核对过没有以回应里有没有这个字段为准 |
 | 读标签、里程碑、仓库设置 | `GET /repos/{repo}/labels`、`GET /repos/{repo}/milestones?state=all`、`GET /repos/{repo}` | 同上 |
-| 核对角色表里的编号 | `GET /apps/{slug}`（`id`）；`GET /users/{slug}[bot]` 和 `GET /users/kurin0u0`（`id`、`type`） | 同上，这几个都是公开信息 |
+| 核对角色表里的编号 | `GET /apps/{slug}`（`id`）；`GET /users/{slug}[bot]` 和 `GET /users/kurin0u0`（`id`、`type`） | 同上。四个 App 都不公开，`GET /apps/{slug}` 用这个令牌能不能读到，在设置单上实测（TDD E-2）；`403`、`404` 报“无法验证”（TDD S-13）。`GET /users/kurin0u0` 是公开的 |
 
 规则集只读不写。写规则集由 Owner 在网页上操作：云端会话的代理不放行规则集的写接口，Owner 本机也没有装 `gh`。
+
+## 5. 合并前核对（`merge_check.py`，作者合并前跑）
+
+只发 GET 请求。仓库是公开的，不带令牌也能跑（每小时 60 次，跑一次约 8 次）；环境里有 `GITHUB_TOKEN` 就带上，任何时候都不打印令牌。步骤见 [LLD 7.7](lld-opus.md#77-合并前核对)。
+
+| 用途 | 接口 |
+| --- | --- |
+| 读 `main` 上的角色表，取 `gate_app.app_id` | `GET /repos/{repo}/contents/.github/review-roles.yml?ref=main`，不用本地副本里的 |
+| 读作者那次手动运行：工作流是 `review-gate.yml`，`event` 是 `workflow_dispatch`，`head_branch` 是 `main`，`status`、`conclusion`、`created_at` | `GET /repos/{repo}/actions/runs/{run_id}` |
+| 看 `review-gate` 有没有排队中或正在跑的运行 | `GET /repos/{repo}/actions/workflows/review-gate.yml/runs?status=queued`，`status=in_progress` 再读一次 |
+| 读 PR 当前的 head 和目标分支 | `GET /repos/{repo}/pulls/{n}` |
+| 读 `main` 现在的提交 | `GET /repos/{repo}/branches/main` |
+| 读 head 上 gate App 写的 `review-gate`：`app.id`、`conclusion`、`external_id`、`output.title`、`output.summary` | `GET /repos/{repo}/commits/{sha}/check-runs?check_name=review-gate&app_id={gate_app.app_id}` |
+| 列打开着的 PR（含 fork 来的），看有没有别的 PR 的 head 也是这个提交 | `GET /repos/{repo}/pulls?state=open`，读到最后一页 |
+
+- 任何一个请求报错、分页读不全，都输出“不能合并：读失败”，不当成没有别的 PR、没有排队的运行。

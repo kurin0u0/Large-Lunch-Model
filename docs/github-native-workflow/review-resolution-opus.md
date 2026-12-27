@@ -180,4 +180,57 @@
 
 ## 第四轮复查
 
-改完送两位第四轮复查，结论另存在 `docs/04-reviews/` 下，记在本节。
+2026-12-27，`9c09f73` 送两位复查，做法和前三轮一样：只读的临时副本，互不看对方的结果。两位的结论都是需修改（CR），原文逐字保存，也贴在了 PR #13 的评论里。
+
+| 审阅方 | 第三轮意见的复查 | 新的 P1 | 新的 P2 | 新的 P3 | 原文 |
+| --- | --- | --- | --- | --- | --- |
+| Gemini（-neon），审阅方一 | R3-1 到 R3-6，6 条全部已解决 | 0 | 2 | 3 | [github-native-workflow-rereview3-neon.md](../04-reviews/github-native-workflow-rereview3-neon.md) |
+| ChatGPT（-astra），审阅方二 | 9 条里 5 条已解决，4 条部分解决，并进第四轮的编号 | 1 | 6 | 2 | [github-native-workflow-rereview3-astra.md](../04-reviews/github-native-workflow-rereview3-astra.md) |
+
+改之前核实的依据：
+
+- [REST API endpoints for GitHub Apps](https://docs.github.com/en/rest/apps/apps#get-an-app)：`GET /apps/{app_slug}` 只在读公开资源时可以不带令牌，回应码列了 `403` 和 `404`，没写私有 App 用什么令牌读得到。neon-R4-1 成立。
+- [Linking a pull request to an issue](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue)：关闭关键字是 close、closes、closed、fix、fixes、fixed、resolve、resolves、resolved，可以带冒号、可以大写；写在提交信息里的，提交合进默认分支时会关掉那张单，包含这条提交的 PR 却不会列成关联的 PR。astra-R4-07 成立。
+- [Events that trigger workflows](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request)：`pull_request` 的 `GITHUB_SHA` 是测试合并提交，不是 PR 的 head；gate App 的结果写在 head 上。astra-R4-05 成立。
+- [REST API endpoints for check runs](https://docs.github.com/en/rest/checks/runs)：`external_id` 只说是“集成方系统里的引用”，没写长度上限；`output.summary` 最多 65,535 个字符。所以 `external_id` 的 255 个字符是检查程序自己定的上限，不说成 GitHub 的（LLD 7.5）。
+- [Rate limits for the REST API](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)：`GITHUB_TOKEN` 每个仓库每小时 1,000 次，App 的安装令牌至少 5,000 次；主额度用完回 `403` 或 `429`，`x-ratelimit-remaining` 是 0；次级限流也回 `403` 或 `429`，有 `retry-after` 要等够秒数，限流时接着请求可能被封；`GET /rate_limit` 不占主额度，但算次级限流。astra-R4-04 成立。
+
+两位的意见没有互相冲突，全部采纳。有几处没照建议的写法做，写在表里：astra-R4-07 给了两条路，选了第一条（只认 PR 正文和侧栏的关联），而且 PR 正文和提交信息写同一张单的也判不过，不按建议的“保持一致、不重复计数”，规则只有一条，不用比对两边是不是同一张；astra-R4-01 建议比较相关文件的 blob SHA，改成比较 `main` 的提交：`main` 变了只要求再手动运行一次，不用重新批准；astra-R4-02 建议确认结果由作者那次手动运行写出，改成要求读取时间晚于那次运行的创建时间、`main` 是现在的提交，同组后来的运行写的结果同样新，也认；astra-R4-04 要求看板保存进度或者轮转，改成停下的运行标成失败，下一次从头全量核对，额度每小时恢复，恢复后的第一次运行读得完；neon-R4-5 建议两个探针工作流用两种 PR 事件分开，改成不开 PR，两个分支各自只接推送。
+
+改动最大的是五处：
+
+1. **合并前每次都重算，用脚本核对**（LLD 7.7，API 第 5 节，TDD 1.3）：作者对 `main` 手动运行一次 `review-gate`，`pr` 填这个 PR；跑完用只读的 `tools/github/merge_check.py` 核对运行、结果的归属、`main` 的版本、同一个提交上别的 PR 和排队中的运行。输出“可以合并”才合；过期和没跑上的重来次数有上限，其余交给 Owner。
+2. **结果带上版本，旧的运行不写**（7.3 第 1、5 步，7.5）：`external_id` 加上 `main` 和 `run`，读取时间取 GitHub 回应的 `Date` 头；运行开头和每次写前核对 `main` 还是 `GITHUB_SHA`，不是就什么都不写。
+3. **读不全和作废写清楚**（7.3、7.4、7.5、7.6）：GitHub 本身的上限各有固定的处理，意外读不全是读失败；摘要分完整判定和其余几种，没读的写“未读取”；作废要哪些条件都满足才做得到，做不到的旧通过合并前核对不认。
+4. **三份额度各有停止线**（7.3 第 4、6、7 步，4.2）：gate App 开头要够“要读的 head 数加 100”，每个 PR 读完 `pulls/{n}` 按最坏的用量估，排序分三档；看板同步给审阅位检查留 200 点 GraphQL。
+5. **提交信息里不写关闭关键字**（7.4 第 2 步）：合并时关掉哪张单只以 PR 正文和侧栏为准，流程、`CONTRIBUTING.md`、PR 模板和 Agent 规则都写明了。
+
+### Gemini（-neon），第四轮
+
+| 编号 | 级别 | 问题 | 处理 | 验证 |
+| --- | --- | --- | --- | --- |
+| neon-R4-1 | P2 | 比对脚本对四个私有 App 调 `GET /apps/{slug}`，写成“公开信息”，读不到时没有兜底；审阅位检查开头没用 JWT 核对 gate App 的编号 | 核实成立。API 第 4 节去掉“公开信息”，写明四个 App 都不公开，比对脚本的令牌能不能读到，在设置单上实测（E-2）；`GET /apps/{slug}`、`GET /users/{slug}[bot]` 返回 `403`、`404` 报“无法验证”，以 2 退出，不当成一致也不报差异（LLD 第 8 节）。审阅位检查开头用 JWT 读 `GET /app`，`id` 要等于角色表的 `gate_app.app_id` 和环境变量 `GATE_APP_ID`（LLD 7.3 第 1 步，API 第 2 节，AC-4） | G-45、S-12、S-13、E-2 |
+| neon-R4-2 | P2 | 看板的第二个 GraphQL 查询漏了 `reviews`，第 21 个以后的 PR 上的“要求修改”读不到 | 第二个查询的 `nodes` 带上和第一个查询一样的 `reviews`；某个 PR 的 Review 还有更早的一页，用第三个查询接着读（API 第 3 节） | B-30 |
+| neon-R4-3 | P3 | 原稿登记没写空行和 `_No response_` 怎么读；空提交会让“每个文件都是新增的”空着也成立 | 跳过空行和 `_No response_`，其余每一行都要合格式，至少一行、最多三行；候选原稿提交至少改了一个文件（LLD 7.4 第 1 步） | G-57、G-79 |
+| neon-R4-4 | P3 | 只改了目标分支的 PR 不会先算；几个 PR 共用一个 SHA 时 `external_id` 怎么写没说 | 第 4 步第 2 档改成 `external_id` 里的 `pr` 或 `base` 对不上（LLD 7.3）；共用的写 `state=shared`，`pr` 和 `base` 写 `-`（7.5） | G-39、G-65 |
+| neon-R4-5 | P3 | E-17 的两个探针工作流用同一种事件触发，会一起被叫醒；占组的探针没改回 `cancel-in-progress: false` | 9.4 第 3、4 步不开 PR：占组的探针在 `probe/holder-opus` 上、同名工作流在 `probe/same-name-opus` 上，都只接推到自己分支的 `push`，PR 的事件和 relay 都叫不醒它们；第 4 步开始前，占组的探针先改回 `cancel-in-progress: false`（LLD 9.4） | E-16、E-17 |
+
+### ChatGPT（-astra），第四轮
+
+第三轮部分解决的 4 条（R3-01、R3-02、R3-04、R3-06），由第四轮的编号覆盖，按下表处理。
+
+| 编号 | 级别 | 问题 | 处理 | 验证 |
+| --- | --- | --- | --- | --- |
+| astra-R4-01 | P1 | 合并前核对查不到：别的 PR（含 fork）后来用上同一个 SHA，`main` 上的角色表或程序变了，旧版本的运行写了结果 | 合并前不再翻时间线判断，每次都对 `main` 手动运行一次，再跑只读的 `merge_check.py`：运行是对 `main` 的手动运行且成功，没有运行在排队或在跑；head 上 gate App 写的通过属于这个 PR 现在的目标分支和 head；`read` 晚于这次运行的创建时间，`main` 是现在的提交；打开着的 PR（含 fork）里没有别的 PR 用同一个提交（LLD 7.7，API 第 5 节）。`external_id` 加上 `main` 和 `run`（7.5）；运行开头和每次写前核对 `main`，旧的运行不写结果（7.3 第 1、5 步）。“新的 head 上还没有检查”改成有条件的说法（7.3 末尾）。比较的是 `main` 的提交，不是相关文件的 blob SHA：`main` 变了只要求再手动运行一次，不用重新批准 | M-1 到 M-11、M-13 到 M-15、G-80 |
+| astra-R4-02 | P2 | 侧栏关联在时间线上看不出来时，7.7 会一直手动重算下去 | 去掉翻时间线这一步，每次都走同一条路：手动运行、脚本核对、输出“可以合并”就合。还有运行在排队，等它们跑完再跑一次脚本；过期的回到手动运行，最多再来两次；被后来的运行顶掉的回到手动运行，连着两次就不合并；失败的看原因，`main` 已更新的再来，其余不合并，交给 Owner（LLD 7.7 第 3、5 步）。手动运行可以填 `pr`，这个 PR 排在最前面算（7.3 第 4 步）。E-18 改成照 7.7 走 | M-4 到 M-8、G-81、E-18 |
+| astra-R4-03 | P2 | 读不全时 7.3 和 7.4 给的结论不一样；所有摘要都要写没读过的输入；作废旧通过的保证说过了头 | 读不全分两种：GitHub 本身的上限各有固定的处理（改动超过 3,000 个文件按改到了高风险路径算，只替这一项判断；提交超过 250 条判不过；候选原稿提交读到 3,000 个文件当它写过代码）；意外读不全（还有下一页却读不到，`changed_files` 不到 3,000、读到的却比它少）是读失败，判不过（LLD 7.3 第 8 步、7.4 第 2 步、7.6）。摘要分完整判定和其余几种（`pending`、`void`、`shared`、`error`），没读的写“未读取”（7.5）。7.6 写明作废要哪些条件都满足：关闭超过 7 天的、写失败的、安装少了 Checks 写的、运行被取消的，会留下旧的通过，合并前核对不认。AC-8、AC-15、HLD 和 ADR 0026 同步 | G-37、G-49、G-52、G-83、G-85、G-86、M-5、M-6 |
+| astra-R4-04 | P2 | gate App 的额度没有停止线；每个 PR 的成本随打开着的 PR 变多而涨；下一次能不能接着算没定 | gate App 开头要够“要读的 head 数加 100”，不够就什么都不写、运行标成失败；算到一半剩下不到 100 就停，留下的写“没算到”。每个 PR 读完 `pulls/{n}` 以后，按文件数和提交数估三轮最多要多少 REST（含复核时重读的 PR 列表和 `main`），剩下的减去 200 不够就停。排序分三档，同一档按 PR 编号：手动运行指定的 PR；没有结果的、结果不是给它和它现在的目标分支算的、`state=pending` 的、读现有结果报错的；其余按上次读取的时间从早到晚（LLD 7.3 第 4、6、7 步）。读 fork 来的和关闭了的 PR 的现有结果报错，不当成没有结果；碰上额度用完不算读失败，当没算到；写结果碰上次级限流不重试，后面的不再写。看板同步在 GraphQL 剩下不到 200 点时停，留给审阅位检查，不保存进度，下一次从头全量核对（LLD 4.2） | G-44、G-72、G-73、G-82 到 G-84、G-88、B-35 |
+| astra-R4-05 | P2 | E-12 没证明同名检查和 gate App 的检查挂在同一个提交上 | 核实成立。同名检查改由推到 `probe/gate-head-opus` 的 `push` 产生，不用 `pull_request`。对照前先读两个检查的 `head_sha`、App ID、check run 编号和结论，和 PR 的 head、测试合并提交比对；`head_sha` 不都是 head，记为“无法判定”，第二步不上。每组对照开始前再确认一次；同名检查和同名 commit status 分开记；任何一组不符或者前提确认不了，按 9.5 收尾（LLD 9.2） | E-12 |
+| astra-R4-06 | P2 | E-3 要作者批准自己的改动；E-9 只看合并框；E-16、E-17 的前置状态不稳；E-18 的初始状态和 E-13 不一样；收尾顺序没写 | E-3 从没有有效批准开始，由审阅方补够，作者不批准自己的改动（作者的批准不算数，由 G-2 和探针上的 E-5 覆盖）。E-9 固定 P4 是 `风险:高`、提交都是 `-opus` 的、没有 Review，直接看 gate App 写的结论、原因和 `main`。E-16、E-17 不开 PR，记下每个运行的编号、事件、创建、开始和结束的时间、结论，避开每小时 7 分和 37 分的定时任务，`schedule` 触发的不算进结果。E-18 用 E-13 的初始状态，按 7.7 核对。新增 9.5：正常做完、中途停下、出了意外都按同一个顺序收尾，先恢复 `review-gate`（LLD 9.3 到 9.5，TDD 第 6 节） | E-3、E-5、E-9、E-16 到 E-18 |
+| astra-R4-07 | P2 | 提交信息里的关闭关键字会在合并时关掉 PR 没关联的单，绕过风险核对 | 核实成立。选了第一条路：合并时关掉哪张单只以 PR 正文和侧栏的关联为准；某条提交的完整信息里，关闭关键字（不分大小写，可以带冒号）紧跟一个单号（`#12`、`GH-12`、`owner/repo#12` 或 Issue 的网址），判不过，摘要列出是哪条提交（LLD 7.4 第 2 步）。和 PR 正文写同一张单的也判不过（和建议不同，见上）。`see #12`、`refs #12` 和标题 `fix: handle the #12 …` 不算。流程 6.3 第 2 步、`CONTRIBUTING.md`、PR 模板和 Agent 规则写明关闭关键字只写在 PR 正文里；ADR 0025、AC-8 同步 | G-75 到 G-78 |
+| astra-R4-08 | P3 | 原稿登记的数量、重复和登记改了以后的重新确认 | 至少一行、最多三行，同一个路径只能出现一次（不能登记两次，也不能登记给两个角色），有一条不满足，整张单都不适用。审阅方在结论里列出核对过的提交、路径和 blob SHA；批准以后登记改了、适用的例外跟着变了，要重新核对，核对完之前不合并（LLD 7.4 第 1 步、7.7 第 1 步，流程第 5 节和 6.3 第 3 步，PR 模板，ADR 0025）。核对脚本把摘要里的例外逐条打印出来 | G-57、G-74、M-12 |
+| astra-R4-09 | P3 | 看板读标签没要 `endCursor`；第二个查询读回来的 PR 没有 Review | 标签的 `pageInfo` 带上 `endCursor`，新增第四个查询接着读标签；第二个查询带上 `reviews`（同 neon-R4-2）。B-30 加上只有第 21 个 PR 有“要求修改”的用例，新增 B-36 测排在第 51 个以后的类型标签（API 第 3 节） | B-30、B-36 |
+
+## 第五轮复查
+
+改完送两位第五轮复查，结论另存在 `docs/04-reviews/` 下，记在本节。
