@@ -5,7 +5,13 @@ Usage: python3 tools/docs/check_workflow_docs.py [--skip-yaml] [markdown files .
 
 1. Relative links and #anchors in the given Markdown files resolve
    (default: every tracked *.md file). Percent-encoded paths and anchors are
-   decoded first.
+   decoded first. A link that starts with / resolves from the repository root,
+   as on GitHub; a link that resolves outside the repository fails. Review
+   reports in docs/04-reviews/ are stored verbatim, and reviewers often write
+   links from the repository root: there, a link that is not found next to the
+   file, does not start with ./ or ../, and whose first segment is a top-level
+   directory is also looked up from the repository root, with a warning,
+   because GitHub does not resolve it that way. Warnings do not fail the run.
 2. Every text of the Owner's flow chart (docs/00-workflow/collaboration-flow.webp)
    appears in the prose of the process doc: outside code blocks and diagrams.
 3. The texts of the chart's two shaded bands also appear in the Mermaid diagram
@@ -250,8 +256,29 @@ def pairs(entries: list[str | tuple[str, str]]) -> list[tuple[str, str]]:
     return [(e, e) if isinstance(e, str) else e for e in entries]
 
 
-def check_links(files: list[Path]) -> list[str]:
+def top_level_dirs() -> set[str]:
+    return {entry.name for entry in ROOT.iterdir() if entry.is_dir() and entry.name != ".git"}
+
+
+def resolve_link(md: Path, path_part: str, roots: set[str]) -> tuple[Path, bool]:
+    """Where a link's path points, and whether only the review-archive fallback found it."""
+    if not path_part:
+        return md, False
+    if path_part.startswith("/"):
+        return (ROOT / path_part.lstrip("/")).resolve(), False
+    dest = (md.parent / path_part).resolve()
+    if dest.exists() or REVIEWS_DIR not in md.parents or path_part.startswith(("./", "../")):
+        return dest, False
+    if path_part.split("/", 1)[0] in roots:
+        alt = (ROOT / path_part).resolve()
+        if alt.exists():
+            return alt, True
+    return dest, False
+
+
+def check_links(files: list[Path], warnings: list[str]) -> list[str]:
     errors: list[str] = []
+    roots = top_level_dirs()
     texts: dict[Path, str | None] = {}
     known: dict[Path, set[str] | None] = {}
 
@@ -277,13 +304,16 @@ def check_links(files: list[Path]) -> list[str]:
                 continue
             path_part, _, anchor = target.partition("#")
             path_part, anchor = unquote(path_part), unquote(anchor)
-            dest = (md.parent / path_part).resolve() if path_part else md
-            if path_part and not dest.exists() and REVIEWS_DIR in md.parents:
-                dest = (ROOT / path_part).resolve()
+            dest, from_root = resolve_link(md, path_part, roots)
             where = f"{shown(md)} -> {target}"
+            if not dest.is_relative_to(ROOT):
+                errors.append(f"outside repository: {where}")
+                continue
             if not dest.exists():
                 errors.append(f"missing file: {where}")
                 continue
+            if from_root:
+                warnings.append(f"found only from the repository root, broken on GitHub: {where}")
             if anchor and dest.suffix == ".md":
                 found = anchors_of(dest)
                 if found is not None and anchor.lower() not in found:
@@ -454,8 +484,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("files", nargs="*", help="Markdown files to link-check (default: all tracked)")
     args = parser.parse_args(argv)
     files = [Path(f).resolve() for f in args.files] or tracked_markdown()
+    warnings: list[str] = []
     checks = {
-        "links": check_links(files),
+        "links": check_links(files, warnings),
         "flow chart in prose": check_flow_prose(),
         "flow chart in diagrams": check_flow_diagrams(),
         "retired rules": check_retired(),
@@ -467,6 +498,9 @@ def main(argv: list[str]) -> int:
         for error in errors:
             print(f"  {error}")
         failed |= bool(errors)
+        if name == "links":
+            for warning in warnings:
+                print(f"  warning: {warning}")
     in_bands = sum(len(group) for _, group in BANDS.values())
     print(
         f"chart texts checked: {len(chart_entries())} in prose, {in_bands} in diagrams; "

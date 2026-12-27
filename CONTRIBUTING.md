@@ -80,7 +80,7 @@ flowchart LR
 - 过渡期：规则集第二步生效之前（两种情况见[节点 LLD 第 10 节](docs/github-native-workflow/lld-opus.md#10-切换与回退)），照旧写成同样格式的 PR 评论也算。
 
 ### 合并方式
-- 由**作者**在审阅方都批准、CI 全绿后合并；规则集第二步生效后，还要确认 `review-gate` 摘要里的读取时间晚于最后一次推送、Review 和标签改动。一律用 **Create a merge commit**，合并提交标题以执行合并者的后缀结尾，例如 `merge: integrate dish filter (#42)-opus`。规则集只允许 merge commit，不再 squash：PR 里有别的角色的提交（比如契约单合入了三份方案原稿，或 DeepSeek 接手写过）时，squash 会抹掉原作者的提交。
+- 由**作者**在审阅方都批准、CI 全绿后合并；规则集第二步生效后，还要按[节点 LLD 7.7](docs/github-native-workflow/lld-opus.md#77-合并前核对) 核对 `review-gate`：结果是这个 PR 的，读取时间晚于 PR 和派活单的最后一次改动；拿不准就对 `main` 手动运行一次，运行没成功就不合并。一律用 **Create a merge commit**，合并提交标题以执行合并者的后缀结尾，例如 `merge: integrate dish filter (#42)-opus`。规则集只允许 merge commit，不再 squash：PR 里有别的角色的提交（比如契约单合入了三份方案原稿，或 DeepSeek 接手写过）时，squash 会抹掉原作者的提交。
 - **严禁对 `main` 执行 `git push --force`**，避免破坏 PR 关联记录与其他协作者/Agent 的本地基线。
 
 ---
@@ -120,7 +120,7 @@ flowchart LR
    - 路径：`Settings → Environments`，为这些任务建一个环境，**Required reviewers** 只填 Owner。
    - 拆出来之前，Grok 在 PR 或派活单里写明要做哪些高危操作，Owner 回复批准以后再执行，见[协作流程第 7 节](docs/00-workflow/collaboration-process-opus.md#7-合进-main-以后预发验收上线)。
 4. **标签、里程碑和看板（[ADR 0025](docs/adr/0025-rulesets-board-and-milestones-opus.md)）**
-   - 标签：`类型:需求`、`类型:数据需求`、`类型:派活单`，`风险:普通`、`风险:高`，`角色:opus`、`角色:neon`、`角色:astra`、`角色:grok`、`角色:deepseek`，`契约单`（打在契约单的派活单上）。Issue 模板自动带上类型标签，角色和风险由开单的人打。派活单和 PR 都正好带一个风险标签，PR 不低于它关联的派活单；改到 `.github/workflows/`、`tools/github/`、角色表、看板或规则集配置的 PR 一律 `风险:高`。
+   - 标签：`类型:需求`、`类型:数据需求`、`类型:派活单`，`风险:普通`、`风险:高`，`角色:opus`、`角色:neon`、`角色:astra`、`角色:grok`、`角色:deepseek`，`契约单`（打在契约单的派活单上，派活单正文里再登记 Owner 拍板的原稿，见[节点 LLD 7.4](docs/github-native-workflow/lld-opus.md#74-判断步骤)）。Issue 模板自动带上类型标签，角色和风险由开单的人打。派活单和 PR 都正好带一个风险标签，PR 不低于它关联的派活单；改到 `.github/workflows/`、`tools/github/`、角色表、看板或规则集配置的 PR 一律 `风险:高`。
    - 需求的优先级照旧写在 Issue 标题里（`[需求][P1] …`）。
    - 里程碑：一个需求节点一个，Claude 领需求时建，节点下的 Issue 和 PR 都挂上去，节点完成时关闭。
    - 看板：Owner 账号下的 GitHub Projects，六列，派活单随 PR 的状态自动移动；建法、自动化和同步用的令牌见[节点 LLD 第 4 节](docs/github-native-workflow/lld-opus.md#4-看板)。同步用的令牌存在只允许 `main` 的环境 `board-sync` 里，不放成仓库级的 secret。

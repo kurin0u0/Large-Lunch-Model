@@ -1,6 +1,6 @@
 # ADR 0024 · 每个角色一个 GitHub App，审阅改用原生 Review
 
-**状态** 已采纳（2026-12-25，Opus；Owner 在决定卡上选定）。部分取代 [ADR 0021](0021-role-lanes-and-author-merge-opus.md) 里“审阅结论写成固定格式的 PR 评论”这一条。
+**状态** 已采纳（2026-12-25，Opus；Owner 在决定卡上选定；2026-12-27 按 PR #13 第三轮复查补上按编号认身份）。部分取代 [ADR 0021](0021-role-lanes-and-author-merge-opus.md) 里“审阅结论写成固定格式的 PR 评论”这一条。
 
 **背景** 所有 PR 都由 Owner 的 GitHub 账号开，GitHub 不让作者批准自己的 PR，所以审阅结论只能写成第一行固定格式的评论（ADR 0021）。GitHub 本身不知道谁批准了，`main` 也就没法要求“有人批准才能合”。Owner 希望流程更多用 GitHub 自带的功能承载，像大厂一样在 PR 上写 Review、点 Approve。
 
@@ -17,7 +17,7 @@
 - 每条 Review 绑定审阅方审过的那个提交：审阅方开始时记下完整的 head SHA，提交时作为 `--expected-head` 传给脚本；PR 的 head 已经变了，脚本就拒绝，要求对新的 head 重审。
 - 私钥只放在 Owner 的 Mac 上（`~/.config/large-lunch-model/github-apps/`，目录 700、文件 600），不进仓库、聊天和云端。提交 Review 用 `tools/github/submit_review.py`，只从和 `origin/main` 一致、没有任何改动的副本运行，现签现换令牌。提交用的令牌限定本仓库、只带 Pull requests 写权限，任何时候都不带 Contents 写，不落盘；核对安装范围另用一个不限定仓库、只读 Metadata 的令牌。
 - 云端的 Claude 会话带不了 App 令牌，Claude 的 Review 由 Owner 本机上的 Claude 提交。
-- 角色、后缀和 App 的对应关系写在 `.github/review-roles.yml`。
+- 角色、后缀和 App 的对应关系写在 `.github/review-roles.yml`，连同 App ID、机器人账号的编号和 Owner 的账号编号（[LLD 第 3 节](../github-native-workflow/lld-opus.md#3-角色表)）。认 Review 的作者按账号类型和编号：REST 里机器人账号的 `login` 带 `[bot]`，GraphQL 里不带，有人注册一个同名的普通账号，名字就对得上；所以名字对上、编号对不上的不算。
 - 作者身份暂时不变，PR 仍由 Owner 账号开；写过代码的角色按提交标题的 `-模型名` 后缀认。
 - 审阅位检查的结果不用角色 App 报告，另用一个 `large-lunch-gate`，权限只有 Checks 写，加上规则集选来源要求的 Commit statuses 写（[ADR 0026](0026-credentials-only-in-reviewed-main-opus.md)）。
 
@@ -26,6 +26,7 @@
 - GitHub 能看到每个审阅位的结论，规则集可以要求批准（[ADR 0025](0025-rulesets-board-and-milestones-opus.md)）。
 - 审阅位检查只认当前 head 上的批准；规则集的必需批准生效时（情况 A），有新提交时旧的批准也会作废。审阅方要重新批，这和流程“改完发回复查”一致。批准以后再补存审阅原文这类提交，也会让批准作废；所以 Review 本身留在 PR 上，只有很长或要离线保存的才另存 `docs/04-reviews/`，而且要在批准之前存。
 - 多了 3 把私钥要保管。泄露时在 App 设置里删掉那把、再生成一把即可。
+- App 改名或者删掉重建以后，它的 Review 不再算数，要先更新角色表；比对脚本会报出编号对不上（TDD S-12）。
 - 没有 GitHub 权限的 Agent，比如 Antigravity，仍要靠 Owner 本机上的 Claude 代为提交，但用的是它自己角色的身份，GitHub 上能看出是谁批的。代提交的人只把审阅方交来的原文和 SHA 原样提交，不改结论。
 - App 的批准能不能被必需审阅算进去，要先在探针分支上实测；算不进去时（情况 B），由审阅位检查直接读 App 的 Review 来把关（[LLD 第 10 节](../github-native-workflow/lld-opus.md#10-切换与回退)），三个 App 的 Contents 留在只读。为了让原生的批准计数而给审阅令牌加 Contents 写，不采用。
 - 过渡期内（规则集第二步生效之前），评论写法仍然算数。

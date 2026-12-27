@@ -10,12 +10,12 @@
 | 角色 App | Owner 账号下的 GitHub Apps，只装在本仓库，只用来提交 Review | Owner 建；私钥只放在 Owner 的 Mac 上 |
 | gate App | `large-lunch-gate`，只装在本仓库，只用来报告 `review-gate` 的结果 | Owner 建；私钥只放在环境 `review-gate` 里 |
 | 两个环境 | 仓库的 Environments：`review-gate`、`board-sync`，部署分支只允许 `main` | Owner 建 |
-| 角色表 | `.github/review-roles.yml`：角色、后缀、App 名、审阅顺序、契约单标签、方案原稿的路径、改了就算高风险的路径 | Claude |
+| 角色表 | `.github/review-roles.yml`：角色、后缀、App 名、App ID 和机器人账号的编号、Owner 的账号编号、审阅顺序、契约单标签、方案原稿的路径、改了就算高风险的路径 | Claude |
 | 提交 Review 的脚本 | `tools/github/submit_review.py` | Claude |
 | 规则集配置 | `.github/rulesets/main.json` | Claude 写；Owner 第一次在网页上导入，第二步在网页上编辑 |
 | 设置比对脚本 | `tools/github/check_settings.py` | Claude |
 | PR 事件转发 | `.github/workflows/pr-events-relay.yml`：不带权限、凭据和数据，只为及时叫醒下面两个任务。它跑的是 PR 自己那一版，PR 改得了它，所以另有定时的全量重算 | 运维。Grok 还没登记，由 Gemini 顶 |
-| 审阅位检查 | `.github/workflows/review-gate.yml` 和 `tools/github/review_gate.py`，在 `main` 上运行；每次把所有打开着的 PR 重算一遍，串行运行，每 30 分钟也跑一次 | 运维，由 Gemini 顶 |
+| 审阅位检查 | `.github/workflows/review-gate.yml` 和 `tools/github/review_gate.py`，在 `main` 上运行；每次把所有打开着的 PR 重算一遍，写前复核，串行运行，每 30 分钟也排一次（GitHub 不保证准时） | 运维，由 Gemini 顶 |
 | 看板同步 | `.github/workflows/board-sync.yml` 和 `tools/github/board_sync.py`，在 `main` 上运行；每次按当前状态核对所有卡，串行运行，每天也跑一次；令牌是环境 `board-sync` 里的 `PROJECT_TOKEN` | 运维，由 Gemini 顶；令牌由 Owner 建 |
 
 ## 2. 一张单在 GitHub 上怎么走
@@ -24,9 +24,9 @@
 2. 作者开草稿 PR，正文写 `Closes #<派活单号>`，挂同一个里程碑，打上自己的 `角色:*` 和不低于派活单的风险标签；派活单自动挪到「开发中」。
 3. 作者把 PR 标记为可审阅，派活单自动挪到「审阅中」；收到角色 App 的“要求修改”时挪回「开发中」，作者推了修改以后再回到「审阅中」。
 4. 审阅方用自己角色的 App 提交 Review：Approve 或 Request changes，逐行意见写成行内评论，绑定审阅时的那个提交。
-5. 每次推送、改 PR 的标签或正文、有人提交或撤销 Review、派活单改标签，`review-gate` 都在 `main` 上把所有打开着的 PR 重新算一遍，每 30 分钟也全量算一次；由 gate App 把结果写到每个 PR 当前的 head 上，摘要写明读取时间。一个提交同时是几个 PR 的 head 时判不过。
+5. 每次推送、改 PR 的标签或正文、有人提交或撤销 Review、派活单改标签或正文，`review-gate` 都在 `main` 上把所有打开着的 PR 重新算一遍，每 30 分钟也排一次全量重算；写之前把同样的输入再读一遍，没变才由 gate App 把结果写到每个 PR 当前的 head 上，摘要写明是哪个 PR、目标分支、head 和读取区间。一个提交同时是几个 PR 的 head 时判不过；关闭的、fork 来的 PR 留下的通过会被作废；额度不够时分批算，没算到的不留通过。
 6. 规则集判断能不能合：CI 六项；第二步生效后还有 `review-gate`、对话是否解决，情况 A 再加 1 个原生批准。
-7. 作者确认 `review-gate` 的读取时间晚于最后一次改动，再合并。PR 合并时派活单随之关闭，自动移到「已完成」。
+7. 作者按 [LLD 7.7](lld-opus.md#77-合并前核对) 核对：结果是这个 PR 的，读取时间晚于 PR 和派活单的最后一次改动；拿不准就对 `main` 手动运行一次，运行没成功就不合并。然后合并。PR 合并时派活单随之关闭，自动移到「已完成」。
 8. 节点里的单都完成、Owner 验收以后，Claude 关闭里程碑。
 
 需求 Issue 新开时落在「需求池」；需求定稿、Claude 领取并挂上里程碑以后自动挪到「方案中」，拆成派活单以后留在「方案中」，直到节点完成时关闭。数据需求单和派活单一样，新开时落在「待开发」。看板上的移动都由看板同步任务和看板自带的规则完成，Agent 不用手动挪（[LLD 4.2](lld-opus.md#42-看板同步)）。
@@ -36,6 +36,7 @@
 - **角色 App**：不公开，只装在本仓库，不开 Webhook。权限：Pull requests 读写、Contents 只读、Metadata 只读，不要 Issues。GitHub 的必需审阅只算有写权限的审阅者，Contents 只读时 App 的批准算不算数要实测：[LLD 第 9 节](lld-opus.md#9-实测-app-的批准算不算数)的探针先测只读，不算再测读写，按决策表定三个 App 的权限；读写也不算就走情况 B，权限留在只读。
 - 角色 App 的私钥只放在 Owner 的 Mac 上：`~/.config/large-lunch-model/github-apps/<后缀>.pem`，目录权限 700、文件 600。不进仓库、不进聊天，也不放到云端。提交 Review 的脚本只从干净的 `main` 副本运行，不用正在审阅的 PR 里的版本碰私钥。
 - 令牌：脚本用私钥签一个 10 分钟内有效的 JWT，换一个 1 小时有效、限定本仓库、只带 Pull requests 写权限的安装令牌，只在内存里用，不落盘，任何时候都不带 Contents 写。核对安装范围的 `--check` 另换一个不限定仓库、只读 Metadata 的令牌：限定了仓库的令牌看不出安装还选了哪些仓库。
+- 认 Review 的作者按账号类型和编号，不按名字：角色 App 的机器人账号编号和 Owner 的账号编号记在角色表里，名字对上、编号对不上的不算（[LLD 第 3 节](lld-opus.md#3-角色表)）。
 - 云端的 Claude 会话只能用会话自带的 Owner 令牌：读得到规则集，写不了，也带不了 App 令牌。所以 Claude 的 Review 由 Owner 本机上的 Claude 用 `large-lunch-opus` 提交；用不了 GitHub 的 Gemini、ChatGPT，也由 Owner 本机上的 Claude 用它们各自的 App 提交它们写的审阅原文。
 - **gate App**：权限只有 Checks 读写、Commit statuses 读写和 Metadata 只读。Checks 用来写结果；Commit statuses 不用来写，只因为 GitHub 规定规则集要把一个 App 选成检查的来源，它的安装必须带 `statuses:write`。运行时的令牌限定本仓库、只带 Checks 写；读 PR 和 Review 用 `GITHUB_TOKEN`。私钥给 CI 用，只存在环境 `review-gate` 的 secret 里，不放到 Mac 上。
 - **看板令牌**：Owner 建的 classic 个人访问令牌，只勾 `project`，90 天到期，只存在环境 `board-sync` 的 secret 里。
@@ -51,6 +52,7 @@
 | 禁止强推、删除 `main` | 规则集 | 有 | 有 |
 | 只能用 merge commit 合并 | 规则集 | 有 | 有 |
 | 审阅位：当前 head 上的批准、写过代码的角色不算、风险等级一致、高风险要两人 | `review-gate`，只认 gate App 报的结果；选不到这个来源就不上第二步 | 没有 | 有 |
+| 结果是这个 PR 的、读取时间晚于最后一次改动 | 作者合并前核对（LLD 7.7），GitHub 不强制 | 没有 | 有 |
 | Review 里的对话都解决 | 规则集 | 没有 | 有 |
 | 至少 1 个原生批准，有新提交时旧的批准作废 | 规则集 | 没有 | 只有情况 A |
 | 高危操作：改库、动防火墙、删数据 | Owner 手动批（流程第 7 节） | 不变 | 不变 |
@@ -68,4 +70,4 @@
 
 - [ADR 0024](../adr/0024-role-github-apps-and-native-review-opus.md)：每个角色一个 GitHub App，用原生 Review 取代审阅评论。
 - [ADR 0025](../adr/0025-rulesets-board-and-milestones-opus.md)：`main` 的规则集分两步上、写成配置；用看板、标签和里程碑跟踪进度。
-- [ADR 0026](../adr/0026-credentials-only-in-reviewed-main-opus.md)：带凭据的自动任务只跑 `main` 上审过的代码，每次按当前状态全量重算；审阅位检查的结果由专用 App 报告。
+- [ADR 0026](../adr/0026-credentials-only-in-reviewed-main-opus.md)：带凭据的自动任务只跑 `main` 上审过的代码，每次按当前状态全量重算；审阅位检查的结果由专用 App 报告。机器保证结果的来源和每个结论都按完整读到的输入算，不保证实时和一定跑得起来，这两条靠作者合并前核对补上。

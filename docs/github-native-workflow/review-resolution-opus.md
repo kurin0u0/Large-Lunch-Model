@@ -123,4 +123,61 @@
 
 ## 第三轮复查
 
-改完送两位第三轮复查，结论另存在 `docs/04-reviews/` 下，记在本节。
+2026-12-27，`33c774c` 送两位复查，做法和前两轮一样：只读的临时副本，互不看对方的结果。两位的结论都是需修改（CR），原文逐字保存，也贴在了 PR #13 的评论里。
+
+| 审阅方 | 第二轮意见的复查 | 新的 P1 | 新的 P2 | 新的 P3 | 原文 |
+| --- | --- | --- | --- | --- | --- |
+| Gemini（-neon），审阅方一 | neon-7 剩下的和 R2-1 到 R2-7，8 条全部已解决 | 0 | 2 | 4 | [github-native-workflow-rereview2-neon.md](../04-reviews/github-native-workflow-rereview2-neon.md) |
+| ChatGPT（-astra），审阅方二 | 12 条里 6 条已解决，6 条部分解决，并进第三轮的编号 | 2 | 6 | 1 | [github-native-workflow-rereview2-astra.md](../04-reviews/github-native-workflow-rereview2-astra.md) |
+
+改之前核实的依据：
+
+- [Control the concurrency of workflows and jobs](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)：组名在整个仓库里通用、不分大小写；新来的排队运行顶掉原来排队的那个；`cancel-in-progress: true` 不管是哪个工作流的，同组正在跑的都取消。astra-R3-03 成立。job 上的 `if` 跳过的运行会不会顶掉排队中的那次，文档没有写，留给 E-17 实测（Gemini 在平台核对表里也提了）。
+- [Events that trigger workflows](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows)：定时任务在高峰时会晚到，排队的任务可能被丢掉；公开仓库 60 天没有动静，定时任务会被停掉。
+- [Re-running workflows and jobs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)：Re-run 沿用原来那次事件的 `GITHUB_SHA` 和 `GITHUB_REF`，跑的不是 `main` 上最新的程序。
+- [Rate limits and query limits for the GraphQL API](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)：`GITHUB_TOKEN` 的 GraphQL 每个仓库每小时 1,000 点，和 REST 的 1,000 次分开算，每个查询至少 1 点；回应头和 `rateLimit` 都能看剩下多少。neon-R3-4、astra-R3-04 成立。
+- [Get a commit](https://docs.github.com/en/rest/commits/commits#get-a-commit)：超过 300 个文件分页，最多 3,000 个，回应里没有文件总数，`stats` 是行数。neon-R3-2 成立。
+- [Troubleshooting required status checks](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks)：必过检查要在最近七天内成功过；测试合并提交上有 status 时认测试合并提交，否则认 head；同名的检查和 commit status 都要通过；以前的提交上的检查不算。E-3、E-12 按这几条设计。
+- [GraphQL Actor](https://docs.github.com/en/graphql/reference/users#actor)：Review 的 `author` 是 `Actor`，`User` 和 `Bot` 等都实现它；`Bot` 有 `login` 和 `databaseId`。astra-R3-08 成立。
+- [Relative links](https://docs.github.com/en/get-started/writing-on-github/getting-started-with-writing-and-formatting-on-github/basic-writing-and-formatting-syntax#relative-links)：GitHub 按文件所在目录解析相对链接，以 `/` 开头的按仓库根目录解析。neon-R3-5、astra-R3-09 成立。
+
+两位的意见没有互相冲突，全部采纳。有几处没照建议的写法做，写在表里：astra-R3-07 建议由 Owner 确认原稿的提交 SHA，改成登记 blob SHA（rebase 不变），并按建议里给的第二条路保留人工核对；astra-R3-01 建议 `external_id` 带上仓库，检查本来就只在本仓库，没有另写；astra-R3-03 要的“连续取消、长时间没重算”的处置，写成作者合并前核对时的停止条件（LLD 7.7 第 5 步），不另做自动检测；neon-R3-5 建议只在兜底时拦住逃出仓库的路径，改成所有链接都拦。
+
+改动最大的是五处：
+
+1. **判定输入写全，写前复核同样的范围**（LLD 7.2、7.3）：新增判定输入表；写之前把 PR 列表、PR、文件、提交、Review 和关联的单再读一遍，PR 列表变了就重新分组，别的变了就重算，最多三轮。
+2. **同一个提交先后给不同的 PR 用**（7.3、7.5）：结果的 `external_id` 写明 PR、目标分支、head 和读取时间；关闭了没合进 `main` 的 PR 和 fork 来的 PR 留下的通过改成不过；结果属于别的 PR 的当成没有，先算。
+3. **分开写机器保证的和不保证的，加合并前核对**（7.6、7.7）：不保证实时、准时、一定跑得起来和按 PR 隔开；作者合并前核对结果属于这个 PR、读取时间晚于最后一次改动，拿不准就对 `main` 手动运行，不用 Re-run，运行没成功就不合并。
+4. **额度分开、分批**（7.3）：REST、GraphQL 和 gate App 分开看，按上次读取时间分批算，没算到的不留通过；列不全打开着的 PR 时什么都不写。
+5. **身份按编号认，原稿按登记认，探针换干净的基线**（第 3 节、7.4、第 9 节）：角色表记机器人账号和 Owner 的编号；原稿例外只认契约单上登记过路径和 blob SHA 的；第二次探针起从带审阅位检查的 `main` 重新推 base 和 head，来源绑定单独测，新增第四次测旧结果和并发组。
+
+### Gemini（-neon），第三轮
+
+| 编号 | 级别 | 问题 | 处理 | 验证 |
+| --- | --- | --- | --- | --- |
+| neon-R3-1 | P2 | 9.2 沿用 9.1 从旧 `main` 推出的 base，P2 会带上审阅位检查单的 `-neon` 提交和高风险路径；9.2 没去掉 9.1 的批准数；9.3 里 E-9 改了 `review_gate.py` 又接着测 E-11 | 9.2 从已经带着审阅位检查的 `main` 重新推出 `probe/gate-base-opus` 和 head，head 上加一条只新增 `docs/probe/` 文件的 `-opus` 占位提交，T 改指新的 base，只要求走 PR、批准数为 0，再加 `review-gate`；9.3 用新的 P3 测 E-5 到 E-7、E-11，E-9 和 E-14 各开 P4、P5。每个探针 PR 开始前记下 base、head、改动的路径、提交角色、有效 Review 和风险标签（LLD 第 9 节开头、9.2、9.3） | E-5、E-9、E-12、E-14 |
+| neon-R3-2 | P2 | `GET /commits/{sha}` 没有文件总数，最多 3,000 个，“超过 3,000 个”永远不会出现 | 核实成立。改成读到 3,000 个就算读不全，哪怕没有下一页；PR 的 `changed_files` 才有总数，G-37 照旧按超过 3,000 判（LLD 7.4，API 第 2 节） | G-18、G-37 |
+| neon-R3-3 | P3 | `high_risk_paths` 没核对重命名前的路径 | `filename` 和 `previous_filename` 有一个在里面就算改到；读到的文件比 `changed_files` 少也按改到算（LLD 7.4 第 2 步，API 第 2 节） | G-51、G-52 |
+| neon-R3-4 | P3 | 启动核对没比 gate App 的安装权限，和 AC-4 对不上；额度只看 REST | 启动核对加上权限正好是 Checks 写、Commit statuses 写、Metadata 只读；`GET /rate_limit` 同时看 `core` 和 `graphql`，两份额度分开设线（LLD 7.3 第 1、6 步，API 第 2 节，AC-4） | G-45、G-72 |
+| neon-R3-5 | P3 | 审阅目录的兜底让人以为链接在 GitHub 上能点；路径能逃出仓库 | 兜底只在 `docs/04-reviews/`、不以 `./`、`../`、`/` 开头、第一段是仓库顶层目录时用，命中时打印一行不挡的提示；以 `/` 开头的按仓库根目录解析；所有链接解析到仓库外面都报 `outside repository`（文档检查脚本） | D-5 到 D-10 |
+| neon-R3-6 | P3 | 合并前核对只列了推送、Review 和标签，漏了侧栏关联派活单 | 新增 LLD 7.7：读取开始时间晚于 PR 和每张派活单的最后一次改动，看 `updated_at` 或网页时间线；侧栏关联会不会留下痕迹由 E-18 实测，拿不准就手动运行。流程 6.3 第 9 步、`CONTRIBUTING.md`、PR 模板和 Agent 规则都改成引用 7.7 | E-18 |
+
+### ChatGPT（-astra），第三轮
+
+第二轮部分解决的 6 条（R2-01、R2-02、R2-03、R2-05、R2-08、R2-10），由第三轮合并后的编号覆盖，按下表处理。
+
+| 编号 | 级别 | 问题 | 处理 | 验证 |
+| --- | --- | --- | --- | --- |
+| astra-R3-01 | P1 | 同一个 SHA 先后给不同的 PR 用，旧 PR 留下的通过会被采信；运行中 head 变了没有重新分组 | 每个结果的 `external_id` 写 `pr`、`base`、`head` 和读取开始时间，摘要写同样的内容。每次运行读最近 7 天更新过的关闭了的 PR：没合进 `main`、head 也不是打开着的 PR 的 head 的，本 App 留下的通过改成不过；fork 来的 PR 的 head 上的通过也改成不过；结果属于别的 PR 的当成没有，先算；写前复核连同 PR 列表一起读，变了就重新分组（LLD 7.3、7.5）。合并前核对结果的 PR 编号、目标分支和 head（7.7 第 1 步）。写明 `external_id` 只帮人和程序认，做不到按 PR 隔开（7.6） | G-25、G-63 到 G-66、G-69、E-15 |
+| astra-R3-02 | P1 | 写前复核和合并前核对都没覆盖全部判定输入；给不出同一时刻的快照；手动运行失败以后怎么办没写 | 新增 LLD 7.2 判定输入表，第一次读和写前复核用同样的范围（候选原稿提交的文件不重读：同一个 SHA 的提交不会变），最多三轮。摘要写全 7.5 列的内容，含程序版本和读取区间。新增 7.7：结果属于这个 PR，读取开始时间晚于 PR 和每张派活单的最后一次改动；拿不准对 `main` 手动运行，失败、取消、超时、结果没更新就不合并，交给 Owner。7.6 分开写机器保证的和不保证的，写明没有快照、发现不了改了又改回去；Spec、AC-9、AC-15 和 ADR 0026 不再承诺实时 | G-49、G-70、G-71、G-74、E-13、E-18 |
+| astra-R3-03 | P2 | 固定的并发组会被别的工作流顶掉；定时任务会晚到、被丢掉 | 核实成立。7.6 写明组名全仓库通用、不分大小写，PR 自己那一版的工作流用同样的组名，能顶掉排队中的、取消正在跑的检查；这只影响结果多快更新，写不出错误的通过。本仓库别的工作流不能用这两个组名，改工作流的 PR 由两位审阅方核对。定时任务写成尽力而为。流程 6.4、ADR 0026 和 AC-9 里“只能让自己的事件晚一点被重算”改成“只能让结果更新得慢”。人工补偿用 **Run workflow**，不用 Re-run；程序版本写进摘要 | E-16、E-17 |
+| astra-R3-04 | P2 | 预算估算偏小、只看 REST；按所有 PR 一起判失败会一直不可用；列不全 PR 时不知道该写哪些失败；看板超限的单永远补不上 | REST、GraphQL 和 gate App 三份额度分开看，写明一个 PR 大约 9 次 REST、2 点 GraphQL，以及分页和原稿提交的额外成本（LLD 7.3 第 6 步）。fork 来的、共享 SHA 的不细算。按上次读取时间从早到晚分批，额度线以下不再开始新的 PR，没算到的通过改成带 `state=pending` 的不过，下一次先算（第 4、7 步）。打开着的 PR 列不全，这次运行什么都不写、标成失败，作者按 7.7 不合并。看板对超过上限的单接着翻页读完，翻完还读不全才跳过并列出（LLD 4.2，API 第 3 节） | G-44、G-67、G-68、G-72、G-73、B-30、B-35 |
+| astra-R3-05 | P2 | 第二次探针的 base 可能带上审阅位检查单 | 同 neon-R3-1 | 同 neon-R3-1 |
+| astra-R3-06 | P2 | 来源的负向验证混了批准数、新的 head 和风险；E-13 缺初始条件；E-3 缺回退 | 9.2 的 T 只要求走 PR、批准数为 0；同名检查由 base 上的探针工作流产生，不在 PR 的改动里，不改 head 和风险。三组对照：gate App 通过、同名检查成功，放行；gate App 不过、同名检查成功，挡住；gate App 没有结果（停用工作流、推占位提交）、同名检查成功，挡住，再加一个用户报的同名 commit status 也挡住。撤销批准由 Owner 在网页上做，不用“要求修改”。E-13 写明初始条件；E-3 记下合并框认的是 head 还是测试合并提交上的检查，满足不了就改回第一步（LLD 第 6 节） | E-3、E-12、E-13 |
+| astra-R3-07 | P2 | 原稿例外确认不了是 Owner 拍板的那几份；关联几张派活单时认不出契约单；读到 3,000 个文件证明不了读全 | Claude 在 Owner 拍板、开契约单时，把三份原稿逐行登记在派活单正文的「已拍板的原稿」里：后缀、路径、blob SHA。例外要求正好关联一张契约单，文件都是新增的，文件名后缀和提交的角色一致，路径和 blob SHA 都登记过；读到 3,000 个文件、登记格式不对都不适用。登记由 Claude 用 Owner 的账号写，GitHub 分不出是谁写的，所以按建议里的第二条路保留人工核对：审阅方对照拍板记录核对摘要里列出的例外并写进结论，作者合并前确认（LLD 7.4、7.7，流程第 4、5 节和 6.3 第 3 步，AC-8，PR 模板）。原稿作者推送前压成一条只新增文件的提交 | G-8、G-18、G-53 到 G-58、G-74 |
+| astra-R3-08 | P2 | GraphQL 只按 login 认身份 | 角色表记 `app_id`、`bot_id` 和 `owner.id`；安装编号不记，运行时核对只有一个。REST 要 `type` 是 `Bot`、`id` 等于 `bot_id`、`login` 是 `<app>[bot]`；GraphQL 要 `__typename` 是 `Bot`、`databaseId` 等于 `bot_id`、`login` 是 `<app>`；Owner 是 `User`，编号对上。任何一项对不上、作者是空的、编号没填都不算，App 改名的在摘要里提示更新角色表（LLD 第 3 节；API 第 3 节的查询带上 `__typename` 和 `databaseId`）。比对脚本核对这些编号；9.1 录下真实回应 | G-59 到 G-62、B-32、B-34、S-12、E-1 |
+| astra-R3-09 | P3 | 审阅目录的兜底范围偏宽；以 `/` 开头的链接没按 GitHub 的规则解析 | 同 neon-R3-5 | D-5 到 D-10 |
+
+## 第四轮复查
+
+改完送两位第四轮复查，结论另存在 `docs/04-reviews/` 下，记在本节。
