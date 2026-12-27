@@ -233,4 +233,58 @@
 
 ## 第五轮复查
 
-改完送两位第五轮复查，结论另存在 `docs/04-reviews/` 下，记在本节。
+2026-12-27，`325db4e` 送两位复查，做法和前四轮一样：只读的临时副本，互不看对方的结果。Gemini 批准，ChatGPT 需修改（CR）。原文逐字保存，也贴在了 PR #13 的评论里。
+
+| 审阅方 | 第四轮意见的复查 | 新的 P1 | 新的 P2 | 新的 P3 | 原文 |
+| --- | --- | --- | --- | --- | --- |
+| Gemini（-neon），审阅方一，批准 | R4-1 到 R4-5，5 条全部已解决 | 0 | 0 | 3 | [github-native-workflow-rereview4-neon.md](../04-reviews/github-native-workflow-rereview4-neon.md) |
+| ChatGPT（-astra），审阅方二，需修改 | 9 条里 4 条已解决，5 条部分解决，并进第五轮的编号 | 2 | 7 | 1 | [github-native-workflow-rereview4-astra.md](../04-reviews/github-native-workflow-rereview4-astra.md) |
+
+改之前核实的依据：
+
+- [REST API endpoints for workflow runs](https://docs.github.com/en/rest/actions/workflow-runs)：没跑完的状态除了 `queued`、`in_progress`，还有 `requested`、`waiting`、`pending`，后三种只有 GitHub Actions 能设；列运行可以按 `head_sha`、`created` 过滤，回应里有 `path`、`run_attempt`、`run_started_at`。astra-R5-02、neon-R5-1 成立。
+- [Variables reference](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)：Re-run 时 `GITHUB_RUN_ID` 不变，`GITHUB_RUN_ATTEMPT` 从 1 开始，每 Re-run 一次加 1。所以作者那次手动运行要是第 1 次，之后的 Re-run 要认出来。
+- [Rate limits for the REST API](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)、[Rate limits and query limits for the GraphQL API](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)：GraphQL 的主要限流也回 `200`，带错误信息，`x-ratelimit-remaining` 是 0；次级限流回 `200` 或 `403`；没有 `retry-after` 时至少等一分钟。astra-R5-05 成立。
+- [Configuring commit merging for pull requests](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/configuring-commit-merging-for-pull-requests)：合并提交的默认信息可以设；本仓库 `GET /repos` 读到 `merge_commit_title` 是 `MERGE_MESSAGE`、`merge_commit_message` 是 `PR_TITLE`，合并框预填的正文就是 PR 标题。astra-R5-07 成立。
+- [REST API endpoints for check runs](https://docs.github.com/en/rest/checks/runs)：按提交列检查结果时 `filter` 可以是 `latest`（默认）或 `all`；列重复的结果用 `all`。
+- [Managing your personal access tokens](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)：fine-grained 令牌都能只读公开仓库，选最窄的仓库范围。核对脚本要带令牌时，用这种只能读公开仓库的。
+- 在云端会话里试过：`git ls-remote https://github.com/kurin0u0/Large-Lunch-Model.git refs/heads/main` 读到的和 `origin/main` 一样，启动前的核对在这里能跑。
+
+两位的意见没有互相冲突，全部采纳。有几处没照建议的写法做，写在表里：astra-R5-02 被取消的运行不一律算失败：排队时被顶掉、它以后又有运行成功跑完的不算（并发组里这是常事），开始过的、它以后没有成功跑完的运行的才算，认法以 E-16 录下的为准；astra-R5-04 单个 PR 的成本不靠“连着失败交给 Owner”，而是给文件、提交、Review 和候选提交都定了上限，一个 PR 最多约 120 次，额度恢复以后一定算得完；看板不做续算，写明容量前提，超出交给 Owner；astra-R5-06 不是每次写前都重新列，只在列失败过、新建没收到回应时重新列：同一时间只有一个运行，只有 gate App 写；astra-R5-07 不改成 GitHub 默认的合并提交标题，保留 `merge: … (#n)-<后缀>` 的写法，由检查查 PR 标题、合并的人查合并提交、合并以后核对关掉的单；astra-R5-03 改动超过 3,000 个文件的不读文件列表，候选原稿提交改成每条只读一页、超过三个文件就不是原稿，原来“读到 3,000 个文件”的规则不要了。
+
+改动最大的是五处：
+
+1. **合并前核对认准运行**（LLD 7.3 末尾、7.7，API 第 5 节，TDD 1.3）：作者那次手动运行 R 要是 `review-gate.yml` 在现在的 `main` 上的第 1 次运行；结果的 `run` 是 R 或者 R 以后成功的运行；R 以后没有没成功的运行（被 `if` 跳过的，和排队时被顶掉、它以后又有运行成功跑完的除外），没有 Re-run，没有没跑完的（`status` 不是 `completed` 的都算）；一个提交上的几个结果要一样。审阅位检查写明运行什么时候算成功：成功就说明每个 PR 的结果都是它或者之后的运行写的。
+2. **核对脚本从可信副本跑**（LLD 第 5 节、7.7，TDD 1.4）：只用来跑这类脚本的单独 clone，启动前用系统的 `git` 核对它干净、等于 GitHub 上的 `main`，用 `python3 -B -E -s` 启动；脚本自查只是兜底。默认不带令牌，不读 `GITHUB_TOKEN`；要带时用 `--token-env` 指定一个只能读公开仓库的 fine-grained 令牌。`submit_review.py` 照同样的做法。
+3. **排队和额度有上限**（LLD 7.3 第 4、6、7 步，4.2）：按等了多久排队，没算到的写成“没算到”、读取时间不变，从没算过的记下这次运行的开始时间；一个 PR 最多约 120 次 REST，额度恢复以后至少算得完排在最前面的那个；看板写明容量前提。
+4. **怎么写结果**（LLD 7.3 第 5、8 步，API 第 2 节）：每一批写之前都看一次 `main`；一个提交上有几个结果都更新成一样的；列不出现有结果的不写；新建没收到回应先重新列；限流和读失败按一张表认，限流先于读失败，次级限流以后整次运行不再发请求。
+5. **关闭关键字和设置比对**（LLD 7.4 第 2 步、7.7 第 4 步、第 8 节）：PR 标题也查；合并提交由合并的人照规则写，合并以后核对关掉的单；比对脚本分范围，有差异时以 1 退出、优先于无法验证，规则集第一步只看 `--scope rules`，还核对合并提交的两项设置。
+
+### Gemini（-neon），第五轮
+
+| 编号 | 级别 | 问题 | 处理 | 验证 |
+| --- | --- | --- | --- | --- |
+| neon-R5-1 | P3 | 合并前核对只查 `queued` 和 `in_progress`；没写按 `path` 认工作流 | 列 `review-gate.yml` 在现在的 `main` 提交上的全部运行，不按 `status` 过滤，读回来以后 `status` 不是 `completed` 的都算没跑完（含 `requested`、`waiting`、`pending`）；工作流按 `path` 认，不看名字（LLD 7.7 第 3 步，API 第 5 节） | M-7、M-8 |
+| neon-R5-2 | P3 | gate App 开头的额度从哪里读没写 | 运行开始时 gate App 的令牌也读一次 `GET /rate_limit`，同一个安装换出来的令牌共用额度（API 第 2 节，LLD 7.3 第 6 步） | G-82 |
+| neon-R5-3 | P3 | 7.3 第 1 步先查 gate App 再查版本，旧运行可能把所有 PR 判成 `error`；`read` 的写法没定 | 第 1 步先看版本，`main` 变了就什么都不写，再看 gate App；`read` 写成 `YYYY-MM-DDTHH:MM:SSZ`（LLD 7.3、7.5，API 第 2 节） | G-80、G-89 |
+
+### ChatGPT（-astra），第五轮
+
+第四轮部分解决的 5 条（R4-01、R4-03、R4-04、R4-06、R4-07），由第五轮的编号覆盖，按下表处理。
+
+| 编号 | 级别 | 问题 | 处理 | 验证 |
+| --- | --- | --- | --- | --- |
+| astra-R5-01 | P1 | 合并前核对脚本可能是 PR 分支里的版本，还会自动带上环境里的令牌 | 新增“可信副本”（LLD 第 5 节）：只用来跑这类脚本的单独 clone，每次启动前用系统的 `git` 拉最新的 `main`，`status --porcelain --untracked-files=all --ignored` 没有输出，HEAD 等于 `git ls-remote` 读到的 GitHub 上的 `main`；用 `python3 -B -E -s` 启动，导入的只有标准库和副本里的模块。脚本自查（HEAD 是 `main` 现在的提交、副本干净）只是兜底，核对脚本的版本也算进合并条件，不是就“不能合并”，更新副本再跑。默认不带令牌，不读 `GITHUB_TOKEN`；`--token-env` 指定的环境变量里放只能读公开仓库的 fine-grained 令牌。`submit_review.py` 照同样的做法；LLD 7.7、API 第 5 节、ADR 0026、HLD、Spec、流程 6.3 第 9 步、`CONTRIBUTING.md`、PR 模板和 Agent 规则同步 | M-15、M-23、M-24、C-1 到 C-4、R-11 |
+| astra-R5-02 | P1 | 手动运行成功以后，后面的运行失败了，旧的通过还能被认；排队状态只查了两种；没核对写结果的运行；Re-run 沿用原来的编号 | R 要是 `path` 为 `.github/workflows/review-gate.yml`、`workflow_dispatch`、`head_sha` 是现在的 `main`、`run_attempt` 是 1 的成功运行。列这个提交上的全部运行：没跑完的（任何不是 `completed` 的状态）“等一下”；R 以后建的运行有不是成功也不是跳过的，“不能合并”，取消的再看 job，排队时被顶掉、它以后又有运行成功跑完的不算；R 以后有 Re-run，“不能合并”。结果的 `run` 要是 R 或者 R 以后成功的运行。审阅位检查写明运行什么时候算成功（额度不够停下、写失败都算失败），所以成功的运行之后，每个 PR 的结果都是它或者更晚的运行写的（LLD 7.3 末尾、7.7）。不能合并时统一回到第 2 步，一共最多三次 | M-1、M-7、M-8、M-16 到 M-22、G-97 |
+| astra-R5-03 | P2 | `changed_files` 正好 3,000 时读少了没规则；提交数没核对；AC、HLD 说没算到的不留通过；“写的时候 `main` 还是这一版”说过了头 | `changed_files` 不超过 3,000（含正好 3,000），读到的个数要等于它；超过的不读文件列表，按改到高风险路径算。`commits` 不超过 250，读到的条数要等于它；超过的不读，判不过（LLD 7.3 第 8 步、7.4）。AC-15、HLD 改成没算到的写成“没算到”，写不进的留着、运行标成失败、合并前核对不认。版本只保证写之前最后一次读到的 `main`；作废、共用、没算到、读失败这几种写之前也各读一次 `main`（7.3 第 5 步、7.6，ADR 0026） | G-17、G-37、G-52、G-80、G-90 |
+| astra-R5-04 | P2 | 没有结果和 `pending` 同一档按编号排，三个 PR 时第三个一直轮不到；单个 PR 每次都耗尽额度没有出路；看板“最晚补上”没有容量前提 | 手动指定的 PR 以外，按等了多久排：有自己结果的按 `read` 从早到晚，没有的排在后面；没算到的写成“没算到”，`read` 不变，从没算过的记下这次运行的开始时间，同一秒的按编号（LLD 7.3 第 4、7 步，7.5）。一个 PR 最多约 120 次 REST：文件超过 3,000 不读，提交超过 250 不读，Review 超过 300 判不过，候选原稿提交最多三条、每条只读一页；停止线按这个上限算，不是估计；额度恢复以后至少算得完排在最前面的 PR，连它都不够就什么都不细算，摘要写明恢复时间（7.3 第 6 步）。看板写明容量前提（打开着的 Issue 不超过 2,000 张、卡不超过 5,000 张），超出或者连着两次因为额度停下，交给 Owner，删掉“最晚补上”的说法（4.2） | G-18、G-44、G-73、G-95、G-96、B-37 |
+| astra-R5-05 | P2 | REST 和 GraphQL 的限流认不全：没有 `retry-after` 的次级限流、权限不够的 `403`、回 `200` 的 GraphQL 限流、它和字段错误的先后 | API 第 2 节加一张表，审阅位检查和看板同步共用：`x-ratelimit-remaining` 是 0 的是主要限流（GraphQL 回 `200` 也一样），按停止线停下，不算读失败；带 `retry-after` 或者错误信息写着 secondary rate limit 的是次级限流，整次运行不再发请求，等够再结束；别的 `403`、`404`、`5xx`、GraphQL 别的 `errors`（哪怕带着部分 `data`）是读失败。一个回应对得上几行时，限流先于读失败（LLD 7.3 第 8 步，4.2） | G-34、G-84、G-88、G-98、B-35 |
+| astra-R5-06 | P2 | 列现有结果失败以后不知道更新哪个；重复的结果；新建没收到回应；核对脚本碰上几个结果 | 列现有结果用 `filter=all`。没有就新建，有一个就更新，有几个都更新成一样的，摘要写明；列失败的写之前重新列，还失败就不写这个提交，运行标成失败；新建没收到回应先重新列，有带这次运行编号的就当写好了，没有再新建一次，还不知道就停（LLD 7.3 第 5 步）。核对脚本要求这个提交上 gate App 的几个结果内容都一样（7.7 第 3 步） | G-26、G-83、G-91 到 G-93、M-25 |
+| astra-R5-07 | P2 | 合并提交会带进没核对过的关闭关键字（PR 标题是它的默认正文，合并时还能改） | 审阅位检查也查 PR 标题（LLD 7.4 第 2 步）。合并提交是合并时才写的，检查看不到：合并的人照 `CONTRIBUTING.md` 写标题、正文，不写关闭关键字，合并以后看关掉的单，多关了就重开（7.7 第 4 步）。比对脚本核对 `merge_commit_title`、`merge_commit_message` 两项设置（第 8 节）。PR 模板、`CONTRIBUTING.md`、流程 6.3 第 2、9 步、Agent 规则、AC-8、ADR 0025 同步 | G-94、S-5 |
+| astra-R5-08 | P2 | 9.1 临时提高的 Contents 权限中途停下不恢复；9.5 要求运行还不存在的 `review-gate` | 9.1 开始前和每次改权限以后用 `--check` 记下申请的和安装的权限；没按决策表定下来就停下，改回只读；要三个都留读写的，要有两次实测记录和 Owner 的确认。9.5 先恢复角色 App 的权限，三个都跑 `--check` 核对；还不存在的东西（只做了 9.1 时的 `review-gate`、没导入的 T）跳过，写明跳过了（LLD 9.1、9.5） | E-1 |
+| astra-R5-09 | P2 | 私有 App 读不到时比对脚本以 2 退出，AC-6、E-2 却要 0；1 和 2 的先后没定 | 选了第一条路：比对脚本加 `--scope rules|ids|all`。AC-6 和 E-2 用 `--scope rules`，要以 0 退出，绕过名单读不到不算；`--scope ids` 以 0 退出，或者只因为私有 App 的编号、机器人账号读不到以 2 退出，这时以 `--check`、gate 开头的核对和 E-1 录下的 Review 作者为准，`owner.id` 读不到不算通过。有差异以 1 退出，优先于无法验证，两种都列出来（LLD 第 8 节，API 第 4 节，AC-4、AC-6、AC-10） | S-14 到 S-19、E-2 |
+| astra-R5-10 | P3 | 并发探针会被别的真实运行干扰 | 记下发起、创建、开始、取消和结束的时间，被取消的运行录下 job 的字段；每组开始前确认占组的探针在跑、目标运行在排队或在跑；混进来别的运行，或者要取消的先跑完了，记为“无法判定”，重做。E-17 录下被跳过的 job 和运行的状态，给合并前核对用（LLD 9.4） | E-16、E-17 |
+
+## 第六轮复查
+
+改完送两位第六轮复查，结论另存在 `docs/04-reviews/` 下，记在本节。

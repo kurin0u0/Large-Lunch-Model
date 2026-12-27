@@ -25,25 +25,31 @@
 
 | 用途 | 接口 | 凭据 |
 | --- | --- | --- |
-| 查剩下的额度：`resources.core` 和 `resources.graphql` 都看 | `GET /rate_limit`（不占额度）；之后看每个回应头里的 `x-ratelimit-remaining` | `GITHUB_TOKEN` |
+| 查剩下的额度：`GITHUB_TOKEN` 看 `resources.core` 和 `resources.graphql`，gate App 看 `resources.core` | `GET /rate_limit`（不占主要额度），两个令牌各读一次；之后看每个回应头里的 `x-ratelimit-remaining` | `GITHUB_TOKEN`；gate App 读写结果用的令牌（同一个安装换出来的令牌共用额度） |
 | 读 `main` 现在的提交，和本次运行的 `GITHUB_SHA` 比对（运行开头和每次写前复核） | `GET /repos/{repo}/branches/main` | `GITHUB_TOKEN`，只读 |
 | 列出所有打开着的 PR（含 fork 来的），按 head SHA 分组；写前复核时再列一次 | `GET /repos/{repo}/pulls?state=open` | `GITHUB_TOKEN`，只读 |
 | 列出最近 7 天关闭的 PR（`merged_at`、`base.ref`、`head.sha`） | `GET /repos/{repo}/pulls?state=closed&sort=updated&direction=desc`，读到更新时间早于 7 天前为止 | 同上 |
-| 读 PR 的 head、目标分支和它的 SHA、草稿状态、来源仓库、标题、标签、提交数和改动文件数（`changed_files`） | `GET /repos/{repo}/pulls/{n}` | 同上 |
-| 读 PR 改动的文件：`filename`、`previous_filename`、`status`（GitHub 最多列 3,000 个） | `GET /repos/{repo}/pulls/{n}/files` | 同上 |
-| 读提交（最多 250 条）：完整的 `commit.message`（标题认角色，全文查关闭关键字）、`parents` | `GET /repos/{repo}/pulls/{n}/commits` | 同上 |
-| 契约单上读候选原稿提交改动的文件：`filename`、`status`、`sha`（blob SHA）。最多 3,000 个，回应里没有文件总数，读到 3,000 个就算读不全 | `GET /repos/{repo}/commits/{sha}`，文件多时按回应头里的分页链接往下读 | 同上 |
-| 读 Review：`user.login`、`user.id`、`user.type`、`state`、`commit_id` | `GET /repos/{repo}/pulls/{n}/reviews` | 同上 |
+| 读 PR 的 head、目标分支和它的 SHA、草稿状态、来源仓库、标题、标签、提交数（`commits`）和改动文件数（`changed_files`） | `GET /repos/{repo}/pulls/{n}` | 同上 |
+| 读 PR 改动的文件：`filename`、`previous_filename`、`status`。GitHub 最多列 3,000 个：`changed_files` 超过 3,000 不读，不超过的读到的个数要等于它 | `GET /repos/{repo}/pulls/{n}/files` | 同上 |
+| 读提交：完整的 `commit.message`（标题认角色，全文查关闭关键字）、`parents`。GitHub 最多列 250 条：`commits` 超过 250 不读，不超过的读到的条数要等于它 | `GET /repos/{repo}/pulls/{n}/commits` | 同上 |
+| 契约单上读候选原稿提交改动的文件：`filename`、`status`、`sha`（blob SHA）。最多三条候选，每条只读第一页：文件超过三个，或者还有下一页，就不是原稿（LLD 7.4 第 1 步） | `GET /repos/{repo}/commits/{sha}` | 同上 |
+| 读 Review：`user.login`、`user.id`、`user.type`、`state`、`commit_id`。最多读 3 页，第 3 页以后还有就判不过（LLD 7.4 第 3 步） | `GET /repos/{repo}/pulls/{n}/reviews` | 同上 |
 | 读 PR 关联的单 | GraphQL，见下 | 同上 |
 | 核对 gate App 的 App ID：`id` 要等于角色表的 `gate_app.app_id`，也等于环境变量 `GATE_APP_ID` | `GET /app` | gate App 的 JWT，私钥来自环境 `review-gate` |
 | 核对 gate App 的安装：只有一个、`selected`、`permissions` 正好是 `checks: write`、`statuses: write`、`metadata: read` | `GET /app/installations`；再换一个不带 `repositories`、正文只有 `{"permissions": {"metadata": "read"}}` 的令牌，读 `GET /installation/repositories` | 同上 |
 | 换读写结果用的令牌 | `POST /app/installations/{id}/access_tokens`，正文 `{"repositories": ["Large-Lunch-Model"], "permissions": {"checks": "write"}}` | 同上 |
-| 读一个 head 上本 App 已有的 `review-gate`：`id`、`conclusion`、`external_id`。报错不当成没有结果（LLD 7.3 第 3、4 步） | `GET /repos/{repo}/commits/{sha}/check-runs?check_name=review-gate&app_id={gate App ID}` | 读写结果用的令牌（Checks 写包括读） |
-| 新建或更新结果，包括把旧的通过改成不过 | `POST /repos/{repo}/check-runs`（`name: review-gate`、`head_sha`、`status: completed`、`conclusion`、`external_id`、`output`），已有就 `PATCH /repos/{repo}/check-runs/{id}`。`external_id` 的格式见 [LLD 7.5](lld-opus.md#75-结果和摘要)，最多 255 个字符（检查程序自己定的，GitHub 文档没写上限）；`output.summary` 最多 65,535 个字符 | 同上 |
+| 列一个 head 上本 App 已有的 `review-gate`（可能不止一个）：`id`、`conclusion`、`external_id`、`output`。报错不当成没有结果（LLD 7.3 第 3 到 5 步） | `GET /repos/{repo}/commits/{sha}/check-runs?check_name=review-gate&app_id={gate App ID}&filter=all` | 读写结果用的令牌（Checks 写包括读） |
+| 新建或更新结果，包括把旧的通过改成不过 | 没有就 `POST /repos/{repo}/check-runs`（`name: review-gate`、`head_sha`、`status: completed`、`conclusion`、`external_id`、`output`）；有一个或几个，就逐个 `PATCH /repos/{repo}/check-runs/{id}` 成一样的内容（LLD 7.3 第 5 步）。`external_id` 的格式见 [LLD 7.5](lld-opus.md#75-结果和摘要)，最多 255 个字符（检查程序自己定的，GitHub 文档没写上限）；`output.summary` 最多 65,535 个字符 | 同上 |
 
-- 读取开始时间取最后一轮第一个回应的 `Date` 头（GitHub 的服务器时间），不取运行机器的时钟。
+- 读取开始时间取最后一轮第一个回应的 `Date` 头（GitHub 的服务器时间），不取运行机器的时钟，写成 `YYYY-MM-DDTHH:MM:SSZ`。
 - 手动运行（`workflow_dispatch`）可以带一个输入 `pr`，只影响先算哪个 PR。它经环境变量交给程序、当成整数解析，不拼进命令行。
-- 读的时候碰上额度用完（`403` 或 `429`），按 LLD 7.3 第 6 步停下；写的时候碰上次级限流（带 `retry-after`），不重试，后面的都不再写（LLD 7.3 第 8 步）。
+- 回应按下表认，审阅位检查和看板同步都照这张表（GitHub 的说明：[REST 的限流](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)、[GraphQL 的限流](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)）。一个回应能对上几行时，按靠前的那行算：限流先于读失败。实现时以录下来的真实回应为准，测试用的回应照它们录。
+
+| 回应 | 认作 | 怎么办 |
+| --- | --- | --- |
+| REST `403` 或 `429`，`x-ratelimit-remaining` 是 `0`；GraphQL 回应（常是 `200`）里有 `errors`，`x-ratelimit-remaining` 是 `0` | 主要限流：额度用完 | 按 LLD 7.3 第 6 步停下，正在算的 PR 当成没算到；`x-ratelimit-reset` 是恢复的时间 |
+| REST `403` 或 `429`，带 `retry-after`，或者错误信息写着 secondary rate limit；GraphQL `200` 或 `403`，同样带 `retry-after` 或者这样写着 | 次级限流 | 这次运行不再发任何请求，等 `retry-after` 秒（没有就 60 秒，最多 15 分钟）再结束，运行标成失败（LLD 7.3 第 8 步） |
+| 别的 `401`、`403`（比如权限不够）、`404`、`422`、`5xx`、超时；GraphQL 回应里别的 `errors`（哪怕同时有部分 `data`），或者缺 `data` | 读失败；写的时候是写失败 | 读失败按 LLD 7.3 第 8 步；新建结果时没收到回应，按 7.3 第 5 步 |
 
 读 PR 关联的单：
 
@@ -191,7 +197,7 @@ query($number: Int!, $cursor: String) {
 - `closedByPullRequestsReferences` 用默认参数，正文关键字关联的和侧栏手动关联的都返回；`includeClosedPrs: false` 只要打开着的 PR。
 - 关闭的 Issue 不在第一个查询里：看板上它的卡由第五个查询带出的 `content.state` 认出来，列不是“已完成”才补挪。
 - Review 的作者按 LLD 第 3 节认：`__typename` 是 `Bot`、`databaseId` 等于角色表的 `bot_id`、`login` 是 App 名（GraphQL 里不带 `[bot]`）；Owner 是 `User`，编号等于 `owner.id`。`author` 为空或者类型不对的，不算。实现时以录下来的真实回应为准。
-- 第一个查询一页约 11 点（按 GitHub 的算法：每一层 connection 按上限算要几次请求，加起来除以 100），第二个查询一次约 1 点。`GITHUB_TOKEN` 的 GraphQL 剩下不到 200 点就停，留给审阅位检查（LLD 4.2）。
+- 第一个查询一页约 11 点（按 GitHub 的算法：每一层 connection 按上限算要几次请求，加起来除以 100），第二个查询一次约 1 点。`GITHUB_TOKEN` 的 GraphQL 剩下不到 200 点就停，留给审阅位检查；限流和读失败按第 2 节的表认；全量核对的容量前提见 LLD 4.2。
 
 个人账号下的看板只有这条路：REST 的 Projects 接口和 GraphQL 都被云端会话的代理挡住，`GITHUB_TOKEN` 和 App 的安装令牌都访问不了个人账号的看板。
 
@@ -200,23 +206,27 @@ query($number: Int!, $cursor: String) {
 | 用途 | 接口 | 凭据 |
 | --- | --- | --- |
 | 读规则集 | `GET /repos/{repo}/rulesets`、`GET /repos/{repo}/rulesets/{id}`、`GET /repos/{repo}/rules/branches/main` | 能读仓库的令牌；`bypass_actors` 只返回给对规则集有写权限的令牌，核对过没有以回应里有没有这个字段为准 |
-| 读标签、里程碑、仓库设置 | `GET /repos/{repo}/labels`、`GET /repos/{repo}/milestones?state=all`、`GET /repos/{repo}` | 同上 |
+| 读标签、里程碑、仓库设置（`delete_branch_on_merge`、`allow_merge_commit`、`merge_commit_title`、`merge_commit_message`） | `GET /repos/{repo}/labels`、`GET /repos/{repo}/milestones?state=all`、`GET /repos/{repo}` | 同上 |
 | 核对角色表里的编号 | `GET /apps/{slug}`（`id`）；`GET /users/{slug}[bot]` 和 `GET /users/kurin0u0`（`id`、`type`） | 同上。四个 App 都不公开，`GET /apps/{slug}` 用这个令牌能不能读到，在设置单上实测（TDD E-2）；`403`、`404` 报“无法验证”（TDD S-13）。`GET /users/kurin0u0` 是公开的 |
+
+`--scope rules` 只发前两行的请求，`--scope ids` 只发第三行的，默认两样都发；退出码和验收怎么用见 [LLD 第 8 节](lld-opus.md#8-设置比对脚本)。
 
 规则集只读不写。写规则集由 Owner 在网页上操作：云端会话的代理不放行规则集的写接口，Owner 本机也没有装 `gh`。
 
 ## 5. 合并前核对（`merge_check.py`，作者合并前跑）
 
-只发 GET 请求。仓库是公开的，不带令牌也能跑（每小时 60 次，跑一次约 8 次）；环境里有 `GITHUB_TOKEN` 就带上，任何时候都不打印令牌。步骤见 [LLD 7.7](lld-opus.md#77-合并前核对)。
+只发 GET 请求，从可信副本运行（[LLD 第 5 节](lld-opus.md#5-提交-review-的脚本)）。仓库是公开的，默认不带令牌，也不读 `GITHUB_TOKEN` 和别的环境变量（匿名每小时 60 次，跑一次一般 8 到 10 次）。给了 `--token-env <变量名>`，才从这个环境变量读令牌，用 `Authorization: Bearer` 带上；这个令牌应当是只能读公开仓库的 fine-grained 令牌（Repository access 选 Public repositories，不加任何权限）。两种方式核对的内容一样，任何时候都不打印令牌。步骤见 [LLD 7.7](lld-opus.md#77-合并前核对)。
 
 | 用途 | 接口 |
 | --- | --- |
-| 读 `main` 上的角色表，取 `gate_app.app_id` | `GET /repos/{repo}/contents/.github/review-roles.yml?ref=main`，不用本地副本里的 |
-| 读作者那次手动运行：工作流是 `review-gate.yml`，`event` 是 `workflow_dispatch`，`head_branch` 是 `main`，`status`、`conclusion`、`created_at` | `GET /repos/{repo}/actions/runs/{run_id}` |
-| 看 `review-gate` 有没有排队中或正在跑的运行 | `GET /repos/{repo}/actions/workflows/review-gate.yml/runs?status=queued`，`status=in_progress` 再读一次 |
+| 读 `main` 现在的提交，和副本的 HEAD、结果里的 `main` 比对 | `GET /repos/{repo}/branches/main` |
+| 读 `main` 上的角色表，取 `gate_app.app_id` | `GET /repos/{repo}/contents/.github/review-roles.yml?ref=<上一行读到的提交>`，不用本地副本里的 |
+| 读作者那次手动运行 R：`path`、`event`、`head_branch`、`head_sha`、`run_attempt`、`status`、`conclusion`、`created_at` | `GET /repos/{repo}/actions/runs/{run_id}` |
+| 列 `review-gate` 在 `main` 现在这个提交上的全部运行：`id`、`path`、`status`、`conclusion`、`created_at`、`run_attempt`、`run_started_at` | `GET /repos/{repo}/actions/workflows/review-gate.yml/runs?head_sha=<main 的提交>`，读到最后一页 |
+| R 以后被取消的运行，看它的 job 开始过没有 | `GET /repos/{repo}/actions/runs/{run_id}/jobs` |
 | 读 PR 当前的 head 和目标分支 | `GET /repos/{repo}/pulls/{n}` |
-| 读 `main` 现在的提交 | `GET /repos/{repo}/branches/main` |
-| 读 head 上 gate App 写的 `review-gate`：`app.id`、`conclusion`、`external_id`、`output.title`、`output.summary` | `GET /repos/{repo}/commits/{sha}/check-runs?check_name=review-gate&app_id={gate_app.app_id}` |
+| 读 head 上 gate App 写的全部 `review-gate`：`app.id`、`conclusion`、`external_id`、`output.title`、`output.summary` | `GET /repos/{repo}/commits/{sha}/check-runs?check_name=review-gate&app_id={gate_app.app_id}&filter=all` |
 | 列打开着的 PR（含 fork 来的），看有没有别的 PR 的 head 也是这个提交 | `GET /repos/{repo}/pulls?state=open`，读到最后一页 |
 
-- 任何一个请求报错、分页读不全，都输出“不能合并：读失败”，不当成没有别的 PR、没有排队的运行。
+- 列运行不按 `status` 过滤，读回来以后看 `status` 是不是 `completed`：没跑完的状态不止 `queued` 和 `in_progress`，还有 `requested`、`waiting`、`pending`（[workflow runs 的接口](https://docs.github.com/en/rest/actions/workflow-runs)）。工作流按 `path` 认，不按名字。
+- 任何一个请求报错、分页读不全，都输出“不能合并：读失败”，不当成没有别的运行、没有别的 PR。碰上限流也一样，不等，作者过一会儿再跑。

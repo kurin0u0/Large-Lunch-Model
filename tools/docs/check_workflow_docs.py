@@ -157,6 +157,12 @@ RETIRED_PHRASES = [
     "读取时间晚于本 PR 和派活单的最后一次改动",
     "拿不准就对 `main` 手动运行",
     "拿不准就在 Actions 页对 `main` 手动运行",
+    # Replaced on 2026-12-27 (round six) by running merge_check.py from a trusted copy
+    # and a single bound of three manual runs (node LLD 5 and 7.7).
+    "连着几次都过期",
+    "跑完用只读的 `tools/github/merge_check.py`",
+    "用 `tools/github/merge_check.py` 核对",
+    "- [ ] commit 信息里没有 Closes",
 ]
 
 PR_TEMPLATE = ".github/pull_request_template.md"

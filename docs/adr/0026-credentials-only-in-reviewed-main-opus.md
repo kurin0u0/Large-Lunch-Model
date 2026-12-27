@@ -1,6 +1,6 @@
 # ADR 0026 · 带凭据的自动任务只跑 `main` 上审过的代码
 
-**状态** 已采纳（2026-12-25，Opus；2026-12-27 按第二轮复查修订：改成每次全量重算，写明 relay 的边界和能保证什么；同日按第三轮复查修订：写前复核同样的输入，作废关闭的和 fork 来的 PR 留下的通过，额度分批，分开写机器保证的和靠作者核对的；同日按第四轮复查修订：合并前每次对 `main` 手动重算、用只读脚本核对，旧版本的运行不写结果，写明作废做不到的情况，三份额度各有停止线）。来自 PR #13 两位审阅方的意见（第一轮：[Gemini](../04-reviews/github-native-workflow-review-neon.md)、[ChatGPT](../04-reviews/github-native-workflow-review-astra.md)；第二轮：[Gemini](../04-reviews/github-native-workflow-rereview-neon.md)、[ChatGPT](../04-reviews/github-native-workflow-rereview-astra.md)；第三轮：[Gemini](../04-reviews/github-native-workflow-rereview2-neon.md)、[ChatGPT](../04-reviews/github-native-workflow-rereview2-astra.md)；第四轮：[Gemini](../04-reviews/github-native-workflow-rereview3-neon.md)、[ChatGPT](../04-reviews/github-native-workflow-rereview3-astra.md)），补充 [ADR 0025](0025-rulesets-board-and-milestones-opus.md)。
+**状态** 已采纳（2026-12-25，Opus；2026-12-27 按第二轮复查修订：改成每次全量重算，写明 relay 的边界和能保证什么；同日按第三轮复查修订：写前复核同样的输入，作废关闭的和 fork 来的 PR 留下的通过，额度分批，分开写机器保证的和靠作者核对的；同日按第四轮复查修订：合并前每次对 `main` 手动重算、用只读脚本核对，旧版本的运行不写结果，写明作废做不到的情况，三份额度各有停止线；同日按第五轮复查修订：核对脚本从可信副本跑、默认不带令牌，认准写结果的运行和它之后的运行，按等了多久排队，限流按一张表认，一个提交上有几个结果时怎么写）。来自 PR #13 两位审阅方的意见（第一轮：[Gemini](../04-reviews/github-native-workflow-review-neon.md)、[ChatGPT](../04-reviews/github-native-workflow-review-astra.md)；第二轮：[Gemini](../04-reviews/github-native-workflow-rereview-neon.md)、[ChatGPT](../04-reviews/github-native-workflow-rereview-astra.md)；第三轮：[Gemini](../04-reviews/github-native-workflow-rereview2-neon.md)、[ChatGPT](../04-reviews/github-native-workflow-rereview2-astra.md)；第四轮：[Gemini](../04-reviews/github-native-workflow-rereview3-neon.md)、[ChatGPT](../04-reviews/github-native-workflow-rereview3-astra.md)；第五轮：[Gemini](../04-reviews/github-native-workflow-rereview4-neon.md)、[ChatGPT](../04-reviews/github-native-workflow-rereview4-astra.md)），补充 [ADR 0025](0025-rulesets-board-and-milestones-opus.md)。
 
 **背景** 看板同步要用一个能改 Owner 所有看板的个人访问令牌；审阅位检查决定一张单能不能合，结果必须可信。可是：
 
@@ -23,8 +23,8 @@
 - `review-gate.yml` 和 `board-sync.yml` 运行在 `main` 上，不 checkout PR 的代码，不读 relay 的产物，也不从事件里认是哪个 PR：每次运行都按现在的状态，把所有打开着的 PR（看板同步是所有的卡）重算一遍。触发它们的有 relay 的 `workflow_run`、`issues` 事件、定时任务（审阅位检查每 30 分钟，看板同步每天）和手动运行。同一个任务串行运行，排队的只留最新一个；fork 来的 relay 运行不叫醒它们。
 - `large-lunch-gate` 的权限只有 Checks 写和 Commit statuses 写：前者写结果；后者不用来写，只因为 GitHub 规定，规则集要把一个 App 选成检查的来源，它的安装必须带 `statuses:write`。运行时的令牌限定本仓库、只带 Checks 写。结果写成每个 PR 当前 head 上的 `review-gate` 检查，规则集的必过检查 `review-gate` 只认它的 App ID；选不到这个来源就不上规则集的第二步。
 - 检查挂在提交上，分不出是哪个 PR 的。所以一个提交同时是几个打开着的 PR 的 head 时判不过；关闭了、没合进 `main` 的 PR 和 fork 来的 PR，head 上本 App 留下的通过改成不过；每个结果的 `external_id` 和摘要写明是给哪个 PR、哪个目标分支和 head、按哪一版 `main`、由哪一次运行在什么时候算的，属于别的 PR 或别的目标分支的结果当成没有，先算。
-- 写之前把同样的输入（PR 列表、PR、文件、提交、Review、关联的单）和 `main` 现在的提交再读一遍，没变才写，最多三轮；`main` 有了更新的一版，旧的运行不再写。意外读不全、读失败、写不了，都不写出通过；打开着的 PR 列不全，这次运行什么都不写。
-- `GITHUB_TOKEN` 的 REST、GraphQL 和 gate App 的额度分开看，各有停止线；不够时分批算，手动运行指定的 PR 和没有结果的先算，其余按上次读取的时间从早到晚；没算到的 PR，原来的通过改成不过，下一次先算。
+- 写之前把同样的输入（PR 列表、PR、文件、提交、Review、关联的单）和 `main` 现在的提交再读一遍，没变才写，最多三轮；`main` 有了更新的一版，旧的运行不再写。意外读不全、读失败、写不了，都不写出通过；打开着的 PR 列不全，这次运行什么都不写。每一批写之前都看一次 `main` 的版本；一个提交上本 App 的结果有几个，就都更新成一样的，列不出现有结果的提交不写。
+- `GITHUB_TOKEN` 的 REST、GraphQL 和 gate App 的额度分开看，各有停止线；不够时分批算，手动运行指定的 PR 先算，其余按等了多久排：有自己结果的按上次读取的时间，没有的排在后面；没算到的 PR 写成“没算到”，读取时间不变。一个 PR 最多约 120 次 REST，额度恢复以后至少算得完排在最前面的那个，所以每个 PR 都轮得到。限流和读失败按一张表认，限流先于读失败。
 - 检查程序、角色表和看板配置都读 `main` 上的版本；改到工作流、`tools/github/`、角色表、看板配置、规则集配置的 PR 必须是 `风险:高`。
 
 没选第 1 种：要为一个被 GitHub 默认禁用的触发方式开例外，换来的只是 PR 事件那一半；Review 事件那一半照样要靠 relay 和定时的全量重算。第 3 种以后要更强的保证时再议。
@@ -33,10 +33,10 @@
 
 - PR 改检查程序、角色表或 `main` 上的工作流，合并以前都不生效；PR 改 relay，改不了检查怎么算，拿不到凭据，冒充不了 gate App，只能让结果更新得慢，而且这样的 PR 要两个人批；PR 自己报的同名检查不算数。
 - Owner 是仓库管理员，能编辑或停用规则集。规则集是 Active、绕过名单为空时，Owner 的推送和合并也照样受约束；Owner 先改规则集再改 `main`，这一点不在防范范围内。
-- **机器保证的**：规则集认的结果只能由 `main` 上的程序用 gate App 的私钥写；写出来的通过都按完整读到、复核过的输入算，写的时候 `main` 还是这一版程序；读写失败不会写出通过；关闭的（7 天内更新过的）、fork 来的、额度不够没算到的 PR 留下的通过，在列得全、读得到、写得进、运行没被取消的时候会被作废（[LLD 7.6](../github-native-workflow/lld-opus.md#76-能保证什么不能保证什么)）。
+- **机器保证的**：规则集认的结果只能由 `main` 上的程序用 gate App 的私钥写；写出来的通过都按完整读到、复核过的输入算，写之前最后一次读到的 `main` 还是这一版程序；读写失败不会写出通过；额度不够时每个 PR 都轮得到（打开着的 PR 不超过 100 个时）；关闭的（7 天内更新过的）、fork 来的、额度不够没算到的 PR 留下的通过，在列得全、读得到、写得进、运行没被取消的时候会被作废（[LLD 7.6](../github-native-workflow/lld-opus.md#76-能保证什么不能保证什么)）。
 - **不保证的**：旧的通过一定被作废，关闭超过 7 天的、写失败的、安装少了 Checks 写的、运行被取消的，旧的通过会留着，规则集照样认；实时一致，结论只代表读取区间里的状态，REST 和 GraphQL 也给不出同一时刻的快照；多快重算，有事件的改动一般一两分钟内，没有事件的（侧栏手动关联、PR 改坏了 relay、relay 没跑起来、用 `GITHUB_TOKEN` 做的改动）等定时任务或手动运行，而 GitHub 说定时任务高峰时会晚到，排队的还可能被丢掉；一定跑得起来，并发组名在整个仓库里通用、不分大小写，PR 自己那一版的工作流用同样的组名，能顶掉排队中的检查，带上 `cancel-in-progress` 还能取消正在跑的，这只会让结果停在旧的上，写不出错误的通过；按 PR 隔开，同一个提交先后给两个 PR 用时，新的 PR 第一次算完以前，规则集看到的是旧的结果。
-- 这几条由作者合并前按 [LLD 7.7](../github-native-workflow/lld-opus.md#77-合并前核对) 补上（流程 6.3 第 9 步）：每次都在 Actions 页对 `main` 手动运行一次（不用 Re-run，它沿用原来那次的提交，跑的可能是旧版的程序），跑完用只读的 `tools/github/merge_check.py` 核对：结果是 gate App 写的通过，属于这个 PR 现在的目标分支和 head，按现在的 `main` 在这次运行以后读的，没有别的 PR 用同一个提交，也没有运行在排队。输出“可以合并”才合；运行没成功、连着几次都过期，就不合并，交给 Owner。从核对到点下合并之间的空档接受。本仓库别的工作流不能用 `review-gate`、`board-sync` 作组名，改工作流的 PR 由两位审阅方核对。
-- 全量重算用 `GITHUB_TOKEN` 读，REST 每个仓库每小时 1,000 次，GraphQL 另有 1,000 点，仓库里的工作流共用（GraphQL 主要和看板同步共用）；gate App 的安装令牌另算。三份各有停止线，看板同步在 GraphQL 剩下不到 200 点时就停，给审阅位检查留着。打开着的 PR 多、事件密的时候额度会不够，没算到的 PR 要等下一次，额度每小时恢复；仓库 60 天没有动静时，GitHub 会停掉定时任务，要在 Actions 页重新启用。
+- 这几条由作者合并前按 [LLD 7.7](../github-native-workflow/lld-opus.md#77-合并前核对) 补上（流程 6.3 第 9 步）：每次都在 Actions 页对 `main` 手动运行一次（不用 Re-run，它沿用原来那次的编号和提交，跑的可能是旧版的程序），跑完从可信副本跑只读的 `tools/github/merge_check.py`，默认不带令牌。可信副本是只用来跑这类脚本的干净 clone，启动前用 `git` 核对它等于 GitHub 上的 `main`，不靠脚本自己查。脚本核对：结果是 gate App 写的通过，属于这个 PR 现在的目标分支和 head，由这次运行或之后成功的运行按现在的 `main` 写的；这次运行以后没有没成功的运行（被 `if` 跳过的，和排队时被顶掉、之后又有运行成功跑完的除外），没有 Re-run，没有没跑完的；没有别的 PR 用同一个提交；脚本自己也是 `main` 现在的版本。输出“可以合并”才合；运行没成功，或者重来三次还不行，就不合并，交给 Owner。从核对到点下合并之间的空档接受；合并提交由合并的人写，标题和正文不写关闭关键字，合并以后看关掉的单。本仓库别的工作流不能用 `review-gate`、`board-sync` 作组名，改工作流的 PR 由两位审阅方核对。
+- 全量重算用 `GITHUB_TOKEN` 读，REST 每个仓库每小时 1,000 次，GraphQL 另有 1,000 点，仓库里的工作流共用（GraphQL 主要和看板同步共用）；gate App 的安装令牌另算。三份各有停止线，看板同步在 GraphQL 剩下不到 200 点时就停，给审阅位检查留着；看板的全量核对有容量前提（打开着的 Issue 不超过 2,000 张），超出时交给 Owner。打开着的 PR 多、事件密的时候额度会不够，没算到的 PR 要等下一次，额度每小时恢复；仓库 60 天没有动静时，GitHub 会停掉定时任务，要在 Actions 页重新启用。
 - 多一个 App、两个环境要 Owner 建；gate App 的私钥存在 GitHub 的环境 secret 里，不放到 Mac 上。
 - 第一次引入这几个工作流的那张单，自己用不上它们：工作流要先在 `main` 上才会生效。
 - 环境限制不了是哪个工作流文件引用它，`main` 上的任何工作流都能用；所以改工作流的 PR 算高风险。部署分支限制对 `workflow_run`、`issues`、`schedule`、`workflow_dispatch` 生效，要在实现单上实测（[TDD](../github-native-workflow/tdd-opus.md) E-8）。
