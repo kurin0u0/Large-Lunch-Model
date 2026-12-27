@@ -1,0 +1,122 @@
+{
+  "description": "Single source of truth for llm_app per-table minimal MySQL grants and explicitly excluded Flyway migration tables. Consumed by deploy/init-db-users.sh, deploy/staging.sh, and scripts/ops/check-staging-config.py.",
+  "grants": {
+    "auth_session": [
+      "SELECT",
+      "INSERT",
+      "UPDATE",
+      "DELETE"
+    ],
+    "conversation": [
+      "SELECT",
+      "INSERT",
+      "UPDATE",
+      "DELETE"
+    ],
+    "ai_request": [
+      "SELECT",
+      "INSERT",
+      "UPDATE",
+      "DELETE"
+    ],
+    "users": [
+      "SELECT",
+      "INSERT",
+      "UPDATE"
+    ],
+    "catalog_release": [
+      "SELECT",
+      "INSERT",
+      "UPDATE"
+    ],
+    "facet_verification": [
+      "SELECT",
+      "INSERT",
+      "UPDATE"
+    ],
+    "facet_reverification_queue": [
+      "SELECT",
+      "INSERT",
+      "UPDATE"
+    ],
+    "catalog_state": [
+      "SELECT",
+      "UPDATE"
+    ],
+    "source_policy": [
+      "SELECT",
+      "UPDATE"
+    ],
+    "admission_gate": [
+      "SELECT",
+      "UPDATE"
+    ],
+    "ai_cleanup_gate": [
+      "SELECT",
+      "UPDATE"
+    ],
+    "user_role": [
+      "SELECT",
+      "INSERT"
+    ],
+    "security_audit": [
+      "INSERT"
+    ],
+    "catalog_audit": [
+      "SELECT",
+      "INSERT"
+    ],
+    "ai_reconciliation": [
+      "SELECT",
+      "INSERT"
+    ],
+    "catalog_chunk": [
+      "SELECT",
+      "INSERT"
+    ],
+    "catalog_venue": [
+      "SELECT",
+      "INSERT"
+    ],
+    "catalog_offer": [
+      "SELECT",
+      "INSERT"
+    ]
+  },
+  "excluded": {
+    "source": "V1 offline ingestion source registry; not accessed by business-api runtime",
+    "source_record": "V1 offline raw source capture record; not accessed by business-api runtime",
+    "restaurant": "V1 offline normalized restaurant entity; runtime reads V5 catalog_venue snapshots",
+    "branch": "V1 offline restaurant branch entity; runtime reads V5 catalog_venue snapshots",
+    "dish": "V1 offline dish catalog entity; runtime reads V5 catalog_offer snapshots",
+    "menu_item": "V1 offline menu item entity; runtime reads V5 catalog_offer snapshots",
+    "menu_item_revision": "V1 offline menu item revision history; not accessed by business-api runtime",
+    "offer": "V1 offline channel offer entity; runtime reads V5 catalog_offer snapshots",
+    "offer_version": "V1 offline offer version history; not accessed by business-api runtime",
+    "external_mapping": "V1 offline external ID mapping table; not accessed by business-api runtime",
+    "ingestion_batch": "V1 offline ingestion batch metadata; not accessed by business-api runtime",
+    "menu_snapshot": "V1 offline raw menu snapshot header; not accessed by business-api runtime",
+    "menu_snapshot_entry": "V1 offline raw menu snapshot entry; not accessed by business-api runtime",
+    "field_evidence": "V1 offline field-level provenance evidence; not accessed by business-api runtime",
+    "review_record": "V1 offline ingested review record; not accessed by business-api runtime",
+    "publication_record": "V1 offline publication audit record; runtime uses V5 catalog_release/catalog_audit",
+    "branch_rating": "V2 offline scraped branch rating table; not accessed by business-api runtime",
+    "menu_item_rating": "V2 offline scraped menu item rating table; not accessed by business-api runtime",
+    "merchant_review": "V2 offline scraped merchant review table; not accessed by business-api runtime",
+    "menu_image": "V2 offline scraped menu image table; not accessed by business-api runtime",
+    "scrape_checkpoint": "V2 offline scraper checkpoint table; not accessed by business-api runtime",
+    "dish_type_taxonomy": "V3 offline annotated taxonomy staging table; runtime serves published catalog_chunk",
+    "restaurants": "V3 offline annotated restaurant staging table; runtime reads V5 catalog_venue snapshots",
+    "menu_image_cv_annotations": "V3 offline CV menu image annotation table; not accessed by business-api runtime",
+    "dishes": "V3 offline annotated dish staging table; runtime reads V5 catalog_offer snapshots",
+    "prices": "V3 offline annotated price staging table; runtime reads V5 catalog_offer snapshots",
+    "delivery_ubereats": "V3 offline UberEats delivery staging table; not accessed by business-api runtime",
+    "dine_in_google_maps": "V3 offline Google Maps dine-in staging table; not accessed by business-api runtime",
+    "channel_fee_observation": "V4 offline channel fee observation table; not accessed by business-api runtime",
+    "mining_run": "V4 offline enrichment mining run metadata; not accessed by business-api runtime",
+    "item_attribute_evidence": "V4 offline enrichment item attribute evidence; not accessed by business-api runtime",
+    "dish_filter_facets": "V4 offline enrichment dish filter facets; runtime reads published catalog_offer and facet_verification",
+    "restaurant_profile": "V4 offline enrichment restaurant profile; runtime reads V5 catalog_venue snapshots",
+    "restaurant_review_features": "V4 offline enrichment review features; not accessed by business-api runtime"
+  }
+}

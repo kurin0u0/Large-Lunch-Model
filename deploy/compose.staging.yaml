@@ -1,14 +1,26 @@
-# Only the reverse proxy joins the network shared with the Cloudflare Tunnel.
+# Staging Docker Compose stack (single Linux x86_64 host, >= 4 GB RAM default; compact profile in deploy/profiles/).
+# Zero public host ports: only cloudflared joins the external edge network for outbound tunnel connectivity,
+# and forwards exclusively over the internal ingress subnet (172.30.84.2 -> 172.30.84.3) to web/Nginx.
+# Activate cloudflared in Phase 2 via `--profile tunnel` once tunnel.env exists.
 x-runtime: &runtime
   restart: unless-stopped
   logging:
     driver: json-file
     options: {max-size: "20m", max-file: "5"}
   security_opt: ["no-new-privileges:true"]
+
 services:
   mysql:
     <<: *runtime
-    image: mysql:8.4
+    image: mysql:8.4.13@sha256:2eefa37102820b382a2655dd5f0d3c237dc9e7101881cf8606f0552b134676ac
+    command:
+      - "--character-set-server=utf8mb4"
+      - "--collation-server=utf8mb4_0900_ai_ci"
+      - "--default-time-zone=+00:00"
+      - "--innodb-buffer-pool-size=${MYSQL_INNODB_BUFFER_POOL_SIZE:-384M}"
+      - "--max-connections=${MYSQL_MAX_CONNECTIONS:-100}"
+    mem_limit: ${MYSQL_MEM_LIMIT:-1024m}
+    stop_grace_period: 60s
     env_file: ${LUNCH_ENV_DIR:-/opt/large-lunch/env}/mysql.env
     volumes: ["mysql-data:/var/lib/mysql"]
     networks: [storage]
@@ -17,34 +29,60 @@ services:
       interval: 5s
       timeout: 3s
       retries: 35
+
   redis:
     <<: *runtime
-    image: redis:7-alpine
-    command: ["redis-server","--appendonly","yes","--maxmemory","256mb","--maxmemory-policy","noeviction"]
+    image: redis:7.4.12-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    entrypoint:
+      - sh
+      - -ec
+      - >-
+        test -n "$$REDIS_PASSWORD" &&
+        printf '%s\n' "$$REDIS_PASSWORD" | grep -Eq '^[A-Za-z0-9._:@/+%=-]+$$' &&
+        umask 077 &&
+        printf 'appendonly yes\nmaxmemory %s\nmaxmemory-policy noeviction\nrequirepass %s\n' "${REDIS_MAXMEMORY:-192mb}" "$$REDIS_PASSWORD" > /tmp/redis.conf &&
+        exec redis-server /tmp/redis.conf
+    mem_limit: ${REDIS_MEM_LIMIT:-256m}
+    stop_grace_period: 15s
+    env_file: ${LUNCH_ENV_DIR:-/opt/large-lunch/env}/redis.env
     volumes: ["redis-data:/data"]
     networks: [storage]
     healthcheck:
-      test: ["CMD","redis-cli","ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=$$REDIS_PASSWORD redis-cli ping | grep -q '^PONG$$'"]
       interval: 5s
       timeout: 3s
       retries: 20
+
   migration:
     image: ${API_IMAGE:?}
     command: ["migrate"]
     profiles: [migration]
+    mem_limit: 512m
+    cap_drop: ["ALL"]
+    read_only: true
+    tmpfs: ["/tmp:size=32m"]
+    security_opt: ["no-new-privileges:true"]
     env_file: ${LUNCH_ENV_DIR:-/opt/large-lunch/env}/migration.env
     environment:
       DB_HOST: mysql
+      DB_PORT: "3306"
     networks: [storage]
     healthcheck: {disable: true}
+
   api:
     <<: *runtime
     image: ${API_IMAGE:?}
+    mem_limit: ${API_MEM_LIMIT:-1024m}
+    stop_grace_period: 35s
+    cap_drop: ["ALL"]
+    read_only: true
+    tmpfs: ["/tmp:size=64m"]
     env_file: ${LUNCH_ENV_DIR:-/opt/large-lunch/env}/api.env
     environment:
       APP_ENV: staging
       FLYWAY_ENABLED: "false"
       DB_HOST: mysql
+      DB_PORT: "3306"
       REDIS_HOST: redis
       AI_BASE_URL: http://ai:8000
       TURNSTILE_MODE: live
@@ -60,28 +98,67 @@ services:
       mysql: {condition: service_healthy}
       redis: {condition: service_healthy}
       ai: {condition: service_healthy}
+
   ai:
     <<: *runtime
     image: ${AI_IMAGE:?}
+    mem_limit: ${AI_MEM_LIMIT:-512m}
+    stop_grace_period: 30s
+    cap_drop: ["ALL"]
+    read_only: true
+    tmpfs: ["/tmp:size=32m"]
     env_file: ${LUNCH_ENV_DIR:-/opt/large-lunch/env}/ai.env
     environment:
       APP_ENV: staging
       JAVA_BASE_URL: http://api:8080
     networks: [services]
-  nginx:
+
+  web:
     <<: *runtime
-    image: nginx:stable-alpine
-    volumes: ["./nginx.conf:/etc/nginx/conf.d/default.conf:ro"]
+    image: ${WEB_IMAGE:?}
+    mem_limit: ${WEB_MEM_LIMIT:-192m}
+    stop_grace_period: 15s
+    cap_drop: ["ALL"]
+    read_only: true
+    tmpfs:
+      - "/tmp:size=16m"
+      - "/var/cache/nginx:size=32m"
+      - "/var/run:size=8m"
+    volumes:
+      - "./nginx.conf:/etc/nginx/conf.d/default.conf:ro"
+      - "./security-headers.conf:/etc/nginx/snippets/llm-security-headers.conf:ro"
+      - "./cors-origins.conf:/etc/nginx/snippets/llm-cors-origins.conf:ro"
     networks:
-      proxy: {ipv4_address: 172.30.83.2}
-      edge: {}
+      proxy:
+        ipv4_address: 172.30.83.2
+        aliases: [nginx]
+      ingress:
+        ipv4_address: 172.30.84.3
+        aliases: [nginx]
     depends_on:
       api: {condition: service_healthy}
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1/api/v1/taxonomy"]
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/healthz"]
       interval: 5s
-      timeout: 4s
+      timeout: 3s
       retries: 12
+
+  cloudflared:
+    <<: *runtime
+    image: cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
+    profiles: [tunnel]
+    command: ["tunnel", "--no-autoupdate", "run"]
+    mem_limit: ${CLOUDFLARED_MEM_LIMIT:-128m}
+    stop_grace_period: 15s
+    cap_drop: ["ALL"]
+    read_only: true
+    env_file: ${LUNCH_ENV_DIR:-/opt/large-lunch/env}/tunnel.env
+    networks:
+      edge: {}
+      ingress: {ipv4_address: 172.30.84.2}
+    depends_on:
+      web: {condition: service_healthy}
+
 networks:
   storage: {internal: true}
   services: {}
@@ -89,9 +166,16 @@ networks:
     internal: true
     ipam:
       config: [{subnet: 172.30.83.0/28}]
+  ingress:
+    internal: true
+    ipam:
+      config: [{subnet: 172.30.84.0/28}]
   edge:
     external: true
     name: ${LUNCH_EDGE_NETWORK:-large-lunch-edge}
+
 volumes:
   mysql-data:
+    name: ${LUNCH_ENV_NAME:-llm-staging}-mysql-data
   redis-data:
+    name: ${LUNCH_ENV_NAME:-llm-staging}-redis-data
