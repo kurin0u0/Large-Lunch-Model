@@ -25,7 +25,7 @@
 
 | 用途 | 接口 | 凭据 |
 | --- | --- | --- |
-| 查剩下的额度：`GITHUB_TOKEN` 看 `resources.core` 和 `resources.graphql`，gate App 看 `resources.core`。`GITHUB_TOKEN` 的在运行开头最先读，REST 不到 10 次就什么都不做（LLD 7.3 第 1 步） | `GET /rate_limit`（不占主要额度），两个令牌各读一次；之后看每个回应头里的 `x-ratelimit-remaining` | `GITHUB_TOKEN`；gate App 读写结果用的令牌（同一个安装换出来的令牌共用额度） |
+| 查剩下的额度：`GITHUB_TOKEN` 看 `resources.core` 和 `resources.graphql`，gate App 看 `resources.core`（它的 `limit` 是每小时的总额度，LLD 7.3 第 5 步用）。`GITHUB_TOKEN` 的在运行开头最先读，REST 不到 10 次就什么都不做（LLD 7.3 第 1 步） | `GET /rate_limit`，两个令牌各在开头读一次；之后看每个回应头里的 `x-ratelimit-remaining`。GitHub 说这个接口给的只是定期的概况，以回应头为准；它不占主要额度，但可能算进次级限流，也看不出次级限流的状态 | `GITHUB_TOKEN`；gate App 读写结果用的令牌（同一个安装换出来的令牌共用额度） |
 | 读 `main` 现在的提交，和本次运行的 `GITHUB_SHA` 比对（运行开头和每次写前复核） | `GET /repos/{repo}/branches/main` | `GITHUB_TOKEN`，只读 |
 | 读本次运行建的时间，看排了多久的队：`created_at` 到回应的 `Date` 超过 6 小时就不写结果（LLD 7.3 第 1 步） | `GET /repos/{repo}/actions/runs/{GITHUB_RUN_ID}` | `GITHUB_TOKEN`，要有 `actions: read` |
 | 列出所有打开着的 PR（含 fork 来的），按 head SHA 分组；写前复核时再列一次 | `GET /repos/{repo}/pulls?state=open` | `GITHUB_TOKEN`，只读 |
@@ -56,6 +56,7 @@
 
 ```graphql
 query($number: Int!) {
+  rateLimit { cost remaining resetAt }
   repository(owner: "kurin0u0", name: "Large-Lunch-Model") {
     pullRequest(number: $number) {
       closingIssuesReferences(first: 50) {
@@ -75,7 +76,7 @@ query($number: Int!) {
 - `closingIssuesReferences` 用默认参数：正文关闭关键字关联的和侧栏手动关联的都返回（`excludeUserLinked` 默认 `false`）。GitHub 认的关闭关键字都算，不只是 `Closes`。
 - 任何一层 `hasNextPage` 是 true，就判这个 PR 读不全。
 - `body` 只用来读契约单的「已拍板的原稿」一节（[LLD 7.4](lld-opus.md#74-判断步骤)）。
-- 可以把几个 PR 放进同一个查询里一起读，规则不变。这个查询一次约 1 点；GraphQL 每个仓库每小时 1,000 点，和 REST 的 1,000 次分开算。
+- 一次只读一个 PR：停止线按每一轮一个这样的查询算（LLD 7.3 第 6 步）。按 GitHub 的算法（每一层 connection 按 `first` 的上限算要几次请求，加起来除以 100，四舍五入，最少 1 点），这个查询是 1 + 50 = 51 次请求，1 点；实际花的以回应里的 `rateLimit.cost` 为准，停止线按这次运行里上一次实际花的算。GraphQL 每个仓库每小时 1,000 点，和 REST 的 1,000 次分开算。
 - gate App 不读 PR、Review 和 Issue，所以它的安装不要这些权限；它的 Commit statuses 写只是规则集选来源的前提，不调用 statuses 接口（[LLD 2.2](lld-opus.md#22-审阅位检查用的-app)）。
 
 ## 3. 看板同步（`board_sync.py`，GitHub Actions 里、`main` 上）
@@ -218,7 +219,7 @@ query($number: Int!, $cursor: String) {
 
 `--scope rules` 只发前两行的请求，`--scope ids` 只发第三行的，默认两样都发；退出码和验收怎么用见 [LLD 第 8 节](lld-opus.md#8-设置比对脚本)。
 
-只发 GET。用到真实凭据的时候只从可信副本跑，启动前按 [LLD 第 5 节](lld-opus.md#5-提交-review-的脚本)核对；连 GitHub 跑的时候，脚本启动后自己再查一遍副本干净、HEAD 是 `origin/main` 现在的提交，不满足以 1 退出、不发请求（LLD 第 8 节）。令牌只从 `--token-env` 指定的环境变量读，不读 `GITHUB_TOKEN`、`GH_TOKEN`，不调用 `gh`，任何时候都不打印。`--config-dir` 给的目录里的配置只当数据解析，不导入、不执行。开发时只用录好的回应跑单元测试，不连 GitHub。
+只发 GET。用到真实凭据的时候只从可信副本跑，启动前按 [LLD 第 5 节](lld-opus.md#5-提交-review-的脚本)核对；连 GitHub 跑的时候，脚本启动后自己再查一遍：所在目录按 LLD 第 5 节“认副本”的四行是可信副本，副本干净，HEAD 是 `origin/main` 现在的提交；不满足以 1 退出、不发请求（LLD 第 8 节）。令牌只从 `--token-env` 指定的环境变量读，不读 `GITHUB_TOKEN`、`GH_TOKEN`，不调用 `gh`，任何时候都不打印。`--config-dir` 给的目录里的配置只当数据解析，不导入、不执行。开发时只用录好的回应跑单元测试，不连 GitHub。
 
 规则集只读不写。写规则集由 Owner 在网页上操作：云端会话的代理不放行规则集的写接口，Owner 本机也没有装 `gh`。
 
@@ -228,19 +229,20 @@ query($number: Int!, $cursor: String) {
 
 | 用途 | 接口 |
 | --- | --- |
-| 读 `main` 现在的提交，和副本的 HEAD、结果里的 `main` 比对 | `GET /repos/{repo}/branches/main` |
+| 读 `main` 现在的提交，记作 M，和副本的 HEAD、结果里的 `main` 比对 | `GET /repos/{repo}/branches/main` |
 | 读 `main` 上的角色表，取 `gate_app.app_id` | `GET /repos/{repo}/contents/.github/review-roles.yml?ref=<上一行读到的提交>`，不用本地副本里的 |
 | 读工作流 `review-gate.yml` 的编号：`id`、`path` | `GET /repos/{repo}/actions/workflows/review-gate.yml` |
 | 读作者那次手动运行 R：`workflow_id`、`path`、`event`、`head_branch`、`head_sha`、`run_attempt`、`status`、`conclusion`、`created_at`、`updated_at` | `GET /repos/{repo}/actions/runs/{run_id}` |
 | 读 R 第 1 次执行的 job：正好一个，`run_attempt`（带着的要是 1）、`conclusion`、`started_at`（记作 S），`steps` 里 `重算并写结果` 的 `conclusion` | `GET /repos/{repo}/actions/runs/{run_id}/attempts/1/jobs`（[按执行读 job 的接口](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt)），不用 `filter=latest`：R 被 Re-run 以后，最近一次就不是这一次 |
-| 列 `review-gate` 在 `main` 现在这个提交上、R 建之前 6 小时 10 分钟以来建的运行：`id`、`path`、`status`、`conclusion`、`created_at`、`updated_at`、`run_attempt`、`run_started_at`，还有 `total_count`；R 要在里面、只有一个，和前面读的一致 | `GET /repos/{repo}/actions/workflows/review-gate.yml/runs?head_sha=<main 的提交>&created=>=<R 的 created_at 往前 6 小时 10 分钟，写成 YYYY-MM-DDTHH:MM:SSZ>`，读到最后一页。按 `head_sha`、`created` 这些参数过滤时，GitHub 一次最多给 1,000 个（[workflow runs 的接口](https://docs.github.com/en/rest/actions/workflow-runs)），到了 1,000 认不出是不是截断了：`total_count` 不小于 1,000，“不能合并：运行太多，核对不了”；读到的不同运行的个数要等于 `total_count`，不等就重读一次，还不等是读失败 |
+| 列 `review-gate` 在 M 上、R 建之前 6 小时 10 分钟以来建的运行：`id`、`path`、`status`、`conclusion`、`created_at`、`updated_at`、`run_attempt`、`run_started_at`，还有 `total_count`；R 要在里面、只有一个，和前面读的一致。R 以外的缺 `run_attempt`，或者 `run_attempt` 大于 1 却缺 `run_started_at`，是读失败 | `GET /repos/{repo}/actions/workflows/review-gate.yml/runs?head_sha=<main 的提交>&created=>=<R 的 created_at 往前 6 小时 10 分钟，写成 YYYY-MM-DDTHH:MM:SSZ>`，读到最后一页。按 `head_sha`、`created` 这些参数过滤时，GitHub 一次最多给 1,000 个（[workflow runs 的接口](https://docs.github.com/en/rest/actions/workflow-runs)），到了 1,000 认不出是不是截断了：`total_count` 不小于 1,000，“不能合并：运行太多，核对不了”；读到的不同运行的个数要等于 `total_count`，不等就重读一次，还不等是读失败 |
 | `updated_at` 不早于 S 的运行（R 除外），读它在列表里那一次执行的 job：`run_attempt`（带着的要等于列表里的）、`conclusion`、`created_at`、`started_at`、`runner_id`、`steps` | `GET /repos/{repo}/actions/runs/{run_id}/attempts/{列表里的 run_attempt}/jobs`（[workflow jobs 的接口](https://docs.github.com/en/rest/actions/workflow-jobs)） |
-| 读 PR 当前的 head 和目标分支 | `GET /repos/{repo}/pulls/{n}` |
+| 读这个 PR：`state` 要是 `open`；记下 `head.sha`（H）、`head.repo.full_name` 和 `base.ref` | `GET /repos/{repo}/pulls/{n}` |
 | 读 head 上 gate App 写的全部 `review-gate`：`app.id`、`conclusion`、`external_id`、`output.title`、`output.summary` | 先 `GET /repos/{repo}/commits/{sha}/check-suites?app_id={gate_app.app_id}`，再对每个 suite `GET /repos/{repo}/check-suites/{suite_id}/check-runs?check_name=review-gate&filter=all`，和审阅位检查一样（第 2 节） |
-| 列打开着的 PR（含 fork 来的），看有没有别的 PR 的 head 也是这个提交 | `GET /repos/{repo}/pulls?state=open`，读到最后一页 |
-| 最后复核：再读一次 R 和写结果的运行，`run_attempt`、`status`、`conclusion`、`updated_at` 要和列表里的一样 | `GET /repos/{repo}/actions/runs/{run_id}`，写结果的就是 R 时只读一次 |
+| 列打开着的 PR（含 fork 来的）：这个 PR 要正好出现一次，`head.sha`、`head.repo.full_name`、`base.ref` 和单独读的一样；别的 PR 的 head 都不是 H。`base.sha` 不比（LLD 7.7 第 3 步） | `GET /repos/{repo}/pulls?state=open`，读到最后一页 |
+| 最后复核：再读一次 R 和写结果的运行，`run_attempt`、`status`、`conclusion`、`updated_at` 要和列表里的一样；再读一次 `main`，要还是 M；再读一次这个 PR，要还是 `open`，H、来源仓库和目标分支都没变 | `GET /repos/{repo}/actions/runs/{run_id}`，写结果的就是 R 时只读一次；`GET /repos/{repo}/branches/main`；`GET /repos/{repo}/pulls/{n}` |
 
 - 列运行不按 `status` 过滤，读回来以后看 `status` 是不是 `completed`：没跑完的状态不止 `queued` 和 `in_progress`，还有 `requested`、`waiting`、`pending`（[workflow runs 的接口](https://docs.github.com/en/rest/actions/workflow-runs)）。工作流按 `workflow_id` 认，不按名字；`path` 只认 `.github/workflows/review-gate.yml` 和它后面接 `@main`、`@refs/heads/main` 这三种整段的写法（GitHub 的例子里运行的 `path` 带着 `@` 和 ref），实际是哪种以 TDD E-16、E-17 录下的为准。
 - 运行和 job 都按执行认：R 只认第 1 次执行，别的运行认列表里的那一次（`run_attempt`），job 都按 `attempts/{n}/jobs` 读；`external_id` 里的 `run` 和 `attempt` 要对上写结果的那一次执行。核对途中有运行被 Re-run，列表或者最后复核会读到 `run_attempt` 变大，按 Re-run 不合并（LLD 7.7 第 3 步）。
 - 运行的先后按 job 开始的时间认，不按运行建的时间：GitHub 不保证同一个并发组里先建的先跑（[Control the concurrency of workflows and jobs](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)）。被 `if` 跳过的 job 也可能让运行报成功（[Using conditions to control job execution](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-jobs-with-conditions)），所以“成功跑完了重算”要看 job 和 `重算并写结果` 这一步，不只看运行的结论（LLD 7.7 第 3 步）。
-- 任何一个请求报错、分页读不全，都输出“不能合并：读失败”，不当成没有别的运行、没有别的 PR。碰上限流也一样，不等，作者过一会儿再跑。
+- 这些读不是同一时刻的快照：最后复核再读 `main` 和这个 PR，核对途中出现在回应里的变化都拦得住。规则集禁止强推，`main` 只会往前走，两次都读到 M，中间就没变过（LLD 7.7 第 3 步）。
+- 任何一个请求报错、分页读不全，都输出“不能合并：读失败”，不当成没有别的运行、没有别的 PR。碰上限流也一样，不等，打印恢复时间（`retry-after` 或者 `x-ratelimit-reset`）；作者过了这个时间再跑脚本，不用重新手动运行（LLD 7.7 第 5 步）。

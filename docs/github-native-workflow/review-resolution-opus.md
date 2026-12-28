@@ -356,9 +356,9 @@
 - [List jobs for a workflow run attempt](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt)：`GET /actions/runs/{run_id}/attempts/{attempt_number}/jobs` 按某一次执行读 job；job 里的 `run_attempt` 不一定有；按运行列 job 时 `filter=latest` 只给最近一次执行的。R 被 Re-run 以后，“最近一次”就不是写结果的那一次，astra-R7-01 成立。
 - [REST API endpoints for workflow runs](https://docs.github.com/en/rest/actions/workflow-runs)：运行的 `workflow_id`、`path` 一定有，例子里的 `path` 带着 `@` 和 ref（比如 `.github/workflows/build.yml@main`）；`run_attempt`、`run_started_at` 不一定有，`run_started_at` 在 Re-run 时重置。所以按工作流编号认 R，`path` 整段比三种写法，实际是哪种以 E-16、E-17 录下的为准。
 - [Rate limits for the REST API](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)：次级限流包括同时最多 100 个请求，REST 每分钟 900 点、GraphQL 2,000 点，每 60 秒最多 90 秒 CPU，还有每分钟约 80 个、每小时约 500 个产生内容的请求；碰上了有 `retry-after` 按它等，`x-ratelimit-remaining` 是 0 的等到 `x-ratelimit-reset`，都没有的至少等 1 分钟，接着碰上要倍增地等、重试次数有上限，继续发可能被封；`GET /rate_limit` 不占主要额度，但可能算进次级限流；`GITHUB_TOKEN` 每个仓库每小时 1,000 次。astra-R7-02、astra-R7-03 成立，B-39 只说得上每分钟 2,000 点那一项。
-- [Dependency caching reference](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching) 的 Cache access for low-trust workflow triggers 一节：只有 `push`、`workflow_dispatch`、`repository_dispatch`、`delete`、`registry_package`、`page_build`、`schedule` 触发的运行能写默认分支的缓存，`workflow_run` 这类触发只能读，`issues` 也不在能写的里面。跨运行的限流标记存不进缓存。
+- [Dependency caching reference](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching) 的 Cache access for low-trust workflow triggers 一节：只有 `push`、`workflow_dispatch`、`repository_dispatch`、`delete`、`registry_package`、`page_build`、`schedule` 触发的运行能写默认分支的缓存，`workflow_run` 这类触发只能读，`issues` 也不在能写的里面。跨运行的限流标记存不进缓存（第八轮更正：这只是默认的权限，`cache-mode: write` 能打开写，但 GitHub 写明这样会重新带来缓存投毒的风险，见第八轮一节）。
 
-两位的意见没有互相冲突，全部采纳。有几处没照建议的写法做：astra-R7-03 不存跨运行的限流标记，缓存在 `workflow_run`、`issues` 触发的运行里写不了，存进仓库变量或者评论要多给一份写权限，写标记本身也是一次请求；改成两个工作流的 job 都放宽到 120 分钟（GitHub 写明的恢复时间都在一小时以内），按 `retry-after` 和退避里长的那个等，第四次等完才结束；等不过来的，Owner 停用以前，下一次运行最多先发一个请求，碰上就照样占着并发组等，每个工作流隔一个 job 的时间最多多发一个请求，这一条写进 LLD 7.6 不保证的部分。astra-R7-02 选了停止那条路：REST 真用完了不等它恢复（可能要一小时），也不另找来源确认 `main`，什么都不写、运行标成失败，下一次运行开头读 `GET /rate_limit` 就知道还没恢复。astra-R7-04 不设历史检查数量的硬上限，gate App 的停止线按每个提交上实际的结果数算，列不完就什么都不写。astra-R7-08 让 E-19 不改仓库设置，也就没有要恢复的设置；设置被改了查不查得出来由 S-5 覆盖，探针收尾时再比对一次。neon-R7-2 的窗口取 6 小时 10 分钟，没取 7 小时。
+两位的意见没有互相冲突，全部采纳。有几处没照建议的写法做：astra-R7-03 不存跨运行的限流标记，缓存在 `workflow_run`、`issues` 触发的运行里写不了（第八轮更正：默认写不了，显式打开有缓存投毒的风险），存进仓库变量或者评论要多给一份写权限，写标记本身也是一次请求；改成两个工作流的 job 都放宽到 120 分钟（GitHub 写明的恢复时间都在一小时以内；第八轮更正：这只对主要额度成立，次级限流要等多久 GitHub 没写上限，能等多久还要扣掉 job 已经跑的时间），按 `retry-after` 和退避里长的那个等，第四次等完才结束；等不过来的，Owner 停用以前，下一次运行最多先发一个请求，碰上就照样占着并发组等，每个工作流隔一个 job 的时间最多多发一个请求，这一条写进 LLD 7.6 不保证的部分（第八轮更正：这个上限推不出来，下一次运行不知道还在限流期内，碰上以前可能先发好几个请求，已删掉，见第八轮一节）。astra-R7-02 选了停止那条路：REST 真用完了不等它恢复（可能要一小时），也不另找来源确认 `main`，什么都不写、运行标成失败，下一次运行开头读 `GET /rate_limit` 就知道还没恢复。astra-R7-04 不设历史检查数量的硬上限，gate App 的停止线按每个提交上实际的结果数算，列不完就什么都不写。astra-R7-08 让 E-19 不改仓库设置，也就没有要恢复的设置；设置被改了查不查得出来由 S-5 覆盖，探针收尾时再比对一次。neon-R7-2 的窗口取 6 小时 10 分钟，没取 7 小时。
 
 改动最大的是五处：
 
@@ -396,4 +396,58 @@
 
 ## 第八轮复查
 
-改完送两位第八轮复查，结论另存在 `docs/04-reviews/` 下，记在本节。
+2026-12-28，`ce1957b` 送两位复查，做法和前七轮一样：只读的临时副本，互不看对方的结果。Gemini 批准，ChatGPT 要求修改（CR）。原文逐字保存，也贴在了 PR #13 的评论里。
+
+| 审阅方 | 第七轮意见的复查 | 新的 P1 | 新的 P2 | 新的 P3 | 原文 |
+| --- | --- | --- | --- | --- | --- |
+| Gemini（-neon），审阅方一，批准 | R7-1 到 R7-4，4 条全部已解决；第七轮的 5 处偏离都可以接受 | 0 | 0 | 3 | [github-native-workflow-rereview7-neon.md](../04-reviews/github-native-workflow-rereview7-neon.md) |
+| ChatGPT（-astra），审阅方二，需修改 | 10 条里 7 条已解决，R7-03、R7-04、R7-07 部分解决，并进第八轮的编号；偏离里 astra-R7-03 的写法不接受（R8-02），astra-R7-04 不设硬上限可以、容量保证不接受（R8-03、R8-04），其余接受 | 1 | 5 | 2 | [github-native-workflow-rereview7-astra.md](../04-reviews/github-native-workflow-rereview7-astra.md) |
+
+改之前核实的依据：
+
+- [Workflow syntax 的 `cache-mode`](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#cache-mode) 和 [Dependency caching reference](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching)：`cache-mode` 可以写在工作流顶层，也可以写在 job 上，取值 `read`、`write`、`write-only`、`none`；不写时按触发方式取默认值，`workflow_run` 这类低信任的触发默认只读。显式写 `write` 或 `write-only` 会绕过默认的只读限制，GitHub 写明这样会重新带来缓存投毒的风险；被拒的缓存操作只记日志、不让运行失败。所以第七轮“写不了”的说法不准，astra 的 3.1 成立。
+- [Rate limits for the REST API](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)：没有查次级限流状态的办法；`GET /rate_limit` 给的是定期的概况，不占主要额度，但可能算进次级限流，应当尽量看回应头；同时最多 100 个请求这一项是 REST 和 GraphQL 共用的，别的几项没写按什么范围算；次级限流要等多久没写上限。第七轮“GitHub 写明的恢复时间都在一小时以内”只对主要额度成立，astra-R8-02 成立。
+- [Rate limits and query limits for the GraphQL API](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)：一个查询的点数，按每一层 connection 用 `first` 或 `last` 的上限算要几次请求，加起来除以 100，四舍五入，最少 1 点；查询根上的 `rateLimit { cost remaining resetAt }` 给出这次实际花的和剩下的。审阅位检查读关联单的查询是 1 + 50 = 51 次请求，1 点。
+- [REST API endpoints for pull requests](https://docs.github.com/en/rest/pulls/pulls)：单独读和列表都给 `head`、`base` 和它们的 SHA，但没写打开着的 PR 的 `base.sha` 什么时候跟着目标分支更新。
+- 本地用 Git 2.43 试过：建在别处的 worktree，`git rev-parse --absolute-git-dir` 指到原仓库的 `.git/worktrees/<名字>`；`.git/commondir` 指到别的仓库的 clone，`--absolute-git-dir` 还是自己的 `.git`，`--path-format=absolute --git-common-dir` 才指到别处；`rev-parse` 不认的选项会原样打出来、仍以 0 退出，所以老版本的 `git` 在第 4 行对不上、停下。`--path-format` 是 Git 2.31 加的。
+
+两位的意见没有互相冲突，全部采纳。有几处没照建议的写法做：
+
+- astra-R8-01 建议拿 PR 列表里的 `base.sha` 和 M 比。没这样做：GitHub 没写打开着的 PR 的 `base.sha` 什么时候更新，它停在旧提交上时，比它会让核对一直过不了，只能推新提交、重新审阅。改成最后复核再读一次 `main`：规则集禁止强推（`non_fast_forward`），`main` 只会往前走，两次都读到 M，中间就没变过。astra 举的 `base.sha` 从 M1 变成 M2 的例子，最后复核读到 M2，照样不合并（M-40）；`base.sha` 停在旧提交、`main` 没变的，不拦（M-41）。
+- astra-R8-02 没加跨运行的状态，选了第 4 种做法：接受运行之间协调不了，删掉“最多多发一个请求”，写明下一次运行和另一个工作流的运行可能提前发哪些请求（照常从头发，哪个先碰上都有可能）、一次运行里什么时候自动停（第四次等完，或者等不过来），再加上 Owner 的恢复步骤。没存标记的原因照旧：缓存要显式开 `cache-mode: write`，GitHub 警告有缓存投毒的风险；仓库变量或者评论要多给写权限；写标记本身也是一次请求。
+- astra-R8-04 第 2 项选了“停止后续写入，保留此前已经成功的操作”：第 3 步照旧先写作废和共用，列现有结果时额度不够就不再列、不再写，第 3 步写好的留着。第 5 项没设结果数的上限：一个提交上的结果比 gate App 每小时的总额度还多，摘要和 `::error::` 写明，由作者推一个新提交解决，算别的 PR 的停止线时不计它。
+- 两条判断里的建议也照做了：3.2 说 `GET /rate_limit` 只是概况，API 第 2 节写明以回应头为准、也看不出次级限流；3.4 建议 S-5 加上 `PR_BODY`，已加。
+
+改动最大的是四处：
+
+1. **合并前核对再读 `main` 和这个 PR**（LLD 7.7 第 3、5 步，API 第 5 节，TDD 1.3）：开头读到的 `main` 记作 M；单独读一次这个 PR，要是打开着的，记下 head、来源仓库和目标分支，结果按它们比；PR 列表里这个 PR 要正好出现一次、三项都一样；最后复核除了 R 和写结果的运行，再读一次 `main`（还是 M）和这个 PR（三项没变、还开着）。写明这些读不是同一时刻的快照。第 5 步加上“核对的时候 `main` 更新了”回到第 2 步、PR 还在变从第 1 步再来、脚本自己读失败只重跑脚本（不算三次）。列表里 R 以外的运行缺 `run_attempt`，或者执行次数大于 1 却缺 `run_started_at`，是读失败。
+2. **次级限流按 job 剩下的时间等**（LLD 7.3 第 8 步、7.6、4.2，API 第 2 节）：每次等以前按 120 分钟减去已经跑的、再减去 5 分钟算能等多久；哪个请求碰上都算整个运行碰上，后来有请求成功也不说明过去了；写明运行之间不协调，能保证和保证不了的各是什么；两个工作流共用的范围；Owner 的恢复步骤（停用两个工作流、等过最晚的时间、启用、各手动运行一次）。
+3. **三份额度同一种停止线**（LLD 7.3 第 5 到 7 步、7.6，API 第 2 节）：剩下的减去留着的，不够这个 PR 剩下几轮最多要的就停。GraphQL 留 20 点，每轮按这次运行里这个查询上一次实际花的点数算，查询带上 `rateLimit`；gate App 留 50 次，按写这个 PR 的 head 和其余 PR 在第 7 步实际要写的次数算，自己 PR 的不过不用写就算 0。分开写开始列以前的估算、列的时候、列完以后的停止线和真用完了；每个提交写之前看够不够写完，不够就不动它；一个 PR 都没开始就停下的不保证收尾。各项保证都写明前提。
+4. **认副本**（LLD 第 5、8 节、7.7，TDD 1.4）：更新和启动前核对都先跑同样四行：固定路径、顶层目录、Git 目录、共用的 Git 目录；脚本自己的兜底也先认副本。C-5 按环境分开：Owner 的 Mac 上三个脚本都跑，角色 App 用 `--check`；云端只跑 `merge_check.py` 和 `check_settings.py`，不取角色 App 的私钥。
+
+### Gemini（-neon），第八轮
+
+| 编号 | 级别 | 问题 | 处理 | 验证 |
+| --- | --- | --- | --- | --- |
+| neon-R8-1 | P3 | 看板同步的 `if` 没跟上 7.1 认 `path` 后面接 `@` 和 ref 的写法 | 看板同步用和 7.1 同一个条件（LLD 4.2）；G-47、B-10 加上 `@main` 的正向用例 | G-47、B-10 |
+| neon-R8-2 | P3 | 列表里别的运行缺 `run_attempt` 或 `run_started_at` 时怎么判没写 | 缺 `run_attempt`，或者执行次数大于 1 却缺 `run_started_at`，是读失败，不拼 job 的网址、不当成没被 Re-run；第 1 次执行的不看 `run_started_at`（LLD 7.7 第 3 步，API 第 5 节） | M-43 |
+| neon-R8-3 | P3 | 启动前核对少了 `--absolute-git-dir`；第 8 节说和 7.7 的兜底一样不准；9.0 的登记 Review 没提署名 | 同 astra-R8-05；第 8 节改成“和第 5 节的兜底一样（7.7 的不 fetch，是和 `GET /branches/main` 比）”；9.0 第 2 步加上最后一行照第 5 节署名 | C-1c、S-30 |
+
+### ChatGPT（-astra），第八轮
+
+第七轮部分解决的 3 条（R7-03、R7-04、R7-07），由第八轮的编号覆盖，按下表处理。
+
+| 编号 | 级别 | 问题 | 处理 | 验证 |
+| --- | --- | --- | --- | --- |
+| astra-R8-01 | P1 | 合并前核对没确认目标 PR 自己在后来的 PR 列表里还是原样，也没发现核对途中 `main` 更新了 | 单独读一次这个 PR，PR 列表里它要正好出现一次、head、来源仓库和目标分支都一样；最后复核再读一次 `main` 和这个 PR；`base.sha` 不比（见上）；写明不是快照；第 5 步分情况处理（LLD 7.7 第 3、5 步，API 第 5 节）。AC-15、HLD、ADR 0026、流程文档同步 | M-1、M-15、M-39 到 M-42 |
+| astra-R8-02 | P2 | 等多久没扣掉 job 已经跑的时间；“最多多发一个请求”推不出来；两个工作流没有共同的停止状态；G-84 的说法旧了 | 能等多久按 job 剩下的时间算；删掉一小时以内和最多一个请求的说法；写明运行之间不协调、碰上一次算整个运行碰上、请求成功不说明过去了、共用的范围；加 Owner 的恢复步骤（LLD 7.3 第 8 步、7.6、4.2，API 第 2 节）。处理记录第七轮一节的旧说法就地更正。AC-15、ADR 0026 同步 | G-84、G-106a、G-106b、G-122 到 G-126、B-35c、B-41 |
+| astra-R8-03 | P2 | GraphQL 剩 20 点时能开始，到了第二轮又停下，和“一定算完”对不上 | 20 点是要留到最后的余量：每一轮开始前按剩下几轮要的点数加 20 算，每轮的点数按这次运行里实际花的，查询带上 `rateLimit`；“一定算完”加上别的工作流不用掉额度、实际花的不超过估的两个前提，不满足时写成“没算到”或者按第 8 步处理（LLD 7.3 第 6 步，API 第 2 节） | G-72、G-127、G-128 |
+| astra-R8-04 | P2 | 到了 gate App 的停止线不一定够写完“没算到”；结果多的提交让额度恢复以后也一直算不了；第 3 步写过以后“什么都不写”做不到 | 按第 7 步实际要写的算其余 PR，自己 PR 的不过算 0；列的时候按已经列过的 head 在第 7 步要写的次数加 50 停，停下以后不再写、第 3 步写好的留着；每个提交写之前看够不够写完；一个 PR 都没开始就停下的不保证收尾；结果比每小时额度还多的提交写明原因、不计进别的 PR 的停止线；“每个 PR 最后都算得到”加上 gate App 的前提（LLD 7.3 第 5 到 7 步、7.6）。AC-15、ADR 0026 同步 | G-82、G-129 到 G-134 |
+| astra-R8-05 | P2 | 启动前核对没认 Git 目录，固定路径上干净、HEAD 正好是 `main` 的 worktree 能过 | 更新和启动前核对都先跑“认副本”四行，第 3 行认 Git 目录，第 4 行认共用的 Git 目录；三个脚本的兜底也先认副本（LLD 第 5、8 节、7.7，API 第 4 节，HLD，ADR 0024、0025、0026，CONTRIBUTING） | C-1c、C-7、M-23、S-30 |
+| astra-R8-06 | P2 | C-5 要在云端跑 `submit_review.py` 连 GitHub，和私钥只在 Owner 的 Mac 上冲突 | C-5 按环境分开：Mac 上三个脚本都跑，角色 App 用 `--check`；云端只让 `merge_check.py`、`check_settings.py` 连 GitHub，Review 脚本只跑 `--help` 和单元测试，缺私钥不算不过（ADR 0024，HLD，CONTRIBUTING） | C-5 |
+| astra-R8-07 | P3 | 摘要没写第几次执行，G-49 只查了 `external_id` | 完整判定和其余几种摘要都写运行编号和第几次执行（LLD 7.5）；G-49 分开核对摘要和 `external_id`；ADR 0026 同步 | G-49 |
+| astra-R8-08 | P3 | 看板同步的 relay 条件、“全量重算”的说法、核对脚本自己限流时怎么办、spec 的两处入口 | 看板同步同 neon-R8-1；流程文档和 LLD 7.3 开头改成全量列出、额度够就都细算，不够按规则分批；核对脚本读失败（含限流）只重跑脚本，不算进三次（LLD 7.7 第 5 步，API 第 5 节，流程文档 6.3 第 9 步）；spec 加上 9.0 和第 11 节第 4 条的补充 | G-47、B-10、M-14，脚本 |
+
+## 第九轮复查
+
+改完送两位第九轮复查，结论另存在 `docs/04-reviews/` 下，记在本节。

@@ -140,7 +140,7 @@ flowchart TD
 6. **都批准了？否：带 CR**：任何一位审阅方给出“需修改（CR）”，作者按 CR 改，改完发回复查。复查发给提出 CR 的审阅方；高风险单里，改动碰到另一位审阅方看过的部分时，也一并发回。直到每个审阅位最新的一条结论都是“批准”。规则集第二步生效后，审阅位检查只认当前 head 上的批准：有新提交以后，审阅方要对新的 head 重新批。
 7. **意见打架**：Claude 裁决分歧，把理由写进 PR 评论。拿不准或是当事方，交给 Owner：当事方指 Claude 自己是这个 PR 的作者或审阅方。裁完回到这里，也就是回到“都批准了？”重新判断。
 8. **自动检查（机器跑）不过**：作者修好，再发回审阅方复查。
-9. **全绿以后，作者合进 `main`**：用 merge commit，标题以自己的后缀结尾，标题和正文都不写关闭关键字；合完删除分支，看一眼关掉的只有 PR 关联的单。规则集第二步生效后，合并前按 [LLD 7.7](../github-native-workflow/lld-opus.md#77-合并前核对) 在 Actions 页对 `main` 手动运行一次 `review-gate`（不用 Re-run），跑完以后从可信副本（只用来跑这类脚本的干净 `main` clone）跑只读的 `tools/github/merge_check.py` 核对，输出“可以合并”才合。输出“等一下”的，等还没跑完的运行结束再跑一次脚本，不重新手动运行；输出“不能合并”或者手动运行没成功的，按 LLD 7.7 第 5 步分情况处理：要重新手动运行的（结果过期、认不准，`main` 已更新，额度恢复以后），第一次也算，一共最多三次；别的情况不合并，交给 Owner。`main` 的规则集挡住没走 PR、CI 没过、不是 merge commit 的合并，第二步生效后也挡住对话没解决、审阅位检查没过（批准不够、风险标签不对）的合并（[ADR 0025](../adr/0025-rulesets-board-and-milestones-opus.md)）。PR 里有别的角色的提交时（比如合入了三份方案原稿，或 DeepSeek 接手写过），不能用 squash，以免抹掉原作者的提交。
+9. **全绿以后，作者合进 `main`**：用 merge commit，标题以自己的后缀结尾，标题和正文都不写关闭关键字；合完删除分支，看一眼关掉的只有 PR 关联的单。规则集第二步生效后，合并前按 [LLD 7.7](../github-native-workflow/lld-opus.md#77-合并前核对) 在 Actions 页对 `main` 手动运行一次 `review-gate`（不用 Re-run），跑完以后从可信副本（只用来跑这类脚本的干净 `main` clone）跑只读的 `tools/github/merge_check.py` 核对，输出“可以合并”才合。输出“等一下”的，等还没跑完的运行结束再跑一次脚本，脚本自己读失败（包括碰上限流）的，过一会儿再跑一次脚本，都不重新手动运行；输出“不能合并”或者手动运行没成功的，按 LLD 7.7 第 5 步分情况处理：要重新手动运行的（结果过期、认不准，`main` 已更新，额度恢复以后），第一次也算，一共最多三次；别的情况不合并，交给 Owner。`main` 的规则集挡住没走 PR、CI 没过、不是 merge commit 的合并，第二步生效后也挡住对话没解决、审阅位检查没过（批准不够、风险标签不对）的合并（[ADR 0025](../adr/0025-rulesets-board-and-milestones-opus.md)）。PR 里有别的角色的提交时（比如合入了三份方案原稿，或 DeepSeek 接手写过），不能用 squash，以免抹掉原作者的提交。
 
 ### 6.4 自动检查对照
 
@@ -154,7 +154,7 @@ flowchart TD
 
 缺口按第 5 节拆成派活单：CI 里的检查由 Grok 补，评测集由 Gemini 补。补上之前，PR 里要写明哪些检查是在本地跑的。
 
-另有一个 `review-gate` 任务核对审阅位：只认当前 head 上的批准，写过代码的角色批准不算，风险标签不低于派活单，高风险要两个不同角色批准。它只跑 `main` 上审过的代码，每次按当前状态把所有打开着的 PR 重算一遍，结果由专用的 `large-lunch-gate` App 报告：PR 改不了它的程序，也伪造不了它的结果；PR 改 relay 改不了检查怎么算，只能让结果更新得慢，所以改审阅和看板自动化的单算高风险（6.2，[ADR 0026](../adr/0026-credentials-only-in-reviewed-main-opus.md)）。它不属于图上的五类检查，规则集第二步把它设为必过（[ADR 0025](../adr/0025-rulesets-board-and-milestones-opus.md)）。
+另有一个 `review-gate` 任务核对审阅位：只认当前 head 上的批准，写过代码的角色批准不算，风险标签不低于派活单，高风险要两个不同角色批准。它只跑 `main` 上审过的代码，每次按当前状态列出所有打开着的 PR，额度够就都细算，不够按规则分批（[LLD 7.3](../github-native-workflow/lld-opus.md#73-每次运行怎么算)），结果由专用的 `large-lunch-gate` App 报告：PR 改不了它的程序，也伪造不了它的结果；PR 改 relay 改不了检查怎么算，只能让结果更新得慢，所以改审阅和看板自动化的单算高风险（6.2，[ADR 0026](../adr/0026-credentials-only-in-reviewed-main-opus.md)）。它不属于图上的五类检查，规则集第二步把它设为必过（[ADR 0025](../adr/0025-rulesets-board-and-milestones-opus.md)）。
 
 ## 7. 合进 main 以后：预发、验收、上线
 
@@ -246,4 +246,4 @@ flowchart TD
 8. 什么算“顶不住”：作者求助、单子超过两天没合（等待的时间不算）、Owner 点名（第 9 节）。
 9. 发布报告、分析报告和复盘的内容与位置（第 7、8 节）。
 10. 第 7 节暂时做不到的步骤，在发布报告里写明“未执行”；高危操作的 Owner 批准除外，永远不能跳过（7.1）。
-11. GitHub 上的承载方式：Issue 的类型、角色标签，派活单和 PR 各带一个风险标签、PR 不低于派活单；一个需求一个里程碑，领需求时建；看板的六列和自动同步；各角色的 App 提交绑定审阅提交的 Review，还没登记的角色选审阅位时跳过；`main` 的规则集分两步上、只允许 merge commit，加上 `review-gate` 审阅位检查，改审阅和看板自动化的单算高风险；带凭据的自动任务只跑 `main` 上审过的代码，每次按当前状态全量重算（[ADR 0024](../adr/0024-role-github-apps-and-native-review-opus.md)、[ADR 0025](../adr/0025-rulesets-board-and-milestones-opus.md)、[ADR 0026](../adr/0026-credentials-only-in-reviewed-main-opus.md)）。这一条待 Owner 在节点验收时确认。
+11. GitHub 上的承载方式：Issue 的类型、角色标签，派活单和 PR 各带一个风险标签、PR 不低于派活单；一个需求一个里程碑，领需求时建；看板的六列和自动同步；各角色的 App 提交绑定审阅提交的 Review，还没登记的角色选审阅位时跳过；`main` 的规则集分两步上、只允许 merge commit，加上 `review-gate` 审阅位检查，改审阅和看板自动化的单算高风险；带凭据的自动任务只跑 `main` 上审过的代码，每次按当前状态全量列出，额度够就都细算，不够按规则分批（[ADR 0024](../adr/0024-role-github-apps-and-native-review-opus.md)、[ADR 0025](../adr/0025-rulesets-board-and-milestones-opus.md)、[ADR 0026](../adr/0026-credentials-only-in-reviewed-main-opus.md)）。这一条待 Owner 在节点验收时确认。
