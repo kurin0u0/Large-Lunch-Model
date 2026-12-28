@@ -4,6 +4,8 @@
 
 **修订** 2026-12-21，第一轮审阅（[Antigravity](../04-reviews/collaboration-workflow-review-neon.md)）后：图上“Claude 裁决分歧”框写的是“拿不准或是当事方，交给你”，初稿误读成“拿不准就是重大事务”，还把当事方回避当成了补充规则，现已改正。
 
+**修订** 2026-12-25：审阅结论改用各角色 GitHub App 提交的原生 Review，见 [ADR 0024](0024-role-github-apps-and-native-review-opus.md)；“分支保护不能开 Required approvals”由 [ADR 0025](0025-rulesets-board-and-milestones-opus.md) 的两步规则集取代。下面“决定”和“后果”里关于审阅评论的两条，在规则集第二步生效前仍然适用。
+
 **背景** 之前没有固定分工。谁写方案、谁审、谁合并都要 Owner 逐次指定，规则里写着“是否开 PR、何时合并由 Owner 决定”。几个 Agent 的草案各开一个 PR，Owner 要自己对比。Owner 画了新的协作流程图，按角色分了泳道，并写明“每张单都走这一套：谁写的谁开合并请求、谁合进 main”。
 
 **选项**

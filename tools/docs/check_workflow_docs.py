@@ -5,7 +5,13 @@ Usage: python3 tools/docs/check_workflow_docs.py [--skip-yaml] [markdown files .
 
 1. Relative links and #anchors in the given Markdown files resolve
    (default: every tracked *.md file). Percent-encoded paths and anchors are
-   decoded first.
+   decoded first. A link that starts with / resolves from the repository root,
+   as on GitHub; a link that resolves outside the repository fails. Review
+   reports in docs/04-reviews/ are stored verbatim, and reviewers often write
+   links from the repository root: there, a link that is not found next to the
+   file, does not start with ./ or ../, and whose first segment is a top-level
+   directory is also looked up from the repository root, with a warning,
+   because GitHub does not resolve it that way. Warnings do not fail the run.
 2. Every text of the Owner's flow chart (docs/00-workflow/collaboration-flow.webp)
    appears in the prose of the process doc: outside code blocks and diagrams.
 3. The texts of the chart's two shaded bands also appear in the Mermaid diagram
@@ -30,6 +36,8 @@ from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[2]
 PROCESS_DOC = ROOT / "docs/00-workflow/collaboration-process-opus.md"
+# Review reports are stored verbatim, and reviewers often write links from the repository root.
+REVIEWS_DIR = ROOT / "docs/04-reviews"
 RULE_FILES = [
     "AGENTS.md",
     "CONTRIBUTING.md",
@@ -140,6 +148,29 @@ RETIRED_PHRASES = [
     "接手那张单",
     "并同步 `contracts/openapi/` 快照",
     "API 写进 `contracts/openapi/`",
+    # Replaced on 2026-12-25 by native reviews from the role GitHub Apps (ADR 0024).
+    "没法点 Approve",
+    "审阅以 PR 评论为准",
+    "以这条评论为准",
+    # Replaced on 2026-12-27 by a fresh manual run and merge_check.py before every merge (node LLD 7.7).
+    "读取时间晚于 PR 和派活单的最后一次改动",
+    "读取时间晚于本 PR 和派活单的最后一次改动",
+    "拿不准就对 `main` 手动运行",
+    "拿不准就在 Actions 页对 `main` 手动运行",
+    # Replaced on 2026-12-27 (round six) by running merge_check.py from a trusted copy
+    # and a single bound of three manual runs (node LLD 5 and 7.7).
+    "连着几次都过期",
+    "跑完用只读的 `tools/github/merge_check.py`",
+    "用 `tools/github/merge_check.py` 核对",
+    "- [ ] commit 信息里没有 Closes",
+    # Replaced on 2026-12-28 (round seven) by counting the first manual run in the
+    # bound of three and by naming the trusted copy (node LLD 5 and 7.7).
+    "重来三次",
+    "只从干净的 `main` 副本运行",
+    # Replaced on 2026-12-28 (round eight) by pointing to the cases of node LLD 7.7
+    # step 5: wait and rerun the script, rerun the workflow, or hand over to the Owner.
+    "运行没成功就不合并",
+    "没得到“可以合并”的重新手动运行",
 ]
 
 PR_TEMPLATE = ".github/pull_request_template.md"
@@ -244,8 +275,29 @@ def pairs(entries: list[str | tuple[str, str]]) -> list[tuple[str, str]]:
     return [(e, e) if isinstance(e, str) else e for e in entries]
 
 
-def check_links(files: list[Path]) -> list[str]:
+def top_level_dirs() -> set[str]:
+    return {entry.name for entry in ROOT.iterdir() if entry.is_dir() and entry.name != ".git"}
+
+
+def resolve_link(md: Path, path_part: str, roots: set[str]) -> tuple[Path, bool]:
+    """Where a link's path points, and whether only the review-archive fallback found it."""
+    if not path_part:
+        return md, False
+    if path_part.startswith("/"):
+        return (ROOT / path_part.lstrip("/")).resolve(), False
+    dest = (md.parent / path_part).resolve()
+    if dest.exists() or REVIEWS_DIR not in md.parents or path_part.startswith(("./", "../")):
+        return dest, False
+    if path_part.split("/", 1)[0] in roots:
+        alt = (ROOT / path_part).resolve()
+        if alt.exists():
+            return alt, True
+    return dest, False
+
+
+def check_links(files: list[Path], warnings: list[str]) -> list[str]:
     errors: list[str] = []
+    roots = top_level_dirs()
     texts: dict[Path, str | None] = {}
     known: dict[Path, set[str] | None] = {}
 
@@ -271,11 +323,16 @@ def check_links(files: list[Path]) -> list[str]:
                 continue
             path_part, _, anchor = target.partition("#")
             path_part, anchor = unquote(path_part), unquote(anchor)
-            dest = (md.parent / path_part).resolve() if path_part else md
+            dest, from_root = resolve_link(md, path_part, roots)
             where = f"{shown(md)} -> {target}"
+            if not dest.is_relative_to(ROOT):
+                errors.append(f"outside repository: {where}")
+                continue
             if not dest.exists():
                 errors.append(f"missing file: {where}")
                 continue
+            if from_root:
+                warnings.append(f"found only from the repository root, broken on GitHub: {where}")
             if anchor and dest.suffix == ".md":
                 found = anchors_of(dest)
                 if found is not None and anchor.lower() not in found:
@@ -322,7 +379,7 @@ def check_flow_diagrams() -> list[str]:
 
 def check_retired() -> list[str]:
     errors = []
-    for name in RULE_FILES:
+    for name in [*RULE_FILES, PR_TEMPLATE]:
         text = read(ROOT / name, errors)
         if text is not None:
             errors += [f"retired rule still in {name}: {p}" for p in RETIRED_PHRASES if p in text]
@@ -446,8 +503,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("files", nargs="*", help="Markdown files to link-check (default: all tracked)")
     args = parser.parse_args(argv)
     files = [Path(f).resolve() for f in args.files] or tracked_markdown()
+    warnings: list[str] = []
     checks = {
-        "links": check_links(files),
+        "links": check_links(files, warnings),
         "flow chart in prose": check_flow_prose(),
         "flow chart in diagrams": check_flow_diagrams(),
         "retired rules": check_retired(),
@@ -459,6 +517,9 @@ def main(argv: list[str]) -> int:
         for error in errors:
             print(f"  {error}")
         failed |= bool(errors)
+        if name == "links":
+            for warning in warnings:
+                print(f"  warning: {warning}")
     in_bands = sum(len(group) for _, group in BANDS.values())
     print(
         f"chart texts checked: {len(chart_entries())} in prose, {in_bands} in diagrams; "
