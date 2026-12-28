@@ -56,6 +56,7 @@
 - [ ] 没有提交 `data/`、`*.sqlite`、`.env` 或凭证
 - [ ] 和最新 `main` 没有冲突
 - [ ] PR 标题和 commit 信息里没有 Closes、Fixes 这类关闭关键字（只在 PR 正文里写）
+
 上面几项在合并前的手动运行以前勾好。下面两条照做，不用勾：勾选会改 PR 正文，`review-gate` 结果里的指纹就对不上了。
 
 - 合并前（规则集第二步生效后）：按节点 LLD 7.7 对 `main` 手动运行一次 `review-gate`，跑完从可信副本跑 `tools/github/merge_check.py` 核对，输出“可以合并”才合；从手动运行到合并，不再改 PR 正文
