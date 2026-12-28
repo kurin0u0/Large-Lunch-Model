@@ -344,4 +344,56 @@
 
 ## 第七轮复查
 
-改完送两位第七轮复查，结论另存在 `docs/04-reviews/` 下，记在本节。
+2026-12-28，`9b3864f` 送两位复查，做法和前六轮一样：只读的临时副本，互不看对方的结果。Gemini 批准，ChatGPT 要求修改（CR）。原文逐字保存，也贴在了 PR #13 的评论里。
+
+| 审阅方 | 第六轮意见的复查 | 新的 P1 | 新的 P2 | 新的 P3 | 原文 |
+| --- | --- | --- | --- | --- | --- |
+| Gemini（-neon），审阅方一，批准 | R6-1 到 R6-4，4 条全部已解决；第六轮的 6 处偏离都可以接受 | 0 | 0 | 4 | [github-native-workflow-rereview6-neon.md](../04-reviews/github-native-workflow-rereview6-neon.md) |
+| ChatGPT（-astra），审阅方二，需修改 | 11 条里 4 条已解决，7 条部分解决，并进第七轮的编号；偏离里 astra-R6-06 的写法不接受（R7-03），astra-R6-04、astra-R6-08 接受做法、要补细节（R7-04、R7-06），其余接受 | 1 | 7 | 2 | [github-native-workflow-rereview6-astra.md](../04-reviews/github-native-workflow-rereview6-astra.md) |
+
+改之前核实的依据：
+
+- [List jobs for a workflow run attempt](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt)：`GET /actions/runs/{run_id}/attempts/{attempt_number}/jobs` 按某一次执行读 job；job 里的 `run_attempt` 不一定有；按运行列 job 时 `filter=latest` 只给最近一次执行的。R 被 Re-run 以后，“最近一次”就不是写结果的那一次，astra-R7-01 成立。
+- [REST API endpoints for workflow runs](https://docs.github.com/en/rest/actions/workflow-runs)：运行的 `workflow_id`、`path` 一定有，例子里的 `path` 带着 `@` 和 ref（比如 `.github/workflows/build.yml@main`）；`run_attempt`、`run_started_at` 不一定有，`run_started_at` 在 Re-run 时重置。所以按工作流编号认 R，`path` 整段比三种写法，实际是哪种以 E-16、E-17 录下的为准。
+- [Rate limits for the REST API](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)：次级限流包括同时最多 100 个请求，REST 每分钟 900 点、GraphQL 2,000 点，每 60 秒最多 90 秒 CPU，还有每分钟约 80 个、每小时约 500 个产生内容的请求；碰上了有 `retry-after` 按它等，`x-ratelimit-remaining` 是 0 的等到 `x-ratelimit-reset`，都没有的至少等 1 分钟，接着碰上要倍增地等、重试次数有上限，继续发可能被封；`GET /rate_limit` 不占主要额度，但可能算进次级限流；`GITHUB_TOKEN` 每个仓库每小时 1,000 次。astra-R7-02、astra-R7-03 成立，B-39 只说得上每分钟 2,000 点那一项。
+- [Dependency caching reference](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching) 的 Cache access for low-trust workflow triggers 一节：只有 `push`、`workflow_dispatch`、`repository_dispatch`、`delete`、`registry_package`、`page_build`、`schedule` 触发的运行能写默认分支的缓存，`workflow_run` 这类触发只能读，`issues` 也不在能写的里面。跨运行的限流标记存不进缓存。
+
+两位的意见没有互相冲突，全部采纳。有几处没照建议的写法做：astra-R7-03 不存跨运行的限流标记，缓存在 `workflow_run`、`issues` 触发的运行里写不了，存进仓库变量或者评论要多给一份写权限，写标记本身也是一次请求；改成两个工作流的 job 都放宽到 120 分钟（GitHub 写明的恢复时间都在一小时以内），按 `retry-after` 和退避里长的那个等，第四次等完才结束；等不过来的，Owner 停用以前，下一次运行最多先发一个请求，碰上就照样占着并发组等，每个工作流隔一个 job 的时间最多多发一个请求，这一条写进 LLD 7.6 不保证的部分。astra-R7-02 选了停止那条路：REST 真用完了不等它恢复（可能要一小时），也不另找来源确认 `main`，什么都不写、运行标成失败，下一次运行开头读 `GET /rate_limit` 就知道还没恢复。astra-R7-04 不设历史检查数量的硬上限，gate App 的停止线按每个提交上实际的结果数算，列不完就什么都不写。astra-R7-08 让 E-19 不改仓库设置，也就没有要恢复的设置；设置被改了查不查得出来由 S-5 覆盖，探针收尾时再比对一次。neon-R7-2 的窗口取 6 小时 10 分钟，没取 7 小时。
+
+改动最大的是五处：
+
+1. **合并前核对认准 R 的第 1 次执行**（LLD 7.5、7.7 第 3 和 5 步，API 第 5 节，TDD 1.3）：先读 `review-gate.yml` 的工作流编号，R 的 `workflow_id` 要等于它，`path` 只认三种写法；R 的 job 读 `attempts/1/jobs`，别的运行按列表里那一次执行读 job，job 里带着的 `run_attempt` 对不上是读失败；列表里要正好有一个 R，还是第 1 次执行、成功，执行次数变大是“有人用了 Re-run”；`external_id` 加上 `attempt`，写结果的要是 R 的第 1 次执行，或者列表里那一次执行的 F；读完再复核一次 R 和写结果的运行，执行次数变大是 Re-run，别的变了是“核对的时候运行还在变”。窗口放宽到 R 建之前 6 小时 10 分钟，到了 1,000 个运行就不合并。
+2. **额度分三份处理**（LLD 7.3 第 1、6、7、8 步，API 第 2 节）：开头先读 `GET /rate_limit`，REST 不到 10 次什么都不发；`GITHUB_TOKEN` 的 GraphQL 用完照常写“没算到”，REST 真用完了什么都不写、运行标成失败，gate App 用完不再写。分开写“到了停止线”和“真用完了”。一个 PR 自己最多 118 次，共同读取另列；R 的保证按算到它的时候的实际额度说，开头要多少只给估算。gate App 的停止线按每个提交上的结果数算。
+3. **次级限流按退避等**（LLD 7.3 第 8 步、7.6、4.2，API 第 2、3 节）：等 `retry-after` 和 60、120、240、480 秒的退避里长的那个，第四次等完不再发；两个工作流的 job 都放宽到 120 分钟，等不过来的等到只剩 5 分钟，请 Owner 停用两个工作流；写明两个工作流共用哪些额度；次级和主要限流一起来的先等次级，等完恢复时间过了的用 `GET /rate_limit` 确认。改卡的 mutation 按回应头看 `PROJECT_TOKEN` 剩下的。
+4. **写结果按这次运行的记录**（LLD 7.3 第 4、5、7 步，API 第 2 节）：记录随新建、更新和重新列一起更新，同一个提交再写一次照记录更新；新建没收到回应时，多出来的检查整串 `external_id`、结论和标题都对上才认，认不出就不再写这个 head；第 7 步 head 上有通过或者别的 PR 的结果，全部改成这个 PR 的“没算到”，不留通过。
+5. **登记编号、可信副本和人工验收**（LLD 第 5、8 节、9.0、9.5，TDD 1.4、第 3 和 6 节）：读不到的机器人账号先在探针上登记、经登记单进角色表，再录各角色的记录；可信副本固定放在 `~/.cache/large-lunch-model/main-copy`，建副本、更新、启动前核对分开写，每条命令都要以 0 退出，反面测试不碰 Owner 的令牌；`check_settings.py` 连 GitHub 时自己再查一遍副本；E-19 只看合并框，演练合并的人自己加了关闭关键字再删掉，探针收尾时从可信副本再比对一次设置。
+
+### Gemini（-neon），第七轮
+
+| 编号 | 级别 | 问题 | 处理 | 验证 |
+| --- | --- | --- | --- | --- |
+| neon-R7-1 | P3 | 写结果成功以后没写明要更新按 head SHA 记下的现有结果，重新分组以后可能在同一个提交上再新建一个 | 和 astra-R7-05 一起改：记录随这次运行的写一起更新，新建成功记下检查编号和内容，更新成功换成新内容，重新列成功整份换掉；同一个 SHA 再写一次照记录更新，包括这次运行刚新建的（LLD 7.3 第 4、5 步，API 第 2 节） | G-112、G-113、G-115 |
+| neon-R7-2 | P3 | 两边都正好用 6 小时，没留时钟偏差的余量 | 审阅位检查照旧在 6 小时处截断，合并前核对列 R 建之前 6 小时 10 分钟以来的运行（LLD 7.3 第 1 步、7.7 第 3 步，API 第 5 节，AC-15，ADR 0026） | M-1、M-15、M-20、M-29 |
+| neon-R7-3 | P3 | 改卡的 mutation 带不了 `rateLimit`，没写从哪里读 `PROJECT_TOKEN` 剩下的；“取最晚的恢复时间”和次级、主要限流同时出现的那条用例对不上 | 改卡时按回应头的 `x-ratelimit-remaining`、`x-ratelimit-reset` 看（LLD 4.2，API 第 3 节）；“取最晚的”改成先等次级限流，等完恢复时间过了的用 `GET /rate_limit` 确认、接着算，还没过的按主要限流处理，摘要写明两个时间（LLD 7.3 第 8 步，API 第 2 节） | B-40、G-105a、G-105b |
+| neon-R7-4 | P3 | `check_settings.py` 连 GitHub 时没有和另两个脚本一样的自查兜底 | 连 GitHub 跑时先 `git fetch origin main`，确认所在副本干净、HEAD 是 `origin/main`，不满足就以 1 退出、不发请求；单元测试不走这一查（LLD 第 8 节，API 第 4 节，ADR 0025） | S-30 |
+
+### ChatGPT（-astra），第七轮
+
+第六轮部分解决的 7 条（R6-01、R6-04、R6-06、R6-07、R6-08、R6-10、R6-11），由第七轮的编号覆盖，按下表处理。
+
+| 编号 | 级别 | 问题 | 处理 | 验证 |
+| --- | --- | --- | --- | --- |
+| astra-R7-01 | P1 | 合并前核对跳过了 R 自己的后续记录：核对途中 R 被 Re-run，列表里已经看得到新的执行，还是会认 R 第 1 次写的通过；按“最近一次”读 job，可能和读到的运行不是同一次执行 | 按工作流编号认 R，`path` 只认三种写法；R 的 job 读 `attempts/1/jobs`，别的运行按列表里那一次执行读，job 里带着的 `run_attempt` 对不上是读失败；列表里要正好有一个 R，还是第 1 次执行、成功，执行次数变大“有人用了 Re-run”，没有或者不止一个是读失败；`external_id` 加 `attempt`，写结果的要是 R 的第 1 次执行，或者列表里那一次执行的 F；读完再复核一次 R 和写结果的运行（LLD 7.5、7.7 第 3、5 步，API 第 5 节）。AC-15、ADR 0026、HLD、spec 同步 | M-1、M-7、M-15、M-17、M-19、M-33 到 M-38 |
+| astra-R7-02 | P2 | `GITHUB_TOKEN` 的 REST 用完了，写前没法看 `main` 的版本，却还要照常写“没算到” | 三份额度分开：GraphQL 用完照常写“没算到”；REST 真用完了什么都不写、运行标成失败、摘要写明恢复时间，不等；gate App 用完不再写。开头先读 `GET /rate_limit`，REST 不到 10 次什么都不发。分开写“到了停止线”（留着收尾用的 200 次）和“真用完了”（LLD 7.3 第 1、6、7、8 步，API 第 2 节） | G-88a 到 G-88d、G-105b、G-121 |
+| astra-R7-03 | P2 | 等不过来的次级限流，下一次自动运行会提前重试；两个工作流共用额度；第四次碰上就直接结束 | 等 `retry-after` 和 60、120、240、480 秒的退避里长的那个，第四次等完才结束；两个工作流的 job 都放宽到 120 分钟；等不过来的等到只剩 5 分钟，摘要请 Owner 停用两个工作流；写明共用的额度，次级限流当成共用；次级和主要一起来的先等次级。不存跨运行的标记（见上），把“限流期间一个请求都不多发”写进不保证的一条。B-39 只说碰不到每分钟 2,000 点那一项（LLD 7.3 第 8 步、7.6、4.2，API 第 2、3 节） | G-105a 到 G-107、G-122、B-35c、B-39、B-41 |
+| astra-R7-04 | P2 | R 一定先算完要合的 PR 的保证没扣共同读取；gate App 没算分页和一个提交上的几个结果 | 一个 PR 自己最多 118 次，共同读取另列；保证改成按算到它的时候的实际额度说，举了开头剩 320 次时写成“没算到”的例子，开头要多少只给估算；gate App 的停止线按记录里每个提交上的结果数算，开头要“head 数的三倍加 50”，列到一半不够就什么都不写（LLD 7.3 第 6 步、7.6，AC-15，ADR 0026） | G-82、G-95、G-117 到 G-120 |
+| astra-R7-05 | P2 | 同一次运行里刚新建过的 SHA 再写时记录没更新，会再新建一个；新建没收到回应时只看 `run` 认不准 | 同 neon-R7-1；新建没收到回应，多出来的检查整串 `external_id`、结论和标题都对上才认，认不出就不再写这个 head；第 7 步 head 上有通过或者别的 PR 的结果，全部改成这个 PR 的“没算到”，不留通过（LLD 7.3 第 4、5、7 步，API 第 2 节） | G-93、G-112 到 G-116 |
+| astra-R7-06 | P2 | 机器人账号一直读不到时，`bot_id` 填不上，E-1、E-5 又要靠它，首次登记没有路可走 | 新增 LLD 9.0：在不合并、不导入临时规则集的 P0 上，每个缺 `bot_id` 的角色提交一条只用来登记的 Review，录下 REST 和 GraphQL 的作者字段，经高风险的登记单填进角色表，再跑 `--scope ids`；各角色的记录登记以后另录，9.0 的不算；登记以前 AC-4 待验收，不拿别的编号顶（LLD 第 1、3、8 节、9.0、9.5，AC-4，ADR 0024，HLD） | S-28、S-29、E-1、E-2、E-5、E-21 |
+| astra-R7-07 | P2 | C-1a 照着跑会先 fetch、checkout，把被核对的工作区改掉；C-6 的反面测试会碰真实凭据 | 可信副本固定放在 `~/.cache/large-lunch-model/main-copy`；建副本、更新、启动前核对分开写，更新前先确认路径、顶层目录和 `.git` 都在这个路径上，启动前核对只读；每条命令都要以 0 退出。C-1a 改成路径不对就在第一行停下，C-6 不拿 Owner 的令牌，云端不启动脚本做反面测试（LLD 第 5 节，HLD，CONTRIBUTING，ADR 0024、0026） | C-1a、C-1c、C-2、C-6、C-7 |
+| astra-R7-08 | P2 | E-19 临时改了仓库的合并设置，中途停下时没有改回来这一步 | E-19 不改设置，只看合并框预填的内容，再演练合并的人自己加关闭关键字、点合并以前删掉；9.5 加第 8 步，收尾时从可信副本跑 `--scope rules`，要以 0 退出（LLD 9.5，ADR 0025） | E-19、S-5 |
+| astra-R7-09 | P3 | 运行的 `path` 和列表截断的回应形状要实测 | relay 的 `if` 也认 `path` 后面接 `@` 和 ref 的写法；E-16、E-17 在运行详情和列表里各录一次 `path`、`workflow_id`、`head_branch`、`head_sha`、`event`、`run_attempt`，再录 job 有没有 `run_attempt`、relay 运行的 `path` 和 Re-run 前后两次执行的 job；1,000 个运行在探针上造不出来，到了 1,000 个就不合并，只做单元测试（LLD 7.1、7.7、9.4） | M-29、E-16、E-17 |
+| astra-R7-10 | P3 | 流程文档把没得到“可以合并”都写成重新手动运行；ADR 0026 的状态摘要说得太宽；几处文字和人工合并的演练 | 流程文档、`CONTRIBUTING.md`、HLD、spec、AC-15、ADR 0026 都改成按 LLD 7.7 第 5 步分情况处理：“等一下”的再跑脚本，要重新手动运行的第一次也算、一共最多三次，别的交给 Owner；ADR 0026 的状态改成没算到的 PR 都按规则写好了时分批的运行也算成功，要合的 PR 仍要完整算出通过；“由审阅位检查查”改成“核对”；CHANGELOG 第六轮一条改了机器人编号记录的说法；E-19 加上合并的人自己加关闭关键字的演练；`运行没成功就不合并`、`没得到“可以合并”的重新手动运行` 登记为旧说法 | D-11、D-12、E-19，脚本 |
+
+## 第八轮复查
+
+改完送两位第八轮复查，结论另存在 `docs/04-reviews/` 下，记在本节。

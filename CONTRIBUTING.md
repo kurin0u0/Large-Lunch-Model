@@ -77,11 +77,11 @@ flowchart LR
 - 按 [PR 模板](.github/pull_request_template.md)写清：关联的单、改了什么、怎么测的（命令和结果）、风险等级、高危操作、功能开关、更新了哪些节点文档。
 - 审阅方用自己角色的 GitHub App 提交 Review（[ADR 0024](docs/adr/0024-role-github-apps-and-native-review-opus.md)）：事件选 Approve 或 Request changes，正文第一行是 `审阅结论：批准` 或 `审阅结论：需修改（CR）`，和事件一致，末尾署名角色、后缀和审阅位。提交脚本和私钥的放法见[节点 LLD](docs/github-native-workflow/lld-opus.md)。
 - 审阅方开始审阅时记下 PR 当前 head 的完整 SHA，Review 绑定这个提交；PR 已经有了新提交，就对新的 head 重审。
-- 关闭派活单只在 PR 正文里写 `Closes #<派活单号>`，PR 标题、commit 信息和合并提交信息里都不写 Closes、Fixes 这类关闭关键字：那样合并时会关掉 PR 没关联的单。PR 标题和 commit 信息由审阅位检查查，写了直接判不过（[节点 LLD 7.4](docs/github-native-workflow/lld-opus.md#74-判断步骤)）；PR 标题还会被预填成合并提交的正文。
+- 关闭派活单只在 PR 正文里写 `Closes #<派活单号>`，PR 标题、commit 信息和合并提交信息里都不写 Closes、Fixes 这类关闭关键字：那样合并时会关掉 PR 没关联的单。PR 标题和 commit 信息由审阅位检查核对，写了直接判不过（[节点 LLD 7.4](docs/github-native-workflow/lld-opus.md#74-判断步骤)）；PR 标题还会被预填成合并提交的正文。
 - 过渡期：规则集第二步生效之前（两种情况见[节点 LLD 第 10 节](docs/github-native-workflow/lld-opus.md#10-切换与回退)），照旧写成同样格式的 PR 评论也算。
 
 ### 合并方式
-- 由**作者**在审阅方都批准、CI 全绿后合并；规则集第二步生效后，还要按[节点 LLD 7.7](docs/github-native-workflow/lld-opus.md#77-合并前核对)对 `main` 手动运行一次 `review-gate`，跑完从可信副本（只用来跑这类脚本的干净 `main` clone，启动前用 `git` 核对）跑只读的 `tools/github/merge_check.py` 核对，输出“可以合并”才合，运行没成功就不合并。一律用 **Create a merge commit**，合并提交标题以执行合并者的后缀结尾，例如 `merge: integrate dish filter (#42)-opus`；标题和正文都不写关闭关键字，合并以后看一眼关掉的只有 PR 关联的单，关错了就重开。规则集只允许 merge commit，不再 squash：PR 里有别的角色的提交（比如契约单合入了三份方案原稿，或 DeepSeek 接手写过）时，squash 会抹掉原作者的提交。
+- 由**作者**在审阅方都批准、CI 全绿后合并；规则集第二步生效后，还要按[节点 LLD 7.7](docs/github-native-workflow/lld-opus.md#77-合并前核对)对 `main` 手动运行一次 `review-gate`，跑完从可信副本（只用来跑这类脚本的干净 `main` clone，启动前用 `git` 核对）跑只读的 `tools/github/merge_check.py` 核对，输出“可以合并”才合，别的结论按节点 LLD 7.7 第 5 步分情况处理。一律用 **Create a merge commit**，合并提交标题以执行合并者的后缀结尾，例如 `merge: integrate dish filter (#42)-opus`；标题和正文都不写关闭关键字，合并以后看一眼关掉的只有 PR 关联的单，关错了就重开。规则集只允许 merge commit，不再 squash：PR 里有别的角色的提交（比如契约单合入了三份方案原稿，或 DeepSeek 接手写过）时，squash 会抹掉原作者的提交。
 - **严禁对 `main` 执行 `git push --force`**，避免破坏 PR 关联记录与其他协作者/Agent 的本地基线。
 
 ---
@@ -127,7 +127,7 @@ flowchart LR
    - 看板：Owner 账号下的 GitHub Projects，六列，派活单随 PR 的状态自动移动；建法、自动化和同步用的令牌见[节点 LLD 第 4 节](docs/github-native-workflow/lld-opus.md#4-看板)。同步用的令牌存在只允许 `main` 的环境 `board-sync` 里，不放成仓库级的 secret。
 5. **角色 App（[ADR 0024](docs/adr/0024-role-github-apps-and-native-review-opus.md)）**
    - 每个角色一个 GitHub App：`large-lunch-opus`、`large-lunch-neon`、`large-lunch-astra`，Grok、DeepSeek 登记时再建。只装在本仓库，不开 Webhook；权限只有 Pull requests 读写、Contents 只读和 Metadata，不要 Issues。Contents 要不要改成读写，按探针的结果定（[节点 LLD 9.1](docs/github-native-workflow/lld-opus.md#9-实测-app-的批准算不算数)）。
-   - 私钥只放在 Owner 的 Mac 上，不进仓库、聊天和云端；提交 Review、合并前核对和用到真实凭据的设置比对，都只从可信副本运行（启动前按[节点 LLD 第 5 节](docs/github-native-workflow/lld-opus.md#5-提交-review-的脚本)用 `git` 核对）。
+   - 私钥只放在 Owner 的 Mac 上，不进仓库、聊天和云端；提交 Review、合并前核对和用到真实凭据的设置比对，都只从可信副本运行（固定放在 `~/.cache/large-lunch-model/main-copy` 的单独 clone，启动前按[节点 LLD 第 5 节](docs/github-native-workflow/lld-opus.md#5-提交-review-的脚本)用 `git` 核对）。
    - 另有一个 `large-lunch-gate`，只给审阅位检查报告结果，权限只有 Checks 和 Commit statuses 写（后者是规则集选来源的前提）。它的私钥只存在只允许 `main` 的环境 `review-gate` 里（[ADR 0026](docs/adr/0026-credentials-only-in-reviewed-main-opus.md)）。建法见[节点 LLD 第 2 节](docs/github-native-workflow/lld-opus.md#2-app-和环境owner-在网页上做)。
 
 ---

@@ -167,6 +167,10 @@ RETIRED_PHRASES = [
     # bound of three and by naming the trusted copy (node LLD 5 and 7.7).
     "重来三次",
     "只从干净的 `main` 副本运行",
+    # Replaced on 2026-12-28 (round eight) by pointing to the cases of node LLD 7.7
+    # step 5: wait and rerun the script, rerun the workflow, or hand over to the Owner.
+    "运行没成功就不合并",
+    "没得到“可以合并”的重新手动运行",
 ]
 
 PR_TEMPLATE = ".github/pull_request_template.md"
