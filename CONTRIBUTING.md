@@ -113,7 +113,7 @@ flowchart LR
    - 勾选：**Automatically delete head branches**
    - 它只删远端的 PR 分支。本地分支、没开 PR 的方案草案分支仍要手动删。
 2. **保护 `main` 分支（规则集“main 保护”，[ADR 0025](docs/adr/0025-rulesets-board-and-milestones-opus.md)）**
-   - 配置在 [`.github/rulesets/main.json`](docs/github-native-workflow/lld-opus.md#6-规则集配置)，由 Owner 第一次在网页上导入：`Settings → Rules → Rulesets → New ruleset → Import a ruleset`。云端的 Agent 会话写不了规则集。改完跑 `tools/github/check_settings.py` 比对。
+   - 配置在 [`.github/rulesets/main.json`](docs/github-native-workflow/lld-opus.md#6-规则集配置)，由 Owner 第一次在网页上导入：`Settings → Rules → Rulesets → New ruleset → Import a ruleset`。云端的 Agent 会话写不了规则集。改完从可信副本跑 `tools/github/check_settings.py` 比对（用到真实凭据的比对都这样，见[节点 LLD 第 8 节](docs/github-native-workflow/lld-opus.md#8-设置比对脚本)）。
    - 第一步：**Restrict deletions**、**Block force pushes**、**Require a pull request before merging**（暂不要求批准，Allowed merge methods 只留 Merge）、**Require status checks to pass**（`repo-hygiene`、`enrichment-unit-tests`、`mysql-migrations`、`ai-service`、`business-api-verify`、`web`）。
    - 第二步，在网页上编辑同一个规则集，不删、不重新导入。先用探针测出 App 的批准算不算数：算数（情况 A）就要求 1 个批准、有新提交时旧批准作废；不算数（情况 B）批准数留 0，由审阅位检查核对。两种情况都要求 Review 对话都解决，必过检查加上 `review-gate`，来源选 `large-lunch-gate`（[节点 LLD 第 6 节](docs/github-native-workflow/lld-opus.md#6-规则集配置)）。来源里选不到 `large-lunch-gate` 就不上第二步，不改成“任何来源”。
    - 不设绕过名单。第二步出问题时先把第二步加的几项改回第一步；只有紧急情况才把规则集改成 Disabled，事后改回 Active、跑比对脚本，在 `CHANGELOG.md` 记一条。
@@ -127,7 +127,7 @@ flowchart LR
    - 看板：Owner 账号下的 GitHub Projects，六列，派活单随 PR 的状态自动移动；建法、自动化和同步用的令牌见[节点 LLD 第 4 节](docs/github-native-workflow/lld-opus.md#4-看板)。同步用的令牌存在只允许 `main` 的环境 `board-sync` 里，不放成仓库级的 secret。
 5. **角色 App（[ADR 0024](docs/adr/0024-role-github-apps-and-native-review-opus.md)）**
    - 每个角色一个 GitHub App：`large-lunch-opus`、`large-lunch-neon`、`large-lunch-astra`，Grok、DeepSeek 登记时再建。只装在本仓库，不开 Webhook；权限只有 Pull requests 读写、Contents 只读和 Metadata，不要 Issues。Contents 要不要改成读写，按探针的结果定（[节点 LLD 9.1](docs/github-native-workflow/lld-opus.md#9-实测-app-的批准算不算数)）。
-   - 私钥只放在 Owner 的 Mac 上，不进仓库、聊天和云端；提交 Review 的脚本只从干净的 `main` 副本运行。
+   - 私钥只放在 Owner 的 Mac 上，不进仓库、聊天和云端；提交 Review、合并前核对和用到真实凭据的设置比对，都只从可信副本运行（启动前按[节点 LLD 第 5 节](docs/github-native-workflow/lld-opus.md#5-提交-review-的脚本)用 `git` 核对）。
    - 另有一个 `large-lunch-gate`，只给审阅位检查报告结果，权限只有 Checks 和 Commit statuses 写（后者是规则集选来源的前提）。它的私钥只存在只允许 `main` 的环境 `review-gate` 里（[ADR 0026](docs/adr/0026-credentials-only-in-reviewed-main-opus.md)）。建法见[节点 LLD 第 2 节](docs/github-native-workflow/lld-opus.md#2-app-和环境owner-在网页上做)。
 
 ---

@@ -1,6 +1,6 @@
 # ADR 0024 · 每个角色一个 GitHub App，审阅改用原生 Review
 
-**状态** 已采纳（2026-12-25，Opus；Owner 在决定卡上选定；2026-12-27 按 PR #13 第三轮复查补上按编号认身份）。部分取代 [ADR 0021](0021-role-lanes-and-author-merge-opus.md) 里“审阅结论写成固定格式的 PR 评论”这一条。
+**状态** 已采纳（2026-12-25，Opus；Owner 在决定卡上选定；2026-12-27 按 PR #13 第三轮复查补上按编号认身份；2026-12-28 按第六轮复查改成从可信副本运行，每个角色的编号都要有自己的 Review 记录）。部分取代 [ADR 0021](0021-role-lanes-and-author-merge-opus.md) 里“审阅结论写成固定格式的 PR 评论”这一条。
 
 **背景** 所有 PR 都由 Owner 的 GitHub 账号开，GitHub 不让作者批准自己的 PR，所以审阅结论只能写成第一行固定格式的评论（ADR 0021）。GitHub 本身不知道谁批准了，`main` 也就没法要求“有人批准才能合”。Owner 希望流程更多用 GitHub 自带的功能承载，像大厂一样在 PR 上写 Review、点 Approve。
 
@@ -15,7 +15,7 @@
 - 先建 `large-lunch-opus`、`large-lunch-neon`、`large-lunch-astra`，Grok、DeepSeek 登记时再建；还没登记的角色没有审阅身份，选审阅位时跳过。App 不公开，只装在本仓库，不开 Webhook。权限：Pull requests 读写、Contents 只读、Metadata 只读，不要 Issues。GitHub 的必需审阅只算有写权限的审阅者，Contents 只读时批准算不算数要实测：探针先测只读，不算再测读写，按决策表定三个 App 的权限（[LLD 第 9 节](../github-native-workflow/lld-opus.md#9-实测-app-的批准算不算数)）。
 - 审阅方用自己角色的 App 提交 Review。事件选 Approve 或 Request changes，正文第一行照旧写 `审阅结论：批准` 或 `审阅结论：需修改（CR）`，和事件一致；末尾照旧署名角色、后缀和审阅位。逐行意见写成行内评论。
 - 每条 Review 绑定审阅方审过的那个提交：审阅方开始时记下完整的 head SHA，提交时作为 `--expected-head` 传给脚本；PR 的 head 已经变了，脚本就拒绝，要求对新的 head 重审。
-- 私钥只放在 Owner 的 Mac 上（`~/.config/large-lunch-model/github-apps/`，目录 700、文件 600），不进仓库、聊天和云端。提交 Review 用 `tools/github/submit_review.py`，只从和 `origin/main` 一致、没有任何改动的副本运行，现签现换令牌。提交用的令牌限定本仓库、只带 Pull requests 写权限，任何时候都不带 Contents 写，不落盘；核对安装范围另用一个不限定仓库、只读 Metadata 的令牌。
+- 私钥只放在 Owner 的 Mac 上（`~/.config/large-lunch-model/github-apps/`，目录 700、文件 600），不进仓库、聊天和云端。提交 Review 用 `tools/github/submit_review.py`，只从可信副本运行（只用来跑这类脚本的干净 clone，启动前按节点 [LLD 第 5 节](../github-native-workflow/lld-opus.md#5-提交-review-的脚本)用 `git` 核对它等于 GitHub 上的 `main`），现签现换令牌。提交用的令牌限定本仓库、只带 Pull requests 写权限，任何时候都不带 Contents 写，不落盘；核对安装范围另用一个不限定仓库、只读 Metadata 的令牌。
 - 云端的 Claude 会话带不了 App 令牌，Claude 的 Review 由 Owner 本机上的 Claude 提交。
 - 角色、后缀和 App 的对应关系写在 `.github/review-roles.yml`，连同 App ID、机器人账号的编号和 Owner 的账号编号（[LLD 第 3 节](../github-native-workflow/lld-opus.md#3-角色表)）。认 Review 的作者按账号类型和编号：REST 里机器人账号的 `login` 带 `[bot]`，GraphQL 里不带，有人注册一个同名的普通账号，名字就对得上；所以名字对上、编号对不上的不算。
 - 作者身份暂时不变，PR 仍由 Owner 账号开；写过代码的角色按提交标题的 `-模型名` 后缀认。

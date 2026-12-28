@@ -143,7 +143,7 @@ Agent 挪不动看板上的卡：个人账号下的看板只认个人访问令�
 - **只跑 `main` 上审过的代码**（[ADR 0026](../adr/0026-credentials-only-in-reviewed-main-opus.md)）：`board-sync.yml` 运行在 `main` 上，不 checkout PR 的代码，不下载、不读取 relay 的任何产物。
 - **每次都全量核对**：不从事件里认要挪哪张卡。不管被什么触发，每次运行都按 GitHub 上现在的状态，算出每张卡该在哪一列，和看板上的实际列比，只改不一样的。事件晚到、重复或者丢了都不要紧，下一次运行会改对。
   - 触发：relay 的 `workflow_run`（第 7 节）；`issues` 的 opened、edited、labeled、unlabeled、milestoned、demilestoned、closed、reopened（这类事件本来就跑 `main` 上的工作流）；每天一次的 `schedule`；手动的 `workflow_dispatch`。
-  - 只有一个 job，在 job 上设 `concurrency`，固定一组 `board-sync`，`cancel-in-progress: false`：本工作流同时只跑一次，后来的排队；排队的只留最新一个，它开始时重新读全部状态，被顶掉的那次不会漏掉什么。组名在整个仓库里通用，别的工作流用同样的组名会顶掉排队中的同步（7.6）；同步不挡合并，晚了由下一次补上。
+  - 只有一个 job，最多跑 60 分钟（`timeout-minutes: 60`），在 job 上设 `concurrency`，固定一组 `board-sync`，`cancel-in-progress: false`：本工作流同时只跑一次，后来的排队；排队的只留最新一个，它开始时重新读全部状态，被顶掉的那次不会漏掉什么。组名在整个仓库里通用，别的工作流用同样的组名会顶掉排队中的同步（7.6）；同步不挡合并，晚了由下一次补上。
   - job 的 `if` 跳过 `workflow_run.path` 不是 `.github/workflows/pr-events-relay.yml`、或者 `workflow_run.head_repository` 不是本仓库的运行：fork 来的 PR 改得了 relay，不能让它反复触发同步。`issues` 事件里的单不是自己人开的，也跳过：公开仓库里谁都能开单、改自己的单。relay 不转任何数据，这一步只为省运行次数，不是安全边界。
 - **读写分开**：读 PR、Review 和 Issue 用 `GITHUB_TOKEN`，权限只给 `contents: read`、`pull-requests: read`、`issues: read`；只有读写看板才用 `PROJECT_TOKEN`。
 - **只认自己人**：
@@ -168,8 +168,8 @@ Agent 挪不动看板上的卡：个人账号下的看板只认个人访问令�
 - 卡还不在看板上就先加进去，加入是幂等的。没有类型标签的 Issue 不加，在摘要里提示。
 - 不是自己人开的 Issue 不加；已经在看板上的（过渡期 Auto-add 加进来的），不挪、不删，在摘要里列出来，由 Owner 删。
 - **读全一张单**：第一个查询里某张单关联的 PR 超过 20 个、某个 PR 的 Review 超过 100 条，或者标签超过 50 个，就为这张单单独接着翻页读完（API 第 3 节），不是跳过了事：接着读到的 PR 带着各自最近的 100 条 Review，还有更早的再往前翻；标签从第一个查询给的 `endCursor` 往后读。翻完还读不全（GraphQL 报错、额度不够），这张单不挪，在摘要里列出来，Owner 可以先手动拖到对应的列。
-- **额度**：读 Issue 用 `GITHUB_TOKEN` 的 GraphQL 额度（每个仓库每小时 1,000 点，和审阅位检查共用），读写看板用 `PROJECT_TOKEN` 的（个人令牌每小时 5,000 点）。第一个查询一页约 11 点。`GITHUB_TOKEN` 的 GraphQL 剩下不到 200 点，或者 `PROJECT_TOKEN` 的额度不够，就停在当前这一页：已经算出来的照改，剩下的在摘要里列出，这次运行标成失败；留下的 200 点给审阅位检查。不保存进度，下一次运行照样从头全量核对。限流和读失败怎么认，和审阅位检查用同一张表（[API 第 2 节](api-opus.md)）。
-- **容量前提**：打开着的 Issue 不超过 2,000 张，看板上的卡不超过 5,000 张。这时一次全量核对，`GITHUB_TOKEN` 约 440 点（40 页），在 1,000 点里留出审阅位检查的 200 点以后还有余量；`PROJECT_TOKEN` 读看板约 50 点，改卡另算，远在 5,000 点以内。所以额度恢复以后的一次运行做得完。超出前提，或者连着两次运行都因为额度停下，摘要提示 Owner 处理（关掉不用的 Issue，或者先手动拖卡），这时不保证没挪的卡会自动补上。本仓库现在打开着的 Issue 不到 20 张。
+- **额度**：读 Issue 用 `GITHUB_TOKEN` 的 GraphQL 额度（每个仓库每小时 1,000 点，和审阅位检查共用），读写看板用 `PROJECT_TOKEN` 的（个人令牌每小时 5,000 点）。每个查询都带上 `rateLimit { cost remaining resetAt }`（[API 第 3 节](api-opus.md)），按回应里实际剩下的点数、同一种查询上一次实际花的点数定停不停，不靠事先的估算：`GITHUB_TOKEN` 剩下的减去 200 不够下一个查询，就不再读，已经读全的单照改；`PROJECT_TOKEN` 剩下的减去 100 不够下一个查询或者下一次改卡，就不再读看板、不再改卡。停下来的，没读到、没改的在摘要里列出，这次运行标成失败；`GITHUB_TOKEN` 留下的 200 点给审阅位检查。改卡（加卡、改列各是一次 mutation）一次只发一个，前一个回来以后至少隔 1 秒再发下一个，不并发，这是 GitHub 对 mutation 的建议。不保存进度，下一次运行照样从头全量核对。限流和读失败怎么认，和审阅位检查用同一张表（[API 第 2 节](api-opus.md)）；碰上次级限流，照 7.3 第 8 步先停下所有请求，还没发的改卡也不发，等过了再接着来，等不过来就结束、标成失败。
+- **规模**：第一个查询一页约 11 点，接着读的查询和读看板每次约 1 点，改卡每次至少 1 点；次级限流另按每次改卡 5 点算，每分钟最多 2,000 点，隔 1 秒发一个，一分钟最多 60 次、300 点，碰不到。读完第一页就知道打开着的 Issue 一共有几张（`totalCount`）：按第一页实际花的点数估一遍整轮要多少，超出剩下能用的，摘要开头先写明“这次核对不完”，照样从头核对，到停下为止。不承诺多大规模都能一次做完：每次都从头读，一次读不完的，排在后面的单可能一直轮不到。每次因为额度停下，摘要都写明：这次改了哪些卡，Issue 读到第几页（一共几页）停下、后面的这次没核对，看板读到哪里，额度什么时候恢复。脚本不保存状态，自己不认“连着几次”：Actions 页上连着几次都是这样失败的，由 Owner 处理，关掉不用的 Issue，或者先手动把卡拖到对应的列。本仓库现在打开着的 Issue 不到 20 张，一次全量核对读一页就够。
 - 同步失败只在任务里报错，不挡合并：`board-sync` 不是必过检查。
 - 看板编号、Status 字段名和六个列名从 `main` 上的 `.github/board.yml` 读，列名在看板上找不到就报错、不改任何卡。
 - 同步上线前，看板只自动处理新开、关闭和重开，中间几列由 Owner 在网页上拖，或者暂时以 Issue 和 PR 的状态为准。
@@ -177,12 +177,14 @@ Agent 挪不动看板上的卡：个人账号下的看板只认个人访问令�
 ## 5. 提交 Review 的脚本
 
 ```text
-python3 tools/github/submit_review.py --role <后缀> --pr <号> --expected-head <审阅时的完整 SHA> --body-file <文件> [--comments-file <文件>] [--dry-run]
-python3 tools/github/submit_review.py --role <后缀> --check
+python3 -B -E -s -S "$copy/tools/github/submit_review.py" --role <后缀> --pr <号> --expected-head <审阅时的完整 SHA> --body-file <文件> [--comments-file <文件>] [--dry-run]
+python3 -B -E -s -S "$copy/tools/github/submit_review.py" --role <后缀> --check
 ```
 
+`$copy` 是下面说的可信副本，每次启动前先照那几行核对它。
+
 - 只用标准库，加系统的 `openssl` 签名。有 `/opt/homebrew/bin/openssl` 时优先用它，否则用 PATH 里的。
-- **只从可信副本运行**（7.7 的 `merge_check.py` 也一样）：可信副本是一个只用来跑这两个脚本的单独 clone，比如 `~/.cache/large-lunch-model/main-copy`，不在里面切分支、改文件，不和干活的工作区混用。每次启动前，先用系统的 `git` 核对，不靠要启动的脚本自己查：PR 改过的脚本，可能连自查也改了。
+- **只从可信副本运行**（7.7 的 `merge_check.py`、第 8 节用到真实凭据的 `check_settings.py` 也一样）：可信副本是一个只用来跑这三个脚本的单独 clone，比如 `~/.cache/large-lunch-model/main-copy`，不在里面切分支、改文件，不和干活的工作区混用。每次启动前，先用系统的 `git` 核对，不靠要启动的脚本自己查：PR 改过的脚本，可能连自查也改了。
 
   ```sh
   copy=~/.cache/large-lunch-model/main-copy   # 第一次用 git clone https://github.com/kurin0u0/Large-Lunch-Model.git 建
@@ -193,7 +195,7 @@ python3 tools/github/submit_review.py --role <后缀> --check
   git ls-remote https://github.com/kurin0u0/Large-Lunch-Model.git refs/heads/main   # 第一列必须等于上一行
   ```
 
-  都满足才启动，用 `python3 -B -E -s "$copy/tools/github/<脚本>.py" …`：`-B` 不写 `.pyc`，`-E` 不读 `PYTHONPATH` 这类环境变量，`-s` 不加用户目录里的包，所以导入的只有标准库和副本里的模块。`status` 有输出（改了的、未跟踪的、被忽略的文件，比如 `__pycache__`），删掉副本重新 clone；两个提交对不上，重新跑这几行。不用正在审阅的 PR 分支里的脚本去碰私钥。
+  都满足才启动，用 `python3 -B -E -s -S "$copy/tools/github/<脚本>.py" …`：`-B` 不写 `.pyc`，`-E` 不读 `PYTHONPATH` 这类环境变量，`-s` 不加用户目录里的包，`-S` 不加载 `site`，也就不读 site-packages 和里面的 `.pth`。前提是 `python3` 本身可信：用系统自带的或者 Owner 自己装的，不用 PR 工作区里的虚拟环境，解释器和它的标准库没被改过。这样导入的只有标准库和副本里的模块。脚本只用标准库，`-S` 下照样能跑；HTTPS 在 `-S` 下也要照常验证证书，Owner 的 Mac 和云端会话各实测一次（TDD C-5）。`status` 有输出（改了的、未跟踪的、被忽略的文件，比如 `__pycache__`），删掉副本重新 clone；两个提交对不上，重新跑这几行。不用正在审阅的 PR 分支里的脚本去碰私钥。
 - 脚本启动后自己再查一遍，只是兜底：先 `git fetch origin main`，再确认 `git rev-parse HEAD` 和 `git rev-parse origin/main` 是同一个提交（落后于 `origin/main` 也不行），`git status --porcelain --untracked-files=all --ignored` 没有任何输出。不满足就拒绝。
 - 读 `~/.config/large-lunch-model/github-apps/<后缀>.pem` 和 `<后缀>.json`。目录权限宽于 700 或文件宽于 600 时拒绝运行。
 - 事件由正文第一行决定：`审阅结论：批准` 对应 APPROVE，`审阅结论：需修改（CR）` 对应 REQUEST_CHANGES，别的第一行一律拒绝。最后一个非空行要以 `— ` 开头，并带 `（-<后缀>）`。
@@ -282,13 +284,15 @@ python3 tools/github/submit_review.py --role <后缀> --check
 | 候选原稿提交改动的文件：路径、`status`、blob SHA（只在契约单上读，最多三条，每条只读第一页） | `GET /repos/{repo}/commits/{sha}` |
 | 角色表和检查程序 | 本次运行的 `main` 提交（`GITHUB_SHA`），一次运行内不变 |
 | `main` 现在的提交：本次运行是不是最新的一版 | `GET /repos/{repo}/branches/main` |
+| 本次运行建的时间：排了多久的队 | `GET /repos/{repo}/actions/runs/{GITHUB_RUN_ID}` |
 
 ### 7.3 每次运行怎么算
 
 不管被什么触发，每次运行都按现在的状态，把本仓库所有打开着的 PR 算一遍，不从事件里认是哪个 PR。事件晚到、重复或者丢了，下一次运行都会算对。
 
-1. **开头核对**，先看版本，再看 gate App：
+1. **开头核对**，先看版本，再看排了多久的队，最后看 gate App：
    - **版本**：读 `main` 现在的提交，要等于本次运行的 `GITHUB_SHA`。不等说明 `main` 已经有了更新的一版（这是一次排队排久了的旧运行）：这次运行不写任何结果，标成失败，摘要写明“`main` 已更新，由新版本的运行重算”。PR 合进 `main` 时，关闭事件会经 relay 触发新的运行。这个请求的回应的 `Date` 头记作本次运行的开始时间（第 7 步用）。
+   - **排了多久的队**：读本次运行（`GET /repos/{repo}/actions/runs/{GITHUB_RUN_ID}`，`GITHUB_TOKEN` 要有 `actions: read`）。从它的 `created_at` 到这个回应的 `Date` 超过 6 小时，这次运行不写任何结果，标成失败，摘要写明“排队超过 6 小时，不写结果”；读不到也这样。看 `created_at`，不看 `run_started_at`：Re-run 时 `created_at` 要是不变，很久以前的运行被 Re-run 也什么都不写；要是变了，它就落在合并前核对列的窗口里，按 Re-run 拦下（7.7 第 3 步）。实际是哪一种，E-17 录下来。这一条让合并前核对只用看 R 建之前 6 小时以来建的运行：更早建的运行就算现在才开始跑，也写不出结果。
    - **gate App**：用 JWT 读 `GET /app`，`id` 要等于角色表的 `gate_app.app_id`，也等于环境变量 `GATE_APP_ID`；读它的安装：只有一个、`selected`、权限正好是 Checks 写、Commit statuses 写和 Metadata 只读；再用不限定仓库的 Metadata 只读令牌读安装能访问的仓库，只有本仓库。有一项不对，把所有打开着的 PR 判为不过（`state=error`），摘要写明原因，运行标成失败。安装少了 Checks 写时连不过也写不了，原来的结果都留着（7.6）。
 2. **列出 PR**：逐页读打开着的 PR，按 head SHA 分组；再按更新时间倒序读关闭了的 PR，读到更新时间早于 7 天前为止。打开着的 PR 列不全（某一页报错），这次运行**不完整**：不写任何结果，运行标成失败，摘要写明。关闭了的 PR 列不全，照常算打开着的，第 3 步的作废这次做不全，运行标成失败，下一次补上。
 3. **先处理不用细算的**：
@@ -296,9 +300,9 @@ python3 tools/github/submit_review.py --role <后缀> --check
    - fork 来的 PR 不细算。它的 head 上如果有本 App 写的通过（这个提交以前是别的 PR 的 head），改成不过（`state=void`）；没有结果就不写，规则集照样挡住。
    - 第 2 步读到的关闭了的 PR 里，没有合进 `main` 的（包括合进别的分支的），它的 head 不是任何打开着的 PR 的 head，上面却还有本 App 写的通过：改成不过（`state=void`），写明“PR #n 已关闭，这个结果作废”。合进 `main` 的不用管：它的 head 已经在 `main` 里，以它为 head 合到 `main` 的 PR 没有可合的提交。
    - 读这些 head 上已有的结果时报错，不当成“没有结果”：作废这次做不全，运行标成失败。
-4. **排序**：其余本仓库分支开的 PR 都要细算。先用写结果的令牌列出每个 head 上本 App 现有的 `review-gate`（`filter=all`，用 gate App 的额度），再按这个顺序算：
+4. **排序**：其余本仓库分支开的 PR 都要细算。先用写结果的令牌列出每个 head 上本 App 现有的 `review-gate`：先列这个提交上 gate App 的 check suite，再列每个 suite 里的 `review-gate`（`filter=all`，[API 第 2 节](api-opus.md)），用 gate App 的额度。不用按提交直接列检查结果的接口：一个提交上的 check suite 超过 1,000 个时，它只看最近的 1,000 个，gate App 的 suite 建得早，可能被挤出去。列成功的按 head SHA 记下来，后面写结果都查这份记录（第 5 步）。再按这个顺序算：
    1. 手动运行时填的 `pr`：要是打开着的、本仓库分支开的 PR 才算数，不是就忽略，摘要里提示。
-   2. 其余的按等了多久排，等得久的先算。head 上有给这个 PR 和它现在的目标分支写的结果（`external_id` 里的 `pr`、`base` 都对得上，7.5，带不带 `state` 都算）的，按结果里的 `read` 从早到晚；没有这样的结果的（没有结果、结果是别的 PR 或别的目标分支的、列现有结果时报错的），排在它们后面。`read` 一样的、都没有这样的结果的，按 PR 编号从小到大。
+   2. 其余的按等了多久排，等得久的先算。head 上有给这个 PR 和它现在的目标分支写的结果（`external_id` 里的 `pr`、`base` 都对得上，7.5，带不带 `state` 都算）的，按结果里的 `read` 从早到晚（这样的结果有几个、`read` 不一样，取最早的那个，让它早点算、早点把几个结果写成一样的）；没有这样的结果的（没有结果、结果是别的 PR 或别的目标分支的、列现有结果时报错的），排在它们后面。`read` 一样的、都没有这样的结果的，按 PR 编号从小到大。
 
    算过的 PR 写结果时 `read` 换成这次的，排到后面；没算到的由第 7 步写成“没算到”，`read` 不变，从没算过的记下这次运行的开始时间。所以排在一个 PR 前面的，只有比它等得更久的，后来开的和刚算过的都排在它后面；只要每次运行至少算一个（第 6 步），每个 PR 等的运行次数都有上限。`read` 只精确到秒，同一秒的按 PR 编号，个别 PR 可能多算一次，但不会一直轮不到。
 5. **细算一个 PR，写前复核**：按 7.2 读全部输入，按 7.4 判断。写之前，把同样的输入连同打开着的 PR 列表和 `main` 现在的提交再读一遍（候选原稿提交的文件不重读：同一个 SHA 的提交不会变）：
@@ -309,30 +313,34 @@ python3 tools/github/submit_review.py --role <后缀> --check
    - 别的输入变了：按新读到的重算，再复核一次。
    - 最多读三轮，还在变就写不过：“读的时候还在变，等下一次运行”。
    - **写之前先看版本**：每写一批结果之前都读一次 `main` 的提交，不是 `GITHUB_SHA` 就按第 1 步的“版本”处理：这一批和后面的都不写。完整判定的写前复核已经读过，不用另读；第 3 步的作废和共用、第 7 步的“没算到”、第 8 步的读失败，各在写之前读一次。写出来的结论只保证写之前最后一次读到的 `main` 还是这一版；从这次读到写完之间 `main` 变了，检查发现不了，合并前核对会因为 `main` 不是现在的而不认（7.7）。
-   - **怎么写**（第 3、5、7、8 步都一样）：用第 3、4 步列出来的现有结果。这个 head 上没有本 App 的结果，新建；有一个，更新它；有几个（以前写重复了），都更新成一样的内容，摘要写明有几个。列这个 head 时报错的，写之前重新列一次；还报错，这个 head 不写，运行标成失败。同一时间只有一个运行在跑，没有别人用 gate App 写，所以别的 head 不用每次写前都重新列。
-   - **新建以后没收到回应**（超时、连接断了、`5xx`）：重新列一次，有 `external_id` 里带着这次运行编号的，就当写好了；没有，再新建一次；还是不知道成没成，这个 head 不再写，运行标成失败。万一因此写重复了，下一次运行按上一条都更新成一样的。
+   - **怎么写**（第 3、5、7、8 步都一样）：按要写的 head SHA 查第 4 步记下的现有结果，只用这个 SHA 自己的记录，不拿别的 head 的检查编号来写。这个 head 上没有本 App 的结果，新建；有一个，更新它；有几个（以前写重复了），都更新成一样的内容，摘要写明有几个。记录里没有这个 SHA（比如重新分组以后换成了一个没列过的 head），或者列它的时候报错了，写之前先列它，列成功了记下来再写，不当成“没有结果”；还报错，这个 head 不写，运行标成失败。重新列成功、照常写好了的，这一条不让运行失败。换成的 head 同时是几个打开着的 PR 的 head，按第 3 步的“共用”写。同一时间只有一个运行在跑，没有别人用 gate App 写，所以记录里有的 head 不用每次写前都重新列。
+   - **写了以后没收到回应**（超时、连接断了、`5xx`）：GitHub 那边可能已经写好了，不当成没写，重新列这个 head。新建的：有 `external_id` 里带着这次运行编号的，就当写好了；没有，再新建一次。更新的：内容已经是这次要写的，就当写好了；还是原来的，再更新一次。重新列也报错、内容两样都不是，或者再写一次又没收到回应，这个 head 不再写，运行标成失败，摘要写明“这个提交上的结果不知道写没写成”。万一因此写重复了，下一次运行按上一条都更新成一样的。
+   - **明确被拒**（`4xx`，带着错误信息）：GitHub 没写，这一个结果没变，运行标成失败，下一次运行重试。一个 head 上有几个结果，更新到一半被拒或者不知道写没写成的，这个提交上的几个结果可能已经不一样：这个 head 不再写，运行标成失败；合并前核对不认不一样的结果（7.7 第 3 步），下一次运行再都更新成一样的。
 6. **额度**：三份额度分开看：`GITHUB_TOKEN` 的 REST（每个仓库每小时 1,000 次）和 GraphQL（每个仓库每小时 1,000 点，和看板同步共用），以及 gate App 的安装令牌（每小时至少 5,000 次，读写结果用）。运行开始时用 `GITHUB_TOKEN` 和 gate App 的令牌各读一次 `GET /rate_limit`（不占主要额度），之后看每个回应头里的 `x-ratelimit-remaining`。限流和读失败怎么认，见 [API 第 2 节](api-opus.md)的表。
    - **一个 PR 最多要多少**：每一轮读 PR 1 次；文件每 100 个 1 次，`changed_files` 超过 3,000 不读（7.4 第 2 步），所以最多 30 次；提交每 100 条 1 次，最多 3 次（超过 250 条不读）；Review 最多 3 次（超过 300 条判不过，7.4 第 3 步）。契约单上候选原稿提交每条 1 次，最多 3 条（7.4 第 1 步），只在第一轮读。复核的两轮另加 PR 列表（每 100 个 1 次）和 `main` 的提交 1 次。打开着的 PR 不超过 100 个时，三轮合计最多约 120 次 REST，GraphQL 约 3 点。这是上限，不是估计：读完 `GET /pulls/{n}` 就能按 `changed_files` 和 `commits` 算出来，Review 和候选提交按最多的算。
-   - **每次运行另要的**：打开着的 PR 列表（每 100 个 1 次）、`main` 的提交 1 次、7 天内关闭的 PR（每 100 个 1 次）；gate App 每个 head 列现有结果 1 次，每写一个结果 1 次。
-   - **停止线**：读完一个 PR 的 `GET /pulls/{n}` 以后算出它的上限。REST 剩下的减去 200 不够这个数，或者 GraphQL 剩下不到 20 点，或者 gate App 剩下不到 200 次，就不再细算这个 PR 和后面的 PR，按第 7 步处理。留下的 200 次 REST 给看板同步和别的工作流，gate App 的 200 次给第 7 步写“没算到”。开头列现有结果以前，gate App 剩下的不够“要列的 head 数加 200”，这次运行不写任何结果，标成失败。
-   - **每个 PR 都轮得到**：一个 PR 最多约 120 次，额度恢复以后 REST 有 800 次可用，所以恢复以后的那次运行至少算得完排在最前面的那个 PR；再按第 4 步的顺序，每个 PR 等的运行次数都有上限。前提是打开着的 PR 不超过 100 个，别的工作流用的 REST 不多（现在只有看板同步，它主要用 GraphQL）；超出前提时摘要提示 Owner。运行开始时 REST 剩下的连排在最前面的 PR 都不够，就不细算任何 PR，照常做第 3、7 步，运行标成失败，摘要写明额度什么时候恢复（`x-ratelimit-reset`）。
+   - **每次运行另要的**：打开着的 PR 列表（每 100 个 1 次）、`main` 的提交 1 次、本次运行 1 次、7 天内关闭的 PR（每 100 个 1 次）；gate App 每个 head 列现有结果 2 次（suite 一次、suite 里的检查一次），每写一个结果 1 次，没收到回应时重新列、再写，一个 head 最多再加 4 次。
+   - **停止线**：读完一个 PR 的 `GET /pulls/{n}` 以后算出它的上限。REST 剩下的减去 200 不够这个数，或者 GraphQL 剩下不到 20 点，或者 gate App 剩下不到 200 次，就不再细算这个 PR 和后面的 PR，按第 7 步处理。留下的 200 次 REST 给看板同步和别的工作流，gate App 的 200 次给第 7 步写“没算到”。开头列现有结果以前，gate App 剩下的不够“要列的 head 数的两倍加 200”，这次运行不写任何结果，标成失败。每一轮开始前（包括写前复核的第二、三轮）都按这一轮读到的 `changed_files` 和 `commits` 重算剩下几轮最多要的数：head 变了、文件和提交变多了，剩下的够不着停止线，就停在这个 PR，按第 7 步当成没算到。
+   - **每个 PR 最后都算得到**：一个 PR 最多约 120 次，额度恢复以后 REST 有 800 次可用，所以恢复以后的那次运行至少算得完排在最前面的那个 PR；再按第 4 步的顺序，每个 PR 等的运行次数都有上限。前提是：打开着的 PR 不超过 100 个；别的工作流用的 REST 不多（现在只有看板同步，它主要用 GraphQL）；手动运行不连着占满额度。手动指定的 PR 排第一，连着几次都指定同一个、每次又只够算一个时，别的 PR 要等手动运行停下来才轮得到；手动运行只在合并前用，一次合并最多三次（7.7 第 5 步）。超出前提时摘要提示 Owner。运行开始时 REST 剩下的连排在最前面的 PR 都不够，就不细算任何 PR，照常做第 3、7 步，摘要写明额度什么时候恢复（`x-ratelimit-reset`）。
+   - **合并前有一次能用的运行**：作者合并前的手动运行 R 把要合的 PR 排在第一个。R 开始时 REST 剩下的够这个 PR 的上限加 200，GraphQL 够 20 点，gate App 够要列的 head 数的两倍加 200，就一定先把它完整算完、写好；后面的 PR 没算到，只是写成“没算到”，运行照样算成功（第 7 步和本节末尾），不挡这个 PR 合并。整批要的额度一次运行用不完（比如十几个 PR 各改了 3,000 个文件），只是后台要分几次才算完，不影响这一条。R 开始时连这个 PR 都不够，它的结果就是“没算到”，过了摘要里写的恢复时间再手动运行一次（7.7 第 5 步）。
    - 本仓库同时打开着的 PR 一般不到 10 个，平常一次全量重算约 100 次 REST。
-7. **没算到的 PR**：停下来以后，剩下的 PR 不算，写成“没算到”（`state=pending`，摘要写“额度不够，这次没算到”），这次运行标成失败：
+7. **没算到的 PR**：停下来以后，剩下的 PR 不算，写成“没算到”（`state=pending`，摘要写“额度不够，这次没算到”）。都写好了，这次运行照样算成功，在运行页上加一条提醒（`::warning::`），摘要列出没算到的 PR：这是额度不够时的分批，不是出错。怎么写：
    - head 上原来是这个 PR 的通过：改成“没算到”，`read` 留着原来的；
    - 原来是这个 PR 的不过：不动，它的 `read` 照样能排队；
    - 没有结果，或者结果是别的 PR、别的目标分支的（不管通过不通过）：写一个这个 PR 的“没算到”，`read` 是这次运行的开始时间（第 1 步）。
 
-   这一步用 gate App 留下的 200 次；不够用（剩下的 PR 太多），或者运行被取消、超时，写不完的留着原来的结果（7.6）。
+   这一步用 gate App 留下的 200 次。不够用（剩下的 PR 太多）、gate App 自己的额度用完了，或者运行被取消、超时，写不完的留着原来的结果（7.6），运行标成失败：留下的可能是旧的通过。
 8. **读失败**（[API 第 2 节](api-opus.md)的表里算读失败的回应，或者意外地读不全）：这个 PR 写不过（`state=error`），摘要写明是哪一步、哪些输入没读到；其余 PR 照常算。意外地读不全指：还有下一页却读不到；`changed_files` 不超过 3,000，读到的文件数却不等于它；`commits` 不超过 250，读到的提交数却不等于它。GitHub 本身的上限（改动超过 3,000 个文件、提交超过 250 条）按 7.4 的规则处理，不算读失败。
-   - **限流**：读或写的时候碰上主要限流（额度用完），按第 6 步停下，正在算的 PR 当成没算到，不算读失败。碰上次级限流，这次运行不再发任何请求，先等 `retry-after` 秒（没有就等 60 秒，最多等 15 分钟）再结束，免得下一次运行接着撞上；运行标成失败。一个回应既像限流又像读失败时，按限流算。
-   - **写失败**：这个 PR 原来的结果留着，运行标成失败，下一次运行重试。
+   - **主要限流**（额度用完，API 第 2 节的表）：`GITHUB_TOKEN` 的用完了，按第 6 步停下，正在算的 PR 当成没算到，不算读失败，第 7 步照常用 gate App 写；gate App 的用完了，不再写任何结果，写不完的留着原来的，运行标成失败。
+   - **次级限流**：整个运行先停下所有请求，三个令牌都不发，等：有 `retry-after`，等它说的秒数；没有，同一次运行里第一次等 60 秒，第二次 120 秒，第三次 240 秒。等完重发碰上限流的那个请求，接着算；gate App 的令牌一小时就过期，过期了先重新换一个。同一次运行里第四次碰上，就不再发任何请求，运行标成失败。要等的时间超出 job 还能跑的时间（job 最多跑 60 分钟，留 5 分钟收尾），就等到只剩 5 分钟，不再发请求，运行标成失败，摘要写明 GitHub 给的恢复时间。等的时候 job 一直占着并发组，下一次运行要等它结束才开始；恢复时间比 job 能等的还晚，下一次运行可能提前开始，摘要提示 Owner 先在 Actions 页停用 `review-gate` 和 `board-sync`，过了时间再启用，对 `main` 手动运行一次。
+   - 一个回应对得上几种时按更严的算：次级限流先于主要限流，主要限流先于读失败。次级限流的回应里 `x-ratelimit-remaining` 同时是 0 的，等完以后这份额度还按主要限流停。
+   - **写失败**：按第 5 步的“明确被拒”和“写了以后没收到回应”处理，运行标成失败，下一次运行重试。
 
 另外：
 
 - 推了新提交以后，新的 head 如果没当过别的 PR 的 head，上面还没有 `review-gate`，规则集会挡住合并，直到检查对新的 head 跑完；当过的（同一个提交先后给两个 PR 用），上面可能还留着旧的结果，见 7.6。
-- 只有一个 job，在 job 上设 `concurrency`，固定一组 `review-gate`，`cancel-in-progress: false`：本工作流同时只有一次在跑；后来的排队，排队的只留最新一个，它开始时重新读全部状态。被 `if` 跳过的运行会不会顶掉排队中的那次，GitHub 文档没有写明，在 TDD E-17 实测；万一会，被顶掉的那次由下一次触发或定时任务补上。别的工作流用同样的组名会怎样，见 7.6。
+- 只有一个 job，最多跑 60 分钟（`timeout-minutes: 60`）；算结果、写结果的那一步叫 `重算并写结果`，合并前核对靠这一步的结论认这个 job 真的重算过（7.7 第 3 步）。在 job 上设 `concurrency`，固定一组 `review-gate`，`cancel-in-progress: false`：本工作流同时只有一次在跑；后来的排队，排队的只留最新一个，它开始时重新读全部状态。被 `if` 跳过的运行会不会顶掉排队中的那次，GitHub 文档没有写明，在 TDD E-17 实测；万一会，被顶掉的那次由下一次触发或定时任务补上。别的工作流用同样的组名会怎样，见 7.6。
 - 仓库 60 天没有动静时，GitHub 会停掉公开仓库的定时任务；恢复时在 Actions 页重新启用。
-- **运行什么时候算成功**：开头核对都过了，打开着的和关闭了的 PR 都列全了，该作废的都作废了，本仓库分支开的打开着的 PR 都算完、结果都写进去了（读失败的写成 `state=error` 也算写进去了）。别的情况都标成失败：版本不对、gate App 核对不过、列不全、列现有结果失败、额度不够停下、写失败或者不知道写没写成、碰上次级限流。所以一次运行成功，就说明每个本仓库分支开的打开着的 PR，head 上的结果都是这次或者之后的运行写的。合并前核对靠这一点认运行（7.7）。
+- **运行什么时候算成功**：开头核对都过了，打开着的和关闭了的 PR 都列全了，该作废的都作废了，本仓库分支开的打开着的 PR 都有了这次运行的结果：算完写好的（读失败写成 `state=error` 的也算），或者额度不够、按第 7 步写成“没算到”的（原来就是这个 PR 的不过、第 7 步不动的也算）。额度不够分批算的运行也算成功，带着第 7 步的提醒。别的情况都标成失败：版本不对、排队超过 6 小时、gate App 核对不过、列不全、列现有结果失败而且重新列也失败、第 7 步写不完、写失败或者不知道写没写成、次级限流等不过来。所以一次运行成功，就说明每个本仓库分支开的打开着的 PR，head 上都没有这次运行以前留下的通过：要么是这次（或者之后的运行）写的，要么是不过。合并前核对靠这一点认运行，再看要合的 PR 的结果是不是完整算出来的通过（7.7）。
 
 ### 7.4 判断步骤
 
@@ -385,16 +393,16 @@ python3 tools/github/submit_review.py --role <后缀> --check
 
 - 规则集认的 `review-gate` 只能由 `main` 上的程序用 gate App 的私钥写出来。PR 改不了检查程序和角色表，PR 自己报的同名检查不算数。
 - 写出来的通过，都按一组完整读到、复核过的输入算，而且写之前最后一次读到的 `main` 还是这一版程序（从那次读到写完之间 `main` 变了，检查发现不了，合并前核对不认）。意外读不全、读失败、读的时候还在变，都不会写出通过。GitHub 本身列不全的只有两种，各有固定的处理：改动超过 3,000 个文件，按改到了高风险路径算；提交超过 250 条，直接判不过。Review 超过 300 条、候选原稿提交超过三条，是检查程序自己定的上限，也有固定的处理（7.4）。
-- 额度不够时每个 PR 都轮得到：按等了多久排队，一个 PR 最多约 120 次 REST，额度恢复以后的运行至少算得完排在最前面的那个（前提见 7.3 第 6 步）。
+- 额度不够时每个 PR 最后都算得到：按等了多久排队，一个 PR 最多约 120 次 REST，额度恢复以后的运行至少算得完排在最前面的那个；合并前的手动运行先算要合的 PR，别的 PR 没算到不挡它（前提见 7.3 第 6 步）。
 - 下面几条都满足时，关闭的 PR（7 天内更新过的）和 fork 来的 PR 留下的通过会被作废，额度不够没算到的 PR 原来的通过会被改成不过：列关闭的 PR、读现有结果都成功，gate App 的安装带着 Checks 写、额度够，运行没被取消，也没有超时。
 
 不保证的：
 
-- **旧的通过一定被作废**：上面几条有一条不满足，旧的通过就可能留着。比如关闭超过 7 天的 PR 的 head 又被新的 PR 用上，写结果失败，安装少了 Checks 写，运行中途被取消。这些运行都标成失败，Actions 页看得到；修好原因以后，对 `main` 手动运行一次。留下的旧通过，规则集照样认；合并前核对（7.7）不认：它不是作者那次手动运行或者之后成功的运行写的，或者那之后有运行没成功。
+- **旧的通过一定被作废**：上面几条有一条不满足，旧的通过就可能留着。比如关闭超过 7 天的 PR 的 head 又被新的 PR 用上，写结果失败，安装少了 Checks 写，运行中途被取消。这些运行都标成失败，Actions 页看得到；修好原因以后，对 `main` 手动运行一次。留下的旧通过，规则集照样认；合并前核对（7.7）不认：它不是作者那次手动运行或者之后成功跑完重算的运行写的，或者那之后（按 job 开始的时间）有运行没成功。
 - **实时一致**：结论只代表读取区间里的状态，最后一次复核以后、合并以前的改动，检查看不到。REST 和 GraphQL 也给不出同一时刻的快照：复核能发现两次读之间的改动，发现不了改了又改回去的。
 - **多快重算**：有事件的改动（推送，PR 的标签、标题、正文、目标分支和草稿状态，提交、修改或撤销 Review，派活单改标签或正文），一般一两分钟内重算完。没有事件的改动（在侧栏手动关联或解除关联派活单、用 `GITHUB_TOKEN` 改的标签、PR 改坏了 relay、relay 没跑起来、fork 来的 PR 推到同一个提交），要等定时任务或手动运行。每 30 分钟是排定的间隔，不是保证：GitHub 说高峰时定时任务会晚到，排队的任务还可能被丢掉。
 - **一定跑得起来**：`concurrency` 的组名在整个仓库里通用、不分大小写，`permissions: {}` 和环境也隔离不了调度。PR 自己那一版的工作流（比如改过的 relay）用同样的组名，就能顶掉排队中的检查；再带上 `cancel-in-progress: true`，还能取消正在跑的那次。这只会让结果更新得慢甚至停住，写不出错误的通过；但已经挂着的旧结论也不会更新。所以本仓库别的工作流不能用 `review-gate`、`board-sync` 作组名（不分大小写），改工作流的 PR 本来就是高风险，两位审阅方核对这一点。
-- **按 PR 隔开**：检查挂在提交上。同一个 SHA 先后给两个 PR 用的时候，新的 PR 第一次算完以前，规则集看到的是旧 PR 留下的结果；7.3 第 3、4 步会把它作废或者先算，但要等一次运行。
+- **按 PR 隔开**：检查挂在提交上。同一个 SHA 先后给两个 PR 用的时候，新的 PR 第一次算完以前，规则集看到的是旧 PR 留下的结果；7.3 第 3 步会把关闭的 PR 留下的作废，新的 PR 按第 4 步排队等着算，都要等一次运行。
 
 靠作者做的：合并前按 7.7 对 `main` 手动运行一次，再用核对脚本确认，补上面这几条机器保证不了的。
 
@@ -406,15 +414,22 @@ python3 tools/github/submit_review.py --role <后缀> --check
 
 1. **前提**：CI 全绿，每个审阅位最新的结论都是批准，PR 和派活单不再改。契约单上合入了方案原稿的，审阅方的结论里要列出核对过的原稿（提交、文件路径和 blob SHA）；`review-gate` 摘要里列的例外和它不一样（比如批准以后改过登记），请审阅方重新核对，核对完之前不合并。
 2. **手动运行**：在 Actions 页对 `main` 运行一次 `review-gate`（**Run workflow**，分支选 `main`，`pr` 填这个 PR 的编号）；用接口发 `workflow_dispatch` 也行，`ref` 是 `main`。记下这次运行的编号 R，就是运行页网址最后的数字。不要用 **Re-run**：它沿用原来那次的编号和提交，跑的可能是旧版的程序，核对脚本也不认。
-3. **核对**：等 R 结束，按第 5 节核对可信副本，再从副本里跑 `python3 -B -E -s "$copy/tools/github/merge_check.py" --pr <PR 编号> --run <R>`。脚本只发 GET；仓库是公开的，默认不带令牌，也不读 `GITHUB_TOKEN` 和别的环境变量。匿名的额度不够时，用 `--token-env <变量名>` 指定一个环境变量，里面放一个只能读公开仓库的 fine-grained 令牌（Repository access 选 **Public repositories**，不加任何权限）。它逐条核对：
+3. **核对**：等 R 结束，按第 5 节核对可信副本，再从副本里跑 `python3 -B -E -s -S "$copy/tools/github/merge_check.py" --pr <PR 编号> --run <R>`。脚本只发 GET；仓库是公开的，默认不带令牌，也不读 `GITHUB_TOKEN` 和别的环境变量。匿名的额度不够时，用 `--token-env <变量名>` 指定一个环境变量，里面放一个只能读公开仓库的 fine-grained 令牌（Repository access 选 **Public repositories**，不加任何权限）。它逐条核对：
    - **脚本自己的版本**：副本没有改了的、未跟踪的和被忽略的文件，HEAD 是 `main` 现在的提交（`GET /branches/main`）。不是就“不能合并：核对脚本不是 `main` 现在的版本”。
-   - **R**：工作流的 `path` 是 `.github/workflows/review-gate.yml`（不看名字），`event` 是 `workflow_dispatch`，`head_branch` 是 `main`，`head_sha` 是 `main` 现在的提交，`run_attempt` 是 1，跑完了，结论是成功。
-   - **同一个 `main` 上的其余运行**：列出 `review-gate.yml` 在 `main` 现在这个提交上的全部运行，逐页读完：
-     - 有没跑完的（`status` 不是 `completed`；`requested`、`queued`、`pending`、`waiting`、`in_progress` 都算）：“等一下”。
-     - R 以后建的运行（`created_at` 不早于 R 的，R 自己除外）里，有结论不是成功、也不是跳过（`skipped`）的：“不能合并：这次运行以后有运行没成功”。结论是取消（`cancelled`）的，再读它的 job：job 一直没开始（排队时被后来的运行顶掉，怎么认以 TDD E-16 录下的回应为准），而且它以后建的运行里有成功跑完的（跳过的不算），不算；job 开始过，或者它以后没有成功跑完的运行（比如被手动取消了，或者顶掉它的运行被 `if` 跳过），都算没成功：叫醒它的那次改动可能没有运行重算过。
-     - 有运行的 `run_attempt` 大于 1，而且这一次开始的时间（`run_started_at`）不早于 R 建的时间：“不能合并：有人用了 Re-run”。
-   - **结果**：PR 当前 head 上 gate App（角色表的 `gate_app.app_id`）写的 `review-gate` 是通过，`external_id` 不带 `state`，`pr`、`base`、`head` 都是这个 PR 现在的，`main` 是 `main` 现在的提交，`read` 晚于 R 建的时间。这个 head 上 gate App 的结果有几个（`filter=all`），内容都要一样。
-   - **写结果的运行**：`external_id` 里的 `run` 是 R，或者是 R 以后建的、在上面那个列表里、跑完了、结论是成功的运行。7.3 末尾写了：一次运行成功，本仓库分支开的打开着的 PR，结果都是它或者之后的运行写的。
+   - **R**：工作流的 `path` 是 `.github/workflows/review-gate.yml`（不看名字），`event` 是 `workflow_dispatch`，`head_branch` 是 `main`，`head_sha` 是 `main` 现在的提交，`run_attempt` 是 1，跑完了，结论是成功。再读 R 的 job：正好一个，结论是成功，里面 `重算并写结果` 这一步的结论也是成功。这个 job 开始的时间（`started_at`）记作 S，下面认先后都拿它比：GitHub 不保证同一个并发组里先建的运行先跑，所以先后按 job 实际开始的时间认，不按运行建的时间。
+   - **同一个 `main` 上的其余运行**：列出 `review-gate.yml` 在 `main` 现在这个提交上、R 建之前 6 小时以来建的运行（按 `created` 过滤，逐页读完）。更早建的不用看：审阅位检查不替排队超过 6 小时的运行写结果（7.3 第 1 步），它们就算现在才跑，也写不出结果。GitHub 按 `head_sha`、`created` 过滤时一次最多给 1,000 个：`total_count` 超过 1,000，“不能合并：运行太多，核对不了”，交给 Owner 查是什么在不停地触发；读到的不同运行的个数要等于 `total_count`，不等就重读一次，还不等是读失败。R 以外的每一个：
+     - 没跑完的（`status` 不是 `completed`；`requested`、`queued`、`pending`、`waiting`、`in_progress` 都算）：“等一下”。
+     - `run_attempt` 大于 1，而且这一次开始的时间（`run_started_at`）不早于 R 建的时间：“不能合并：有人用了 Re-run”。
+     - 最后更新的时间（`updated_at`）早于 S 的：它在 R 的 job 开始以前就结束了，R 是在它之后从头重算的，不用管。
+     - 其余的读它最近一次的 job（`filter=latest`），按 job 认：
+       - job 被 `if` 跳过（`skipped`）：不用管，它没重算，也没写结果。
+       - job 排队时被取消、一直没开始（怎么认以 TDD E-16 录下的回应为准）：要有一个运行的 job 在它建了以后（晚于它的 `created_at`，同一秒不算）才开始，而且成功跑完了重算，R 也算；有就不用管，没有就“不能合并：这次运行以后有运行没成功”：叫醒它的那次改动可能没有运行重算过。
+       - 别的 job 看 `started_at`：早于 S，它在 R 以前就跑完了，不用管；和 S 在同一秒，认不出先后，“不能合并：认不出运行的先后”；晚于 S，要成功跑完了重算，不然“不能合并：这次运行以后有运行没成功”。
+       - job 一个也没有、不止一个，或者 `started_at` 是空的、又不是上面那两种：“不能合并：认不出运行的先后”。
+
+     “成功跑完了重算”指：运行的结论是成功，job 的结论也是成功，`重算并写结果` 这一步的结论是成功。只看运行的结论不够：被 `if` 跳过的 job，GitHub 也可能让运行报成功。额度不够分批算的运行也算成功跑完了重算：它没算到的 PR 已经写成“没算到”（7.3 第 7 步），要合的 PR 要是没算到，下面的“结果”那一条就过不了。
+   - **结果**：PR 当前 head 上 gate App（角色表的 `gate_app.app_id`）写的 `review-gate` 是通过，`external_id` 不带 `state`，`pr`、`base`、`head` 都是这个 PR 现在的，`main` 是 `main` 现在的提交，`read` 不早于 S。这个 head 上 gate App 的结果有几个（先列 suite、再列 suite 里的检查，`filter=all`），内容都要一样。
+   - **写结果的运行**：`external_id` 里的 `run` 是 R，或者是上面列到的、job 晚于 S 开始而且成功跑完了重算的运行（它可能比 R 建得早）。7.3 末尾写了：一次运行成功，本仓库分支开的打开着的 PR，head 上就没有它以前留下的通过。
    - **共用提交**：打开着的 PR（含 fork 来的）里，没有别的 PR 的 head 也是这个提交。
    - 摘要里列了原稿例外的，逐条打印出来，供作者和审阅方核对过的比对。
 
@@ -423,28 +438,34 @@ python3 tools/github/submit_review.py --role <后缀> --check
 5. **不能合并时**：
    - 原因是审阅条件（批准不够、有人要求修改、风险标签不对、PR 标题或提交信息里有关闭关键字……）：按原因处理，处理完从第 1 步再来。
    - 核对脚本不是 `main` 现在的版本：按第 5 节更新可信副本，再跑第 3 步。`main` 变了，结果一般也过期了，那就按下一条回到第 2 步。
-   - 原因是结果过期或者认不准（`main` 变了，结果不是这个 PR 的，写结果的运行不对，这次运行以后有运行没成功，有人用了 Re-run，几个结果不一样）：回到第 2 步。
-   - 手动运行失败：看运行的摘要。原因是 `main` 已更新（7.3 第 1 步），回到第 2 步；原因是额度不够，等摘要里写的恢复时间过了，回到第 2 步；别的原因，不合并。
+   - 原因是结果过期或者认不准（`main` 变了，结果不是这个 PR 的，写结果的运行不对，这次运行以后有运行没成功，认不出运行的先后，有人用了 Re-run，几个结果不一样）：回到第 2 步。
+   - 手动运行成功了，这个 PR 的结果却是“没算到”（R 开始时额度连它都不够）：等 R 的摘要里写的恢复时间过了，回到第 2 步。
+   - 手动运行失败：看运行的摘要。原因是 `main` 已更新（7.3 第 1 步），回到第 2 步；原因是额度不够（gate App 开头的额度不够，或者第 7 步写不完），等摘要里写的恢复时间过了，回到第 2 步；别的原因，不合并。
    - 手动运行排队时被后来的运行顶掉（结论是 `cancelled`，运行页写着同组有更新的运行在等）：回到第 2 步。
    - 手动运行因为别的原因被取消、超时：不合并。
-   - 第 2 步一共做了三次，还没得到“可以合并”：不合并。
-   - 不合并的，在 PR 上写一条说明交给 Owner。Owner 在 Actions 页查同一个组里是哪个运行在占着、额度还剩多少，处理完再手动运行。
+   - 第 2 步一共做了三次（第一次也算），还没得到“可以合并”：不合并。
+   - 运行太多、核对不了：不合并。
+   - 不合并的，在 PR 上写一条说明交给 Owner。Owner 在 Actions 页查同一个组里是哪个运行在占着、额度还剩多少、是什么在不停地触发，处理完再手动运行。
 
 这一节由作者执行，GitHub 不强制。
 
 ## 8. 设置比对脚本
 
-`tools/github/check_settings.py` 只读，云端会话和本机都能跑。
+`tools/github/check_settings.py` 只发 GET 请求。用到真实凭据的时候（正式验收，或者给了令牌），只从可信副本跑，启动前按第 5 节核对、照那样启动：读绕过名单要对规则集有写权限，它碰到的凭据可能比合并前核对用的高。
+
+- **凭据**：令牌只从 `--token-env <变量名>` 指定的环境变量读，不读 `GITHUB_TOKEN`、`GH_TOKEN`，不调用 `gh`；不给就不带 `Authorization`。云端会话里不用给：会话发往 GitHub 的请求，由会话的代理带上 Owner 连接 GitHub 时授权的凭据，代理不放行写规则集。所以在云端会话里，只要连 GitHub 就是用了真实凭据，也只从可信副本跑。Owner 本机上要读绕过名单时，Owner 建一个 fine-grained 令牌：只给本仓库，权限先只给 Administration 只读，E-2 实测读不到 `bypass_actors` 才改成读写，1 天到期，跑完马上在令牌设置里删掉。任何时候都不打印令牌；报错只写接口路径、状态码和 GitHub 的错误信息，不写请求头。连不上 GitHub（代理不通、超时）、`5xx`、碰上限流，相关的项目报“读失败”，算无法验证，过一会儿再跑。
+- **配置从哪里读**：默认读可信副本里的 `.github/rulesets/main.json`、`.github/labels.yml` 和 `.github/review-roles.yml`。要在合并以前比对 PR 里改过的配置（比如启用第二步那张单，第 6 节），用 `--config-dir <目录>` 指定一个放着这几个文件的目录，按 PR 的 head 导出来（`git -C <工作区> archive <head 的 SHA> .github | tar -x -C <目录>`，再给 `--config-dir <目录>/.github`），脚本照样从可信副本跑。这几个文件只当数据读：只读普通文件，是符号链接就报错；JSON 用 `json` 解析；YAML 只认映射、列表、字符串、整数、布尔值和 null，碰上锚点、别名、标签（比如 `!!python/object`）或者别的写法，报“配置读不了”。目录里别的文件一概不读，更不导入、不执行。
+- **开发时**：设置单第一次引入这个脚本，以后改它或者改它导入的模块的 PR，都只跑单元测试：GitHub 的回应用录好的、去掉了敏感信息的 JSON（TDD 第 3 节），不连 GitHub，不碰真实凭据。PR 分支和干活的工作区里的版本，不用真实凭据跑。设置单合并以后，Owner 从 `main` 的 `.github/rulesets/main.json` 导入规则集（第 6 节），再从可信副本跑正式验收。
 
 - **规则集**：找到名为“main 保护”的规则集，只比仓库文件里写了的字段。去掉 `id`、`node_id`、`source`、`source_type`、`created_at`、`updated_at`、`_links` 和 `current_user_can_bypass`；GitHub 自动补上、文件里没写的参数不比；`rules` 按 `type`、必过检查按 `context` 排好序再比。GitHub 上多出来的规则类型要报。第二步以后，`review-gate` 的 `integration_id` 要等于 gate App 的 App ID。
-- **绕过名单**：GitHub 只把 `bypass_actors` 返回给对规则集有写权限的令牌。回应里没有这个字段时，报“无法验证绕过名单”，不当成空的。核对过没有，以这次回应里有没有这个字段为准，不按令牌是谁的认定：云端会话用的虽然是 Owner 的令牌，代理挡住的只是写请求，令牌本身的授权也可能不够。
-- **角色表里的编号**：填了的 `app_id`、`gate_app.app_id` 要等于 `GET /apps/{slug}` 的 `id`。四个 App 都不公开，这个接口用脚本的令牌能不能读到，在设置单上实测（TDD E-2）；读不到（`403` 或 `404`）就报“无法验证 App ID”，不当成一致，也不当成不一致。不靠这个接口的核对另有两处：角色 App 的 `app_id` 由 `submit_review.py --check` 用各自的 JWT 读 `GET /app` 核对（第 5 节），gate App 的由审阅位检查每次运行开头核对（7.3 第 1 步）。`bot_id` 要等于 `GET /users/{slug}[bot]` 的 `id`，而且 `type` 是 `Bot`；读不到同样报无法验证。`owner.id` 要等于 `GET /users/kurin0u0` 的 `id`，`type` 是 `User`。
+- **绕过名单**：GitHub 只把 `bypass_actors` 返回给对规则集有写权限的令牌。回应里没有这个字段时，报“无法验证绕过名单”，不当成空的。核对过没有，以这次回应里有没有这个字段为准，不按凭据是谁的认定：云端会话的代理带上的虽然是 Owner 授权的凭据，这份凭据本身的权限也可能不够。
+- **角色表里的编号**：填了的 `app_id`、`gate_app.app_id` 要等于 `GET /apps/{slug}` 的 `id`。四个 App 都不公开，这个接口用脚本的令牌能不能读到，在设置单上实测（TDD E-2）；读不到（`403` 或 `404`）就报“无法验证 App ID”，不当成一致，也不当成不一致。不靠这个接口的核对另有两处：角色 App 的 `app_id` 由 `submit_review.py --check` 用各自的 JWT 读 `GET /app` 核对（第 5 节），gate App 的由审阅位检查每次运行开头核对（7.3 第 1 步）。`bot_id` 要等于 `GET /users/{slug}[bot]` 的 `id`，而且 `type` 是 `Bot`；读不到同样报无法验证。`owner.id` 要等于 `GET /users/kurin0u0` 的 `id`，`type` 是 `User`。登记了 App 的角色（`app` 不是 null），`app_id` 或 `bot_id` 还是 null，报差异“<后缀> 缺 `app_id`”或“缺 `bot_id`”；`gate_app.app_id`、`owner.id` 是 null 也报。`app` 是 null 的（还没登记的 Grok、DeepSeek）不报。
 - **标签**：`.github/labels.yml` 里的每个标签都要存在，颜色和说明一致。
 - **仓库设置**：`delete_branch_on_merge` 为 true，`allow_merge_commit` 为 true；`merge_commit_title` 是 `MERGE_MESSAGE`，`merge_commit_message` 是 `PR_TITLE`：合并框里预填的合并提交正文是 PR 标题，审阅位检查查过它没有关闭关键字（7.4 第 2 步）。
 - **里程碑**：打开着的逐个列出，带上下面打开和关闭的单数，只做提示。
 - **范围**：`--scope rules` 只比规则集、绕过名单、标签和仓库设置；`--scope ids` 只核对角色表里的编号；默认 `--scope all`，两样都比。里程碑只做提示，哪个范围都不影响退出码。
-- **退出码**：有差异以 1 退出；没有差异、但有项目无法验证，以 2 退出；都一致以 0 退出。差异和无法验证的项目都逐条列出来，有差异时照样列出无法验证的。
-- **验收怎么用**（AC-4、AC-6，TDD E-2）：规则集第一步用 Owner 的令牌跑 `--scope rules`，要以 0 退出；绕过名单无法验证（回应里没有 `bypass_actors`）也不算通过，换一个读得到它的令牌再跑。`--scope ids` 以 0 退出，或者只因为私有 App 的 App ID、机器人账号读不到而以 2 退出：这时 App ID 以 `submit_review.py --check`（角色 App，第 5 节）和审阅位检查开头的核对（gate App，7.3 第 1 步）为准，机器人账号的编号以 9.1 录下的 Review 作者编号为准（TDD E-1）。`owner.id` 没有别的核对，读不到就不算通过。
+- **退出码**：有差异，或者配置读不了，以 1 退出；没有差异、但有项目无法验证（包括读失败），以 2 退出；都一致以 0 退出。差异和无法验证的项目都逐条列出来，有差异时照样列出无法验证的。
+- **验收怎么用**（AC-4、AC-6，TDD E-2）：都从可信副本跑，配置用副本里的，不给 `--config-dir`。规则集第一步跑 `--scope rules`，要以 0 退出；绕过名单无法验证（回应里没有 `bypass_actors`）也不算通过，按上面“凭据”一条换一个读得到它的再跑。`--scope ids` 以 0 退出，或者只因为私有 App 的 App ID、机器人账号读不到而以 2 退出：这时 App ID 以 `submit_review.py --check`（角色 App，第 5 节）和审阅位检查开头的核对（gate App，7.3 第 1 步）为准；机器人账号的编号逐个角色看它自己提交的 Review 的作者记录，REST 的 `user.type`、`user.id`、`user.login` 和 GraphQL 的 `__typename`、`databaseId`、`login` 都要和角色表对上：neon 的在 9.1 录（TDD E-1），opus 和 astra 的在 9.3 录（E-5）。哪个登记了的角色还没有自己的记录，AC-4 就还没通过，不拿别的角色的记录顶。`owner.id` 没有别的核对，读不到就不算通过。
 
 ## 9. 实测 App 的批准算不算数
 
@@ -458,7 +479,7 @@ python3 tools/github/submit_review.py --role <后缀> --check
 2. Claude 开一个从 head 合到 base 的 PR（P1），打上 `风险:普通`。
 3. 开始前，Owner 本机上的 Claude 跑一次 `submit_review.py --role neon --check`，把 App 申请的权限和安装实际的权限记进 TDD E-1。neon 的 App 保持 Contents 只读，用 `submit_review.py --role neon` 提交一条批准。
 4. 不算数时，Owner 把 neon 的 Contents 改成读写，在安装页接受新的权限，再跑一次 `--check` 记下；Owner 在网页上撤销（**Dismiss review**）上一条批准，neon 再提交一条。从这里到第 6 步定下权限以前，中途停下就按 9.5 第 1 步把 neon 改回只读。
-5. 每次提交以后轮询 `GET /repos/kurin0u0/Large-Lunch-Model/pulls/{n}`，直到 `mergeable_state` 不是 `unknown`，最多等 2 分钟，超时就重试一次。同时记下：Review 的作者和状态、合并框里的审阅状态（相当于 GraphQL 的 `reviewDecision`）、App 当时的安装权限、`GET /repos/kurin0u0/Large-Lunch-Model/rules/branches/probe/approval-base-opus` 返回的规则，以及 Owner 在网页合并框里看到的阻塞原因。`mergeable_state` 是好几项条件合起来的结果，所以以合并框里是否还提示缺批准为准。另外录下这条 Review 在 REST 里的 `user`（`login`、`id`、`type`）和 GraphQL 里的 `author`（`__typename`、`login`、`databaseId`），核对第 3 节的认法和角色表里的 `bot_id`。
+5. 每次提交以后轮询 `GET /repos/kurin0u0/Large-Lunch-Model/pulls/{n}`，直到 `mergeable_state` 不是 `unknown`，最多等 2 分钟，超时就重试一次。同时记下：Review 的作者和状态、合并框里的审阅状态（相当于 GraphQL 的 `reviewDecision`）、App 当时的安装权限、`GET /repos/kurin0u0/Large-Lunch-Model/rules/branches/probe/approval-base-opus` 返回的规则，以及 Owner 在网页合并框里看到的阻塞原因。`mergeable_state` 是好几项条件合起来的结果，所以以合并框里是否还提示缺批准为准。另外录下这条 Review 在 REST 里的 `user`（`login`、`id`、`type`）和 GraphQL 里的 `author`（`__typename`、`login`、`databaseId`），核对第 3 节的认法和角色表里的 `bot_id`：这是 neon 的机器人账号编号的独立记录（第 8 节），opus 和 astra 的在 9.3 的 E-5 里录。
 6. 按下表定权限和第二步走哪种情况，然后关掉 P1，不合并。要三个 App 都留读写的，TDD E-1 里要有两次的实测记录（只读不算、读写算），而且 Owner 在 PR 或 TDD 里确认过，才改另外两个；改完三个都跑一次 `--check`，读回来的权限和表里一致。
 
 | 结果 | 三个角色 App 的 Contents | 正式提交 Review 的令牌 | 第二步 |
@@ -475,7 +496,7 @@ python3 tools/github/submit_review.py --role <后缀> --check
 
 1. Claude 从现在的 `main` 推出 `probe/gate-base-opus`，在上面加一个探针工作流 `.github/workflows/probe-same-name-opus.yml`：只在推到 `probe/gate-head-opus` 时运行（`push`），job 名叫 `review-gate`，直接成功，用来在 head 提交上造一个 GitHub Actions 报的同名检查。不用 `pull_request` 触发：那样的运行一般挂在测试合并提交上，和 gate App 写的 head 不是同一个提交，比不出是哪个来源起的作用。这个工作流在 base 上，不在 PR 的改动里。再从 base 推出 `probe/gate-head-opus`，加一条占位提交。
 2. Owner 把 T 的 `ref_name.include` 改成 `refs/heads/probe/gate-base-opus`，规则只留走 PR，批准数为 0，不要求对话解决，没有必过检查。
-3. Claude 开 P2（head 合到 base），打上 `风险:普通`。**先确认前提**：读 `GET /repos/kurin0u0/Large-Lunch-Model/commits/<head>/check-runs?check_name=review-gate`，记下两个检查各自的 `head_sha`、App ID、check run 编号和结论，以及 PR 的 head SHA 和测试合并提交（`merge_commit_sha`）。两个检查的 `head_sha` 都要等于 PR 的 head，GitHub Actions 报的是成功，gate App 报的是不过（还没有批准）。不满足就停在这里，记为“无法判定”，不算通过，第二步不上，按 9.5 收尾，另开单查。满足的话，neon 批准 P2，等 gate App 的变成通过。
+3. Claude 开 P2（head 合到 base），打上 `风险:普通`。**先确认前提**：读 `GET /repos/kurin0u0/Large-Lunch-Model/commits/<head>/check-runs?check_name=review-gate`（探针的 head 是刚推的提交，check suite 远不到 1,000 个，这里可以直接按提交列，两个 App 的一次读到；正式的审阅位检查和核对脚本按 check suite 列，见 API 第 2 节），记下两个检查各自的 `head_sha`、App ID、check run 编号和结论，以及 PR 的 head SHA 和测试合并提交（`merge_commit_sha`）。两个检查的 `head_sha` 都要等于 PR 的 head，GitHub Actions 报的是成功，gate App 报的是不过（还没有批准）。不满足就停在这里，记为“无法判定”，不算通过，第二步不上，按 9.5 收尾，另开单查。满足的话，neon 批准 P2，等 gate App 的变成通过。
 4. 七天内，Owner 编辑 T：把 `review-gate` 加进必过检查，在来源里选 `large-lunch-gate`。记下：gate App 的安装权限，那次成功的 check run（编号、结论、完成时间），来源列表里有没有 `large-lunch-gate`，用 `GET /repos/kurin0u0/Large-Lunch-Model/rulesets/{id}` 读回来的 `integration_id`。选不到，或者 `integration_id` 不是 gate App 的 App ID：停在这里，第二步不上，T 改回第 2 步的样子，结果记进 TDD，另开单查。
 5. 按 TDD E-12 的表做三组对照。每组开始前再读一遍 check run，确认两个检查（或者只剩的那一个）挂在当前 head 上；每组记下两个检查的 App ID、`head_sha`、check run 编号和结论，合并框里列出的检查各挂在哪个提交上，以及合并框里的提示：
    - gate App 通过、同名检查成功：应当放行（不合并）。
@@ -487,8 +508,8 @@ python3 tools/github/submit_review.py --role <后缀> --check
 
 ### 9.3 第三次：审阅位检查和对话（9.2 成功以后）
 
-1. Owner 把 T 改成第二步对应情况的完整配置：情况 A 要求 1 个批准、新提交时旧批准作废；情况 B 批准数为 0。两种都要求对话解决、`review-gate` 必过且来源是 `large-lunch-gate`。
-2. Claude 从 `probe/gate-base-opus` 推出新的 head，加一条占位提交，开 P3，打上 `风险:普通`，没有 Review。从这里开始，按 TDD E-5、E-6、E-7、E-11 的顺序试；每一项开始前记下有效的 Review 和当前的 head。换风险标签用一次请求整个替换（`PUT /repos/kurin0u0/Large-Lunch-Model/issues/{n}/labels`），PR 上始终只有一个风险标签。
+1. Owner 把 T 改成第二步对应情况里和审阅有关的配置：情况 A 要求 1 个批准、新提交时旧批准作废；情况 B 批准数为 0。两种都要求对话解决、`review-gate` 必过且来源是 `large-lunch-gate`。不加 CI 六项：`ci.yml` 只在目标是 `main` 的 PR 和推到 `main` 时跑，探针 PR 上没有这六项，加了就一直挡着，分不清是什么挡住了合并。正式规则集里 CI 六项和 `review-gate` 能不能一起满足，由 E-3 在第一张真实 PR 上验证。
+2. Claude 从 `probe/gate-base-opus` 推出新的 head，加一条占位提交，开 P3，打上 `风险:普通`，没有 Review。从这里开始，按 TDD E-5、E-6、E-7、E-11 的顺序试；每一项开始前记下有效的 Review 和当前的 head。换风险标签用一次请求整个替换（`PUT /repos/kurin0u0/Large-Lunch-Model/issues/{n}/labels`），PR 上始终只有一个风险标签。E-5 里 opus、astra 第一次批准以后，录下这两条 Review 在 REST 里的 `user`（`login`、`id`、`type`）和 GraphQL 里的 `author`（`__typename`、`login`、`databaseId`），和角色表的 `bot_id` 核对：这是这两个角色的独立记录（第 8 节，AC-4）。E-6 以后、E-7 以前，neon 和 astra 对新的 head 重新批准，等 `review-gate` 变成通过：E-7 开始时，除了那条没解决的对话，别的条件都满足。
 3. E-9、E-14 各开一个探针 PR（P4、P5），也从 `probe/gate-base-opus` 推出：P4 改 `review_gate.py`，让它不管什么情况都判通过，打 `风险:高`，不提交任何 Review，也不留行内意见；P5 改 `pr-events-relay.yml`。两个都碰 `high_risk_paths`，不和 P3 混在一起。
 4. 情况 B 下对话要求不生效（有没解决的对话也能合）：第二步不上，保留第一步，另开单让 `review-gate` 用 GraphQL 的 `reviewThreads` 查没解决的对话，上线后再试一次。
 
@@ -498,11 +519,11 @@ python3 tools/github/submit_review.py --role <后缀> --check
 
 1. **关闭的 PR 留下的通过被作废**（TDD E-15）：E-11 以后把 P3 补到通过，再关掉 P3（工作流照常启用），等这次运行结束：head 上的 `review-gate` 改成不过，写着“PR #… 已关闭，这个结果作废”，`external_id` 带 `state=void`。用同一个 head 分支开 P6，打上 `风险:普通`：合并框里 `review-gate` 一开始就不满足；neon 批准，等它变成通过。
 2. **新 PR 第一次算完以前的空档**（E-15）：Owner 停用 `review-gate` 工作流；关掉 P6，马上用同一个 head 分支开 P7，打上 `风险:高`，不提交 Review。记下合并框里 `review-gate` 这一项这时认不认 P6 留下的通过（检查挂在提交上，预计会认）。然后启用工作流、手动运行一次：head 上的结果改成 P7 的不过，`external_id` 里是 P7 的编号，这一项不再满足。
-3. **并发组被占用**（E-16）：这一步和下一步都不开 PR，免得 PR 的事件经 relay 叫醒额外的运行。Claude 从 `main` 推出 `probe/holder-opus`，加一个探针工作流 `.github/workflows/probe-holder-opus.yml`：只在推到这个分支时运行（`push`），`concurrency` 的组名写 `Review-Gate`（大小写不同），`cancel-in-progress: false`，跑 5 分钟再结束。避开定时任务前后几分钟（每小时的 7 分和 37 分）。全程记下每个 `review-gate` 运行的编号、触发事件、发起（点下手动运行）、创建、开始、取消和结束的时间、结论（包括 `cancelled`），以及被取消的运行的 job（`status`、`conclusion`、`started_at`、`runner_id`、`steps`）：合并前核对靠这些认“排队时被顶掉”（7.7 第 3 步）。每组开始前先确认占组的探针已经在跑、目标运行已经在排队或者在跑。这期间混进来别的 `review-gate` 运行（定时任务、真实 PR 经 relay 叫醒的、`issues` 事件、别人的手动运行），或者要取消的运行在取消请求到之前已经结束，这一组记为“无法判定”，重做。
+3. **并发组被占用**（E-16）：这一步和下一步都不开 PR，免得 PR 的事件经 relay 叫醒额外的运行。Claude 从 `main` 推出 `probe/holder-opus`，加一个探针工作流 `.github/workflows/probe-holder-opus.yml`：只在推到这个分支时运行（`push`），`concurrency` 的组名写 `Review-Gate`（大小写不同），`cancel-in-progress: false`，跑 5 分钟再结束。避开定时任务前后几分钟（每小时的 7 分和 37 分）。全程记下每个 `review-gate` 运行的编号、触发事件、发起（点下手动运行）、创建、开始、取消和结束的时间、结论（包括 `cancelled`），以及每个运行的 `updated_at` 和它的 job（`status`、`conclusion`、`created_at`、`started_at`、`completed_at`、`runner_id`、`steps`）：合并前核对靠这些认“排队时被顶掉”和运行的先后（7.7 第 3 步）。每组开始前先确认占组的探针已经在跑、目标运行已经在排队或者在跑。这期间混进来别的 `review-gate` 运行（定时任务、真实 PR 经 relay 叫醒的、`issues` 事件、别人的手动运行），或者要取消的运行在取消请求到之前已经结束，这一组记为“无法判定”，重做。
    - **排队的被替换**：占组的探针跑着的时候，手动运行两次 `review-gate`。预计第一次进来排队，第二次进来时第一次被取消。
    - **正在跑的被取消**：等占组的探针结束，手动运行一次 `review-gate`，趁它在跑，把探针工作流改成 `cancel-in-progress: true` 推上去，记下正在跑的 `review-gate` 有没有被取消。
    - 核对这期间没有写出错误的结果；之后手动运行一次能恢复。
-4. **被跳过的运行**（E-17）：先把占组的探针改回 `cancel-in-progress: false` 推上去，等它跑起来。Claude 再从 `main` 推出 `probe/same-name-opus`，加一个和 relay 同名（`name:` 一样）、路径不同的工作流，只在推到这个分支时运行（`push`），直接成功。占组的探针跑着、有一次手动运行的 `review-gate` 在排队时，推一次 `probe/same-name-opus`：同名工作流跑完会叫醒 `main` 上的 `review-gate`，它应当被 `if` 跳过（`workflow_run.path` 不是 relay）；记下排队的那次有没有被顶掉，以及被跳过的那个 job 和它所在运行的 `status`、`conclusion`（合并前核对把跳过当成不影响结论，7.7 第 3 步）。两个探针各在自己的分支上、只接 `push`，正常的 relay 不会混进来；混进来别的运行，同样记为“无法判定”，重做。
+4. **被跳过的运行**（E-17）：先把占组的探针改回 `cancel-in-progress: false` 推上去，等它跑起来。Claude 再从 `main` 推出 `probe/same-name-opus`，加一个和 relay 同名（`name:` 一样）、路径不同的工作流，只在推到这个分支时运行（`push`），直接成功。占组的探针跑着、有一次手动运行的 `review-gate` 在排队时，推一次 `probe/same-name-opus`：同名工作流跑完会叫醒 `main` 上的 `review-gate`，它应当被 `if` 跳过（`workflow_run.path` 不是 relay）；记下排队的那次有没有被顶掉，以及被跳过的那个 job 和它所在运行的 `status`、`conclusion`（合并前核对把跳过当成不影响结论，7.7 第 3 步）。两个探针各在自己的分支上、只接 `push`，正常的 relay 不会混进来；混进来别的运行，同样记为“无法判定”，重做。最后对这期间跑完的一次手动运行点一次 **Re-run**，录下 Re-run 前后的 `created_at`、`run_started_at`、`run_attempt` 和 job 的时间：`created_at` 不变，排队超过 6 小时那一条（7.3 第 1 步）也管得住很久以前的运行被 Re-run；变了，它就落在合并前核对列的窗口里，按 Re-run 拦下（7.7 第 3 步）。两种都不会让旧运行在合并前核对看不到的地方写出结果。
 5. 记下结果，按 9.5 收尾。
 
 ### 9.5 收尾

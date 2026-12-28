@@ -163,6 +163,10 @@ RETIRED_PHRASES = [
     "跑完用只读的 `tools/github/merge_check.py`",
     "用 `tools/github/merge_check.py` 核对",
     "- [ ] commit 信息里没有 Closes",
+    # Replaced on 2026-12-28 (round seven) by counting the first manual run in the
+    # bound of three and by naming the trusted copy (node LLD 5 and 7.7).
+    "重来三次",
+    "只从干净的 `main` 副本运行",
 ]
 
 PR_TEMPLATE = ".github/pull_request_template.md"
